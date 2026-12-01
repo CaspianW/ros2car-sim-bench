@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ros2car-sim"
+version = "0.2.0"
+description = "Cross-platform MuJoCo 4.0 Crobot suction-arm rover simulator and Agent benchmark platform"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "mujoco>=3.2.0",
+    "numpy>=1.24.0",
+    "pillow>=10.0.0",
+]
+
+[project.scripts]
+ros2car-sim = "sim_server:main"
+
+[tool.setuptools]
+py-modules = [
+    "model_builder",
+    "scene_presets",
+    "sim_bridge",
+    "sim_engine",
+    "sim_server",
+]
+
+[tool.setuptools.packages.find]
+include = ["fake_ros*"]

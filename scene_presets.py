@@ -1,0 +1,1286 @@
+"""Configurable scene presets and schema normalization for Crobot MuJoCo 4.0 simulation."""
+import copy
+import math
+import random
+import re
+
+LIGHTING_PRESETS = {
+    "neutral": {
+        "azimuth_deg": 35.0,
+        "elevation_deg": 52.0,
+        "intensity": 0.95,
+        "ambient": 0.30,
+        "tint_rgb": [1.0, 1.0, 1.0],
+        "cast_shadow": True,
+        "shadow_size": 2048,
+    },
+    "warm": {
+        "azimuth_deg": 42.0,
+        "elevation_deg": 48.0,
+        "intensity": 0.95,
+        "ambient": 0.28,
+        "tint_rgb": [1.05, 0.92, 0.72],
+        "cast_shadow": True,
+        "shadow_size": 2048,
+    },
+    "cool": {
+        "azimuth_deg": -35.0,
+        "elevation_deg": 55.0,
+        "intensity": 0.95,
+        "ambient": 0.30,
+        "tint_rgb": [0.80, 0.92, 1.05],
+        "cast_shadow": True,
+        "shadow_size": 2048,
+    },
+    "harsh_side": {
+        "azimuth_deg": 65.0,
+        "elevation_deg": 32.0,
+        "intensity": 1.05,
+        "ambient": 0.22,
+        "tint_rgb": [1.05, 0.92, 0.72],
+        "cast_shadow": True,
+        "shadow_size": 2048,
+    },
+    "lab_overhead_right": {
+        "azimuth_deg": -174.0,
+        "elevation_deg": 59.0,
+        "intensity": 1.00,
+        "ambient": 0.31,
+        "tint_rgb": [0.99, 0.99, 1.00],
+        "cast_shadow": True,
+        "shadow_size": 2048,
+        "key_diffuse_scale": 0.22,
+        "fill_intensity": 0.24,
+        "soft_shadow": True,
+    },
+    "lab_shadow_close": {
+        "azimuth_deg": -173.0,
+        "elevation_deg": 58.0,
+        "intensity": 1.02,
+        "ambient": 0.30,
+        "tint_rgb": [0.99, 0.99, 1.00],
+        "cast_shadow": True,
+        "shadow_size": 2048,
+        "key_diffuse_scale": 0.28,
+        "fill_intensity": 0.20,
+        "soft_shadow": True,
+    },
+}
+
+NUT_STYLES = ("matte_cyl", "metallic_hex")
+
+REAL_CAR_NOISE = {
+    "arm_noise_mm": 3.2,
+    "arm_deadband_mm": 2.0,
+    "arm_z_backlash_mm": 3.5,
+    "arm_z_drift_deg": 32.5,
+    "chassis_slip": 0.12,
+    "chassis_deadband_s": 0.07,
+    "chassis_yaw_drift": 0.18,
+    "cam_jitter_px": 1.2,
+    "strict_suction_seal": True,
+    "suction_min_coverage": 0.92,
+}
+
+FLOOR_TEXTURES = ("matte_desk", "matte_grid", "solid", "wood")
+
+
+def hex_to_rgb01(value, default=(0.88, 0.88, 0.88)):
+    """Convert `#rrggbb` or 3-element RGB into normalized `[r, g, b]` floats in [0, 1]."""
+    if isinstance(value, (list, tuple)) and len(value) == 3:
+        vals = [float(v) for v in value]
+        scale = 255.0 if max(vals) > 1.05 else 1.0
+        return [round(max(0.0, min(1.0, v / scale)), 4) for v in vals]
+    s = str(value or "").strip().lstrip("#")
+    if len(s) == 6 and re.fullmatch(r"[0-9a-fA-F]{6}", s):
+        return [round(int(s[i : i + 2], 16) / 255.0, 4) for i in (0, 2, 4)]
+    return list(default)
+
+
+def rgb01_to_hex(rgb):
+    r, g, b = [max(0, min(255, int(round(float(v) * 255.0)))) for v in rgb[:3]]
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def normalize_hex(value, default="#e2e2e2"):
+    return rgb01_to_hex(hex_to_rgb01(value, default=hex_to_rgb01(default)))
+
+
+DEFAULT_SCENE_CONFIG = {
+    "preset": "yellow_green_cubes",
+    "camera_pitch_deg": 30.0,
+    "floor": {
+        "color": "#e2e2e2",
+        "texture": "matte_desk",
+        "reflectance": 0.0,
+        "specular": 0.03,
+    },
+    "wall": {
+        "color": "#ededeb",
+        "x_m": 1.35,
+    },
+    "lighting": {
+        "preset": "neutral",
+        **LIGHTING_PRESETS["neutral"],
+    },
+    "car": {
+        "x": 0.0,
+        "y": 0.0,
+        "yaw_deg": 0.0,
+        "arm_xyz": [250.0, 0.0, 62.0],
+        "nut_style": "matte_cyl",
+    },
+    "blocks": [],
+    "targets": [],
+    "noise": {
+        "arm_noise_mm": 0.0,
+        "arm_deadband_mm": 0.0,
+        "arm_z_backlash_mm": 0.0,
+        "arm_z_drift_deg": 0.0,
+        "chassis_slip": 0.0,
+        "chassis_deadband_s": 0.0,
+        "chassis_yaw_drift": 0.0,
+        "cam_jitter_px": 0.0,
+        "strict_suction_seal": True,
+        "suction_min_coverage": 0.92,
+    },
+}
+
+PRESETS = {
+    "default_red": {
+        "preset": "default_red",
+        "camera_pitch_deg": 30.0,
+        "floor": {"color": "#e2e2e2", "texture": "matte_desk", "reflectance": 0.0},
+        "lighting": {"preset": "neutral", **LIGHTING_PRESETS["neutral"]},
+        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 62.0]},
+        "blocks": [
+            {
+                "name": "red_block",
+                "size_mm": [46.0, 31.0, 30.0],
+                "pos_m": [0.36, 0.02],
+                "yaw_deg": 8.0,
+                "color": "#d83428",
+                "roughness": 0.65,
+                "mass": 0.06,
+            }
+        ],
+        "noise": {"arm_noise_mm": 0.0, "arm_deadband_mm": 0.0, "chassis_slip": 0.0, "strict_suction_seal": True},
+    },
+    "yellow_green_cubes": {
+        "preset": "yellow_green_cubes",
+        "camera_pitch_deg": 30.0,
+        "floor": {"color": "#e2e2e2", "texture": "matte_desk", "reflectance": 0.0},
+        "lighting": {"preset": "neutral", **LIGHTING_PRESETS["neutral"]},
+        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 62.0]},
+        "blocks": [
+            {
+                "name": "yellow_cube",
+                "size_mm": [60.0, 60.0, 60.0],
+                "pos_m": [0.38, 0.075],
+                "yaw_deg": 12.0,
+                "color": "#e8d048",
+                "roughness": 0.65,
+                "mass": 0.09,
+            },
+            {
+                "name": "green_cube",
+                "size_mm": [60.0, 60.0, 60.0],
+                "pos_m": [0.40, -0.08],
+                "yaw_deg": 35.0,
+                "color": "#68aa6a",
+                "roughness": 0.65,
+                "mass": 0.09,
+            },
+        ],
+        "noise": {"arm_noise_mm": 0.0, "arm_deadband_mm": 0.0, "chassis_slip": 0.0, "strict_suction_seal": True},
+    },
+    "multi_shape_blocks": {
+        "preset": "multi_shape_blocks",
+        "camera_pitch_deg": 30.0,
+        "floor": {"color": "#e4e4e4", "texture": "matte_desk", "reflectance": 0.0},
+        "lighting": {"preset": "neutral", **LIGHTING_PRESETS["neutral"]},
+        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 62.0]},
+        "blocks": [
+            {
+                "name": "orange_tile",
+                "size_mm": [42.0, 34.0, 14.0],
+                "pos_m": [0.35, 0.07],
+                "yaw_deg": 5.0,
+                "color": "#ea7c28",
+                "roughness": 0.65,
+                "mass": 0.04,
+            },
+            {
+                "name": "blue_bar",
+                "size_mm": [36.0, 70.0, 52.0],
+                "pos_m": [0.42, -0.07],
+                "yaw_deg": 22.0,
+                "color": "#2c6cd6",
+                "roughness": 0.65,
+                "mass": 0.08,
+            },
+            {
+                "name": "purple_cube",
+                "size_mm": [50.0, 50.0, 50.0],
+                "pos_m": [0.50, 0.01],
+                "yaw_deg": 42.0,
+                "color": "#9448b8",
+                "roughness": 0.65,
+                "mass": 0.08,
+            },
+        ],
+        "noise": {"arm_noise_mm": 0.0, "arm_deadband_mm": 0.0, "chassis_slip": 0.0, "strict_suction_seal": True},
+    },
+    "harsh_shadow_warm": {
+        "preset": "harsh_shadow_warm",
+        "camera_pitch_deg": 30.0,
+        "floor": {"color": "#c9b18f", "texture": "wood", "reflectance": 0.0},
+        "lighting": {"preset": "harsh_side", **LIGHTING_PRESETS["harsh_side"]},
+        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 62.0]},
+        "blocks": [
+            {
+                "name": "yellow_cube",
+                "size_mm": [58.0, 58.0, 58.0],
+                "pos_m": [0.37, 0.05],
+                "yaw_deg": 15.0,
+                "color": "#e8d048",
+                "roughness": 0.65,
+                "mass": 0.08,
+            },
+            {
+                "name": "red_block",
+                "size_mm": [46.0, 31.0, 30.0],
+                "pos_m": [0.41, -0.06],
+                "yaw_deg": -18.0,
+                "color": "#d83428",
+                "roughness": 0.65,
+                "mass": 0.06,
+            },
+        ],
+        "noise": {"arm_noise_mm": 0.0, "arm_deadband_mm": 0.0, "chassis_slip": 0.0, "strict_suction_seal": True},
+    },
+    "empty_calibration": {
+        "preset": "empty_calibration",
+        "camera_pitch_deg": 30.0,
+        "floor": {"color": "#e2e2e2", "texture": "matte_desk", "reflectance": 0.0},
+        "lighting": {"preset": "neutral", **LIGHTING_PRESETS["neutral"]},
+        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0]},
+        "blocks": [],
+        "noise": {"arm_noise_mm": 0.0, "arm_deadband_mm": 0.0, "chassis_slip": 0.0, "strict_suction_seal": True},
+    },
+    "red3_gray2": {
+        "preset": "red3_gray2",
+        "camera_pitch_deg": 30.0,
+        "floor": {"color": "#e2e2e2", "texture": "matte_desk", "reflectance": 0.0},
+        "lighting": {"preset": "neutral", **LIGHTING_PRESETS["neutral"]},
+        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 62.0]},
+        "blocks": [
+            {
+                "name": "red_1",
+                "size_mm": [48.0, 48.0, 48.0],
+                "pos_m": [0.34, 0.14],
+                "yaw_deg": 10.0,
+                "color": "#d83428",
+                "roughness": 0.65,
+                "mass": 0.08,
+            },
+            {
+                "name": "gray_1",
+                "size_mm": [48.0, 48.0, 48.0],
+                "pos_m": [0.35, -0.10],
+                "yaw_deg": -14.0,
+                "color": "#747474",
+                "roughness": 0.78,
+                "mass": 0.08,
+            },
+            {
+                "name": "red_2",
+                "size_mm": [48.0, 48.0, 48.0],
+                "pos_m": [0.40, 0.01],
+                "yaw_deg": 24.0,
+                "color": "#d83428",
+                "roughness": 0.65,
+                "mass": 0.08,
+            },
+            {
+                "name": "gray_2",
+                "size_mm": [48.0, 48.0, 48.0],
+                "pos_m": [0.47, 0.11],
+                "yaw_deg": 8.0,
+                "color": "#747474",
+                "roughness": 0.78,
+                "mass": 0.08,
+            },
+            {
+                "name": "red_3",
+                "size_mm": [48.0, 48.0, 48.0],
+                "pos_m": [0.49, -0.07],
+                "yaw_deg": -22.0,
+                "color": "#d83428",
+                "roughness": 0.65,
+                "mass": 0.08,
+            },
+        ],
+        "noise": {"arm_noise_mm": 0.0, "arm_deadband_mm": 0.0, "chassis_slip": 0.0, "strict_suction_seal": True},
+    },
+    "real_20261129_ryg_sort": {
+        "preset": "real_20261129_ryg_sort",
+        "camera_pitch_deg": 29.5,
+        "floor": {"color": "#e4ddd8", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.10},
+        "wall": {"color": "#b5aca8", "x_m": 0.88},
+        "lighting": {"preset": "lab_overhead_right", **LIGHTING_PRESETS["lab_overhead_right"]},
+        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 62.0], "nut_style": "metallic_hex"},
+        "blocks": [
+            {
+                "name": "red_cube",
+                "size_mm": [56.0, 56.0, 56.0],
+                "pos_m": [0.395, 0.112],
+                "yaw_deg": -10.0,
+                "color": "#f04b58",
+                "roughness": 0.45,
+                "mass": 0.09,
+            },
+            {
+                "name": "green_cube",
+                "size_mm": [56.0, 56.0, 56.0],
+                "pos_m": [0.485, 0.015],
+                "yaw_deg": 26.0,
+                "color": "#56ad8c",
+                "roughness": 0.50,
+                "mass": 0.09,
+            },
+            {
+                "name": "yellow_cube",
+                "size_mm": [56.0, 56.0, 56.0],
+                "pos_m": [0.360, -0.032],
+                "yaw_deg": -8.0,
+                "color": "#f7e868",
+                "roughness": 0.45,
+                "mass": 0.09,
+            },
+        ],
+        "noise": copy.deepcopy(REAL_CAR_NOISE),
+    },
+    "real_20261129_ryg_shadow_close": {
+        "preset": "real_20261129_ryg_shadow_close",
+        "camera_pitch_deg": 29.5,
+        "floor": {"color": "#ebe5e1", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.12},
+        "wall": {"color": "#c2b8b3", "x_m": 0.62},
+        "lighting": {"preset": "lab_shadow_close", **LIGHTING_PRESETS["lab_shadow_close"]},
+        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0], "nut_style": "metallic_hex"},
+        "blocks": [
+            {
+                "name": "red_cube",
+                "size_mm": [56.0, 56.0, 56.0],
+                "pos_m": [0.220, -0.002],
+                "yaw_deg": -15.0,
+                "color": "#f04b58",
+                "roughness": 0.45,
+                "mass": 0.09,
+            },
+            {
+                "name": "green_cube",
+                "size_mm": [56.0, 56.0, 56.0],
+                "pos_m": [0.265, -0.105],
+                "yaw_deg": 28.0,
+                "color": "#56ad8c",
+                "roughness": 0.50,
+                "mass": 0.09,
+            },
+            {
+                "name": "yellow_cube",
+                "size_mm": [56.0, 56.0, 56.0],
+                "pos_m": [0.156, -0.109],
+                "yaw_deg": -15.0,
+                "color": "#f7e868",
+                "roughness": 0.45,
+                "mass": 0.09,
+            },
+        ],
+        "noise": copy.deepcopy(REAL_CAR_NOISE),
+    },
+    "real_20261129_mixed_heights_eccentric": {
+        "preset": "real_20261129_mixed_heights_eccentric",
+        "camera_pitch_deg": 29.5,
+        "floor": {"color": "#e6e0dc", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.12},
+        "wall": {"color": "#b8afa9", "x_m": 0.88},
+        "lighting": {"preset": "lab_overhead_right", **LIGHTING_PRESETS["lab_overhead_right"]},
+        "car": {"x": -0.02, "y": -0.045, "yaw_deg": 11.5, "arm_xyz": [250.0, 0.0, 62.0], "nut_style": "metallic_hex"},
+        "blocks": [
+            {
+                "name": "red_short_tile",
+                "size_mm": [52.0, 44.0, 16.0],
+                "pos_m": [0.355, 0.075],
+                "yaw_deg": -14.0,
+                "color": "#f04b58",
+                "roughness": 0.45,
+                "mass": 0.05,
+            },
+            {
+                "name": "yellow_short_block",
+                "size_mm": [48.0, 42.0, 19.0],
+                "pos_m": [0.385, -0.085],
+                "yaw_deg": 18.0,
+                "color": "#f7e868",
+                "roughness": 0.45,
+                "mass": 0.05,
+            },
+            {
+                "name": "green_tall_cube",
+                "size_mm": [58.0, 58.0, 58.0],
+                "pos_m": [0.475, 0.025],
+                "yaw_deg": 24.0,
+                "color": "#56ad8c",
+                "roughness": 0.50,
+                "mass": 0.09,
+            },
+            {
+                "name": "blue_tall_cube",
+                "size_mm": [56.0, 56.0, 56.0],
+                "pos_m": [0.445, 0.145],
+                "yaw_deg": -22.0,
+                "color": "#3b78d8",
+                "roughness": 0.48,
+                "mass": 0.09,
+            },
+        ],
+        "noise": copy.deepcopy(REAL_CAR_NOISE),
+    },
+    "bench_l1_arm_pick": {
+        "preset": "bench_l1_arm_pick",
+        "camera_pitch_deg": 30.0,
+        "floor": {"color": "#e4e2df", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.05},
+        "wall": {"color": "#c8c4c0", "x_m": 1.15},
+        "lighting": {"preset": "neutral", **LIGHTING_PRESETS["neutral"]},
+        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0], "nut_style": "matte_cyl"},
+        "blocks": [
+            {
+                "name": "red_block",
+                "size_mm": [52.0, 52.0, 48.0],
+                "pos_m": [0.185, 0.0],
+                "yaw_deg": 6.0,
+                "color": "#e23c42",
+                "roughness": 0.55,
+                "mass": 0.08,
+            },
+        ],
+        "targets": [],
+        "noise": {
+            "arm_noise_mm": 0.0,
+            "arm_deadband_mm": 0.0,
+            "arm_z_backlash_mm": 0.0,
+            "arm_z_drift_deg": 0.0,
+            "chassis_slip": 0.0,
+            "chassis_deadband_s": 0.0,
+            "chassis_yaw_drift": 0.0,
+            "cam_jitter_px": 0.0,
+            "strict_suction_seal": True,
+            "suction_min_coverage": 0.92,
+        },
+    },
+    "bench_l2_approach_pick": {
+        "preset": "bench_l2_approach_pick",
+        "camera_pitch_deg": 30.0,
+        "floor": {"color": "#e4e2df", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.05},
+        "wall": {"color": "#c8c4c0", "x_m": 1.15},
+        "lighting": {"preset": "neutral", **LIGHTING_PRESETS["neutral"]},
+        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0], "nut_style": "matte_cyl"},
+        "blocks": [
+            {
+                "name": "red_block",
+                "size_mm": [54.0, 54.0, 50.0],
+                "pos_m": [0.39, 0.04],
+                "yaw_deg": -10.0,
+                "color": "#e23c42",
+                "roughness": 0.55,
+                "mass": 0.08,
+            },
+        ],
+        "targets": [],
+        "noise": {
+            "arm_noise_mm": 0.0,
+            "arm_deadband_mm": 0.0,
+            "arm_z_backlash_mm": 0.0,
+            "arm_z_drift_deg": 0.0,
+            "chassis_slip": 0.0,
+            "chassis_deadband_s": 0.0,
+            "chassis_yaw_drift": 0.0,
+            "cam_jitter_px": 0.0,
+            "strict_suction_seal": True,
+            "suction_min_coverage": 0.92,
+        },
+    },
+    "bench_l3_color_place": {
+        "preset": "bench_l3_color_place",
+        "camera_pitch_deg": 30.0,
+        "floor": {"color": "#e4e2df", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.06},
+        "wall": {"color": "#c2beb9", "x_m": 1.10},
+        "lighting": {"preset": "neutral", **LIGHTING_PRESETS["neutral"]},
+        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0], "nut_style": "matte_cyl"},
+        "blocks": [
+            {
+                "name": "red_block",
+                "size_mm": [50.0, 50.0, 50.0],
+                "pos_m": [0.36, 0.08],
+                "yaw_deg": -8.0,
+                "color": "#e23c42",
+                "roughness": 0.55,
+                "mass": 0.08,
+            },
+            {
+                "name": "yellow_block",
+                "size_mm": [50.0, 50.0, 50.0],
+                "pos_m": [0.43, -0.02],
+                "yaw_deg": 14.0,
+                "color": "#ebd448",
+                "roughness": 0.55,
+                "mass": 0.08,
+            },
+            {
+                "name": "blue_block",
+                "size_mm": [50.0, 50.0, 50.0],
+                "pos_m": [0.45, 0.14],
+                "yaw_deg": -18.0,
+                "color": "#3474d6",
+                "roughness": 0.55,
+                "mass": 0.08,
+            },
+        ],
+        "targets": [
+            {
+                "name": "green_bowl",
+                "kind": "bowl",
+                "pos_m": [0.30, -0.18],
+                "size_mm": [124.0, 124.0, 18.0],
+                "wall_mm": 6.0,
+                "yaw_deg": 0.0,
+                "color": "#3ea868",
+            },
+        ],
+        "noise": {
+            "arm_noise_mm": 0.0,
+            "arm_deadband_mm": 0.0,
+            "arm_z_backlash_mm": 0.0,
+            "arm_z_drift_deg": 0.0,
+            "chassis_slip": 0.0,
+            "chassis_deadband_s": 0.0,
+            "chassis_yaw_drift": 0.0,
+            "cam_jitter_px": 0.0,
+            "strict_suction_seal": True,
+            "suction_min_coverage": 0.92,
+        },
+    },
+    "bench_l4_search_noisy": {
+        "preset": "bench_l4_search_noisy",
+        "camera_pitch_deg": 30.0,
+        "floor": {"color": "#e6e0dc", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.10},
+        "wall": {"color": "#b8afa9", "x_m": 0.98},
+        "lighting": {"preset": "lab_overhead_right", **LIGHTING_PRESETS["lab_overhead_right"]},
+        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0], "nut_style": "metallic_hex"},
+        "blocks": [
+            {
+                "name": "red_block",
+                "size_mm": [48.0, 44.0, 28.0],
+                "pos_m": [0.27, 0.30],
+                "yaw_deg": 22.0,
+                "color": "#e23c42",
+                "roughness": 0.48,
+                "mass": 0.06,
+            },
+            {
+                "name": "yellow_distractor",
+                "size_mm": [54.0, 54.0, 54.0],
+                "pos_m": [0.42, -0.05],
+                "yaw_deg": -12.0,
+                "color": "#ebd448",
+                "roughness": 0.50,
+                "mass": 0.09,
+            },
+        ],
+        "targets": [],
+        "noise": {
+            "arm_noise_mm": 2.0,
+            "arm_deadband_mm": 1.0,
+            "arm_z_backlash_mm": 2.0,
+            "arm_z_drift_deg": 18.0,
+            "chassis_slip": 0.10,
+            "chassis_deadband_s": 0.05,
+            "chassis_yaw_drift": 0.15,
+            "cam_jitter_px": 0.8,
+            "strict_suction_seal": True,
+            "suction_min_coverage": 0.92,
+        },
+    },
+    "bench_l5_stack_blocks": {
+        "preset": "bench_l5_stack_blocks",
+        "camera_pitch_deg": 30.0,
+        "floor": {"color": "#e4e2df", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.06},
+        "wall": {"color": "#c2beb9", "x_m": 1.10},
+        "lighting": {"preset": "neutral", **LIGHTING_PRESETS["neutral"]},
+        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0], "nut_style": "matte_cyl"},
+        "blocks": [
+            {
+                "name": "red_block",
+                "size_mm": [48.0, 48.0, 48.0],
+                "pos_m": [0.36, 0.09],
+                "yaw_deg": 8.0,
+                "color": "#e23c42",
+                "roughness": 0.55,
+                "mass": 0.075,
+            },
+            {
+                "name": "yellow_block",
+                "size_mm": [56.0, 56.0, 54.0],
+                "pos_m": [0.39, -0.09],
+                "yaw_deg": -6.0,
+                "color": "#ebd448",
+                "roughness": 0.55,
+                "mass": 0.10,
+            },
+        ],
+        "targets": [],
+        "noise": {
+            "arm_noise_mm": 0.0,
+            "arm_deadband_mm": 0.0,
+            "arm_z_backlash_mm": 0.0,
+            "arm_z_drift_deg": 0.0,
+            "chassis_slip": 0.0,
+            "chassis_deadband_s": 0.0,
+            "chassis_yaw_drift": 0.0,
+            "cam_jitter_px": 0.0,
+            "strict_suction_seal": True,
+            "suction_min_coverage": 0.92,
+        },
+    },
+}
+
+BENCHMARK_TASKS = (
+    "bench_l1_arm_pick",
+    "bench_l2_approach_pick",
+    "bench_l3_color_place",
+    "bench_l4_search_noisy",
+    "bench_l5_stack_blocks",
+)
+
+TARGET_KINDS = ("mat", "bowl")
+
+
+def _apply_benchmark_seed_perturbation(cfg, seed):
+    """Apply deterministic bounded pose perturbation for L1-L5 benchmark presets."""
+    preset = str(cfg.get("preset") or "")
+    if preset not in BENCHMARK_TASKS or seed is None:
+        return cfg
+    rng = random.Random(int(seed))
+    blocks = cfg.get("blocks") or []
+    targets = cfg.get("targets") or []
+
+    if preset == "bench_l1_arm_pick" and len(blocks) >= 1:
+        blocks[0]["pos_m"] = [
+            round(0.185 + rng.uniform(-0.015, 0.015), 4),
+            round(rng.uniform(-0.012, 0.012), 4),
+        ]
+        blocks[0]["yaw_deg"] = round(rng.uniform(-15.0, 15.0), 2)
+
+    elif preset == "bench_l2_approach_pick" and len(blocks) >= 1:
+        dist = rng.uniform(0.32, 0.48)
+        ang = math.radians(rng.uniform(-18.0, 18.0))
+        blocks[0]["pos_m"] = [round(dist * math.cos(ang), 4), round(dist * math.sin(ang), 4)]
+        blocks[0]["yaw_deg"] = round(rng.uniform(-25.0, 25.0), 2)
+
+    elif preset == "bench_l3_color_place" and len(blocks) >= 3:
+        blocks[0]["pos_m"] = [round(0.36 + rng.uniform(-0.025, 0.025), 4), round(0.08 + rng.uniform(-0.025, 0.025), 4)]
+        blocks[1]["pos_m"] = [round(0.43 + rng.uniform(-0.025, 0.025), 4), round(-0.02 + rng.uniform(-0.02, 0.02), 4)]
+        blocks[2]["pos_m"] = [round(0.46 + rng.uniform(-0.02, 0.025), 4), round(0.15 + rng.uniform(-0.02, 0.02), 4)]
+        for b in blocks[:3]:
+            b["yaw_deg"] = round(rng.uniform(-22.0, 22.0), 2)
+        if targets:
+            targets[0]["pos_m"] = [round(0.30 + rng.uniform(-0.02, 0.02), 4), round(-0.185 + rng.uniform(-0.02, 0.015), 4)]
+
+    elif preset == "bench_l4_search_noisy" and len(blocks) >= 2:
+        side = 1.0 if rng.random() < 0.5 else -1.0
+        dist = rng.uniform(0.37, 0.45)
+        ang = math.radians(side * rng.uniform(38.0, 50.0))
+        blocks[0]["pos_m"] = [round(dist * math.cos(ang), 4), round(dist * math.sin(ang), 4)]
+        blocks[0]["yaw_deg"] = round(rng.uniform(-25.0, 25.0), 2)
+        blocks[1]["pos_m"] = [
+            round(0.41 + rng.uniform(-0.03, 0.03), 4),
+            round(-side * rng.uniform(0.03, 0.08), 4),
+        ]
+        blocks[1]["yaw_deg"] = round(rng.uniform(-25.0, 25.0), 2)
+
+    elif preset == "bench_l5_stack_blocks" and len(blocks) >= 2:
+        blocks[0]["pos_m"] = [round(0.36 + rng.uniform(-0.025, 0.025), 4), round(0.095 + rng.uniform(-0.02, 0.02), 4)]
+        blocks[1]["pos_m"] = [round(0.39 + rng.uniform(-0.025, 0.025), 4), round(-0.095 + rng.uniform(-0.02, 0.02), 4)]
+        for b in blocks[:2]:
+            b["yaw_deg"] = round(rng.uniform(-20.0, 20.0), 2)
+
+    return cfg
+
+
+def get_preset(name="yellow_green_cubes", seed=None):
+    key = str(name or "yellow_green_cubes").strip()
+    if key not in PRESETS:
+        raise ValueError(f"unknown preset '{key}'; expected one of {list(PRESETS.keys())}")
+    cfg = copy.deepcopy(PRESETS[key])
+    if seed is not None:
+        _apply_benchmark_seed_perturbation(cfg, seed)
+    return normalize_scene_config(cfg, base=DEFAULT_SCENE_CONFIG)
+
+
+def _clamp(v, lo, hi):
+    return max(lo, min(hi, float(v)))
+
+
+def normalize_scene_config(cfg=None, base=None):
+    """Merge and validate a partial or full scene configuration dict."""
+    out = copy.deepcopy(base if base is not None else DEFAULT_SCENE_CONFIG)
+    if not cfg:
+        return out
+
+    if "preset" in cfg and cfg["preset"] in PRESETS and base is None:
+        out = get_preset(cfg["preset"])
+    if "preset" in cfg:
+        out["preset"] = str(cfg["preset"] or out.get("preset") or "custom")
+    if "camera_pitch_deg" in cfg:
+        out["camera_pitch_deg"] = round(_clamp(cfg["camera_pitch_deg"], 10.0, 55.0), 2)
+
+    if isinstance(cfg.get("floor"), dict):
+        fl = cfg["floor"]
+        if "color" in fl:
+            out["floor"]["color"] = normalize_hex(fl["color"], out["floor"]["color"])
+        if fl.get("texture") in FLOOR_TEXTURES:
+            out["floor"]["texture"] = fl["texture"]
+        if "reflectance" in fl:
+            out["floor"]["reflectance"] = round(_clamp(fl["reflectance"], 0.0, 0.4), 3)
+        if "specular" in fl:
+            out["floor"]["specular"] = round(_clamp(fl["specular"], 0.0, 0.5), 3)
+
+    if isinstance(cfg.get("wall"), dict):
+        wl = cfg["wall"]
+        out.setdefault("wall", copy.deepcopy(DEFAULT_SCENE_CONFIG["wall"]))
+        if "color" in wl:
+            out["wall"]["color"] = normalize_hex(wl["color"], out["wall"]["color"])
+        if "x_m" in wl:
+            out["wall"]["x_m"] = round(_clamp(wl["x_m"], 0.55, 2.20), 3)
+    elif "wall" not in out:
+        out["wall"] = copy.deepcopy(DEFAULT_SCENE_CONFIG["wall"])
+
+    if isinstance(cfg.get("lighting"), dict):
+        lt = dict(cfg["lighting"])
+        lp_name = lt.get("preset")
+        if lp_name in LIGHTING_PRESETS and lp_name != out["lighting"].get("preset"):
+            out["lighting"] = {"preset": lp_name, **copy.deepcopy(LIGHTING_PRESETS[lp_name])}
+        elif lp_name in LIGHTING_PRESETS:
+            out["lighting"]["preset"] = lp_name
+        elif lp_name is not None:
+            out["lighting"]["preset"] = str(lp_name)
+        if "azimuth_deg" in lt:
+            out["lighting"]["azimuth_deg"] = round(_clamp(lt["azimuth_deg"], -180.0, 180.0), 1)
+        if "elevation_deg" in lt:
+            out["lighting"]["elevation_deg"] = round(_clamp(lt["elevation_deg"], 10.0, 88.0), 1)
+        if "intensity" in lt:
+            out["lighting"]["intensity"] = round(_clamp(lt["intensity"], 0.1, 2.0), 3)
+        if "ambient" in lt:
+            out["lighting"]["ambient"] = round(_clamp(lt["ambient"], 0.02, 0.8), 3)
+        if isinstance(lt.get("tint_rgb"), (list, tuple)) and len(lt["tint_rgb"]) == 3:
+            out["lighting"]["tint_rgb"] = [round(_clamp(v, 0.1, 1.8), 3) for v in lt["tint_rgb"]]
+        if "cast_shadow" in lt:
+            out["lighting"]["cast_shadow"] = bool(lt["cast_shadow"])
+        if "shadow_size" in lt:
+            ss = int(lt["shadow_size"])
+            out["lighting"]["shadow_size"] = ss if ss in (1024, 2048, 4096) else 4096
+        if "key_diffuse_scale" in lt:
+            out["lighting"]["key_diffuse_scale"] = round(_clamp(lt["key_diffuse_scale"], 0.05, 1.2), 3)
+        if "fill_intensity" in lt:
+            out["lighting"]["fill_intensity"] = round(_clamp(lt["fill_intensity"], 0.0, 1.0), 3)
+        if "soft_shadow" in lt:
+            out["lighting"]["soft_shadow"] = bool(lt["soft_shadow"])
+
+    if isinstance(cfg.get("car"), dict):
+        car = cfg["car"]
+        if "x" in car:
+            out["car"]["x"] = round(_clamp(car["x"], -2.5, 2.5), 4)
+        if "y" in car:
+            out["car"]["y"] = round(_clamp(car["y"], -2.5, 2.5), 4)
+        if "yaw_deg" in car:
+            out["car"]["yaw_deg"] = round(float(car["yaw_deg"]), 2)
+        if isinstance(car.get("arm_xyz"), (list, tuple)) and len(car["arm_xyz"]) == 3:
+            ax, ay, az = (float(v) for v in car["arm_xyz"])
+            out["car"]["arm_xyz"] = [
+                round(_clamp(ax, 100.0, 300.0), 2),
+                round(_clamp(ay, -40.0, 40.0), 2),
+                round(_clamp(az, 0.0, 140.0), 2),
+            ]
+        if car.get("nut_style") in NUT_STYLES:
+            out["car"]["nut_style"] = car["nut_style"]
+    out["car"].setdefault("nut_style", "matte_cyl")
+
+    if isinstance(cfg.get("blocks"), list):
+        used = set()
+        norm_blocks = []
+        explicit_pos_flags = []
+        for idx, b in enumerate(cfg["blocks"]):
+            if not isinstance(b, dict):
+                continue
+            raw_name = re.sub(r"[^A-Za-z0-9_-]+", "_", str(b.get("name") or f"block_{idx}")).strip("_") or f"block_{idx}"
+            name = raw_name
+            suffix = 1
+            while name in used:
+                suffix += 1
+                name = f"{raw_name}_{suffix}"
+            used.add(name)
+            sz = b.get("size_mm") or [50.0, 50.0, 50.0]
+            has_pos = isinstance(b.get("pos_m"), (list, tuple)) and len(b["pos_m"]) >= 2
+            pos = b["pos_m"] if has_pos else [0.38, 0.0]
+            z_raw = b.get("z_m")
+            z_m = round(_clamp(0.0 if z_raw is None else z_raw, 0.0, 0.60), 4)
+            stack_on = str(b.get("stack_on") or "").strip()
+            norm_blocks.append({
+                "name": name,
+                "size_mm": [round(_clamp(v, 12.0, 220.0), 2) for v in sz[:3]],
+                "pos_m": [round(_clamp(pos[0], -2.2, 2.2), 4), round(_clamp(pos[1], -2.2, 2.2), 4)] if has_pos else None,
+                "z_m": z_m,
+                "stack_on": stack_on,
+                "yaw_deg": round(float(b.get("yaw_deg", 0.0)), 2),
+                "color": normalize_hex(b.get("color", "#e8d048"), "#e8d048"),
+                "roughness": round(_clamp(b.get("roughness", 0.65), 0.05, 1.0), 2),
+                "mass": round(_clamp(b.get("mass", 0.08), 0.01, 2.0), 3),
+            })
+            explicit_pos_flags.append(has_pos)
+        if any(not flag for flag in explicit_pos_flags):
+            resolved = resolve_block_poses(norm_blocks)
+            for nb, rb in zip(norm_blocks, resolved):
+                nb["pos_m"] = [round(_clamp(rb["pos_m"][0], -2.2, 2.2), 4), round(_clamp(rb["pos_m"][1], -2.2, 2.2), 4)]
+        out["blocks"] = norm_blocks
+
+    if isinstance(cfg.get("targets"), list):
+        used_t = set()
+        norm_targets = []
+        for idx, t in enumerate(cfg["targets"]):
+            if not isinstance(t, dict):
+                continue
+            raw_name = re.sub(r"[^A-Za-z0-9_-]+", "_", str(t.get("name") or f"target_{idx}")).strip("_") or f"target_{idx}"
+            tname = raw_name
+            suf = 1
+            while tname in used_t:
+                suf += 1
+                tname = f"{raw_name}_{suf}"
+            used_t.add(tname)
+            kind = str(t.get("kind") or "mat").strip().lower()
+            if kind not in TARGET_KINDS:
+                kind = "mat"
+            pos = t.get("pos_m") if isinstance(t.get("pos_m"), (list, tuple)) and len(t["pos_m"]) >= 2 else [0.32, -0.16]
+            sz = t.get("size_mm") if isinstance(t.get("size_mm"), (list, tuple)) and len(t["size_mm"]) >= 2 else [120.0, 120.0, 18.0]
+            h_default = 2.0 if kind == "mat" else 18.0
+            h_val = float(sz[2]) if len(sz) >= 3 else h_default
+            norm_targets.append({
+                "name": tname,
+                "kind": kind,
+                "pos_m": [round(_clamp(pos[0], -2.0, 2.0), 4), round(_clamp(pos[1], -2.0, 2.0), 4)],
+                "size_mm": [
+                    round(_clamp(sz[0], 40.0, 400.0), 2),
+                    round(_clamp(sz[1], 40.0, 400.0), 2),
+                    round(_clamp(h_val, 1.0, 60.0), 2),
+                ],
+                "wall_mm": round(_clamp(t.get("wall_mm", 6.0), 3.0, 20.0), 2),
+                "yaw_deg": round(float(t.get("yaw_deg", 0.0)), 2),
+                "color": normalize_hex(t.get("color", "#3ea868"), "#3ea868"),
+            })
+        out["targets"] = norm_targets
+    elif "targets" not in out:
+        out["targets"] = []
+
+    if isinstance(cfg.get("noise"), dict):
+        nz = cfg["noise"]
+        if "arm_noise_mm" in nz:
+            out["noise"]["arm_noise_mm"] = round(_clamp(nz["arm_noise_mm"], 0.0, 15.0), 2)
+        if "arm_deadband_mm" in nz:
+            out["noise"]["arm_deadband_mm"] = round(_clamp(nz["arm_deadband_mm"], 0.0, 8.0), 2)
+        if "arm_z_backlash_mm" in nz:
+            out["noise"]["arm_z_backlash_mm"] = round(_clamp(nz["arm_z_backlash_mm"], 0.0, 10.0), 2)
+        if "arm_z_drift_deg" in nz:
+            out["noise"]["arm_z_drift_deg"] = round(_clamp(nz["arm_z_drift_deg"], -45.0, 45.0), 2)
+        if "chassis_slip" in nz:
+            out["noise"]["chassis_slip"] = round(_clamp(nz["chassis_slip"], 0.0, 0.6), 3)
+        if "chassis_deadband_s" in nz:
+            out["noise"]["chassis_deadband_s"] = round(_clamp(nz["chassis_deadband_s"], 0.0, 0.30), 3)
+        if "chassis_yaw_drift" in nz:
+            out["noise"]["chassis_yaw_drift"] = round(_clamp(nz["chassis_yaw_drift"], -1.0, 1.0), 3)
+        if "cam_jitter_px" in nz:
+            out["noise"]["cam_jitter_px"] = round(_clamp(nz["cam_jitter_px"], 0.0, 6.0), 2)
+        if "strict_suction_seal" in nz:
+            out["noise"]["strict_suction_seal"] = bool(nz["strict_suction_seal"])
+        if "suction_min_coverage" in nz:
+            out["noise"]["suction_min_coverage"] = round(_clamp(nz["suction_min_coverage"], 0.35, 1.0), 3)
+    for k, v in DEFAULT_SCENE_CONFIG["noise"].items():
+        out["noise"].setdefault(k, v)
+
+    return out
+
+
+def resolve_block_poses(blocks):
+    """Resolve `stack_on` chains (with cycle detection) into world XY and `bottom_z` poses."""
+    if not blocks:
+        return []
+
+    by_name = {}
+    for idx, b in enumerate(blocks):
+        if isinstance(b, dict):
+            name = str(b.get("name") or f"block_{idx}").strip()
+            if name and name not in by_name:
+                by_name[name] = idx
+
+    cache = {}
+
+    def _resolve(idx, visiting):
+        if idx in cache:
+            return cache[idx]
+        b = blocks[idx] if isinstance(blocks[idx], dict) else {}
+        sz = b.get("size_mm") or [50.0, 50.0, 50.0]
+        H_m = float(sz[2]) / 1000.0
+        has_pos = isinstance(b.get("pos_m"), (list, tuple)) and len(b["pos_m"]) >= 2
+        explicit_xy = [float(b["pos_m"][0]), float(b["pos_m"][1])] if has_pos else None
+        z_raw = b.get("z_m")
+        z_base = _clamp(0.0 if z_raw is None else z_raw, 0.0, 0.60)
+        stack_on = str(b.get("stack_on") or "").strip()
+
+        if stack_on and stack_on in by_name:
+            parent_idx = by_name[stack_on]
+            if parent_idx == idx or parent_idx in visiting:
+                # Cycle detected: break cleanly back to ground/explicit z_m
+                xy = explicit_xy if explicit_xy is not None else [0.38, 0.0]
+                res = (round(xy[0], 5), round(xy[1], 5), round(z_base, 5), H_m)
+                cache[idx] = res
+                return res
+            visiting.add(idx)
+            px, py, p_bottom_z, p_H_m = _resolve(parent_idx, visiting)
+            visiting.remove(idx)
+            bottom_z = round(min(0.60, p_bottom_z + p_H_m), 5)
+            xy = explicit_xy if explicit_xy is not None else [px, py]
+        else:
+            bottom_z = round(z_base, 5)
+            xy = explicit_xy if explicit_xy is not None else [0.38, 0.0]
+
+        res = (round(float(xy[0]), 5), round(float(xy[1]), 5), bottom_z, H_m)
+        cache[idx] = res
+        return res
+
+    out = []
+    for idx, b in enumerate(blocks):
+        item = copy.deepcopy(b) if isinstance(b, dict) else {}
+        px, py, bottom_z, H_m = _resolve(idx, set())
+        item["pos_m"] = [px, py]
+        item["bottom_z"] = bottom_z
+        item["z_m"] = bottom_z
+        item["pz_m"] = round(bottom_z + 0.5 * H_m + 0.0004, 5)
+        out.append(item)
+    return out
+
+
+def _block_radius_m(b):
+    sz = b.get("size_mm") or [48.0, 48.0, 48.0]
+    return 0.5 * math.hypot(float(sz[0]) / 1000.0, float(sz[1]) / 1000.0)
+
+
+def _norm_blocks_only(blocks):
+    return normalize_scene_config({"blocks": blocks})["blocks"]
+
+
+def randomize_blocks_in_range(
+    blocks,
+    x_min=0.32,
+    x_max=0.50,
+    y_min=-0.14,
+    y_max=0.14,
+    yaw_min=-30.0,
+    yaw_max=30.0,
+    min_gap_m=0.020,
+    allow_stack=False,
+    seed=None,
+    fixed_obstacles=None,
+):
+    """Scatter `blocks` collision-free inside `[x_min, x_max] x [y_min, y_max]`, optionally stacking a subset."""
+    if not blocks:
+        return []
+
+    x_lo, x_hi = sorted((_clamp(x_min, -2.0, 2.0), _clamp(x_max, -2.0, 2.0)))
+    y_lo, y_hi = sorted((_clamp(y_min, -2.0, 2.0), _clamp(y_max, -2.0, 2.0)))
+    yaw_lo, yaw_hi = sorted((float(yaw_min), float(yaw_max)))
+    gap_req = max(0.002, float(min_gap_m))
+    rng = random.Random(seed)
+
+    work = [copy.deepcopy(b) for b in blocks]
+    n = len(work)
+    radii = [_block_radius_m(b) for b in work]
+
+    obstacles = []
+    if fixed_obstacles:
+        for ob in fixed_obstacles:
+            if isinstance(ob, dict) and isinstance(ob.get("pos_m"), (list, tuple)) and len(ob["pos_m"]) >= 2:
+                obstacles.append((float(ob["pos_m"][0]), float(ob["pos_m"][1]), _block_radius_m(ob)))
+
+    # Partition into ground blocks and optional stacked subset
+    indices = list(range(n))
+    rng.shuffle(indices)
+    if allow_stack and n >= 2:
+        n_stack = rng.randint(1, max(1, n // 2))
+        n_ground = n - n_stack
+        ground_indices = indices[:n_ground]
+        stack_indices = indices[n_ground:]
+    else:
+        ground_indices = indices
+        stack_indices = []
+
+    # Sort ground indices largest-first for higher packing success
+    ground_sorted = sorted(ground_indices, key=lambda i: radii[i], reverse=True)
+
+    def _try_place(gap):
+        for _restart in range(12):
+            placed = {}
+            occ = list(obstacles)
+            ok = True
+            for i in ground_sorted:
+                ri = radii[i]
+                found = None
+                for _attempt in range(360):
+                    cx = rng.uniform(x_lo, x_hi)
+                    cy = rng.uniform(y_lo, y_hi)
+                    if all(math.hypot(cx - ox, cy - oy) >= (ri + ro + gap) for ox, oy, ro in occ):
+                        found = (cx, cy)
+                        break
+                if found is None:
+                    ok = False
+                    break
+                placed[i] = found
+                occ.append((found[0], found[1], ri))
+            if ok:
+                return placed
+        return None
+
+    placements = None
+    for g_try in (gap_req, max(0.004, gap_req * 0.6), max(0.003, gap_req * 0.3), 0.002):
+        placements = _try_place(g_try)
+        if placements is not None:
+            break
+
+    if placements is None:
+        # Deterministic grid fallback inside bounds (or expanded slightly if needed)
+        placements = {}
+        cols = max(1, int(math.ceil(math.sqrt(len(ground_sorted)))))
+        rows = max(1, int(math.ceil(len(ground_sorted) / float(cols))))
+        for k, i in enumerate(ground_sorted):
+            r_idx = k // cols
+            c_idx = k % cols
+            fx = 0.5 if rows == 1 else r_idx / float(rows - 1)
+            fy = 0.5 if cols == 1 else c_idx / float(cols - 1)
+            placements[i] = (x_lo + fx * (x_hi - x_lo), y_lo + fy * (y_hi - y_lo))
+
+    for i in ground_indices:
+        cx, cy = placements[i]
+        work[i]["pos_m"] = [round(cx, 4), round(cy, 4)]
+        work[i]["z_m"] = 0.0
+        work[i]["stack_on"] = ""
+        work[i]["yaw_deg"] = round(rng.uniform(yaw_lo, yaw_hi), 2)
+
+    # Stack remaining subset cleanly onto distinct ground blocks
+    available_bases = list(ground_indices)
+    rng.shuffle(available_bases)
+    for k, i in enumerate(stack_indices):
+        base_idx = available_bases[k % len(available_bases)]
+        base_blk = work[base_idx]
+        work[i]["pos_m"] = list(base_blk["pos_m"])
+        work[i]["z_m"] = 0.0
+        work[i]["stack_on"] = str(base_blk.get("name") or f"block_{base_idx}")
+        work[i]["yaw_deg"] = round(rng.uniform(yaw_lo, yaw_hi), 2)
+
+    return _norm_blocks_only(work)
+
+
+def generate_batch_blocks(
+    existing_blocks=None,
+    *,
+    count=1,
+    prefix="block",
+    color="#d83428",
+    size_mm=(48.0, 48.0, 48.0),
+    mass=0.08,
+    roughness=0.65,
+    groups=None,
+    mode="grid",
+    replace=False,
+    pos_m=None,
+    stack_on="",
+    x_min=0.33,
+    x_max=0.50,
+    y_min=-0.14,
+    y_max=0.14,
+    yaw_min=-20.0,
+    yaw_max=20.0,
+    yaw_deg=0.0,
+    min_gap_m=0.020,
+    allow_stack=False,
+    seed=None,
+):
+    """Generate a batch of blocks (single group or multi-group) in `grid`, `random`, or `stack` layout."""
+    if isinstance(existing_blocks, int):
+        count = existing_blocks
+        existing_blocks = None
+
+    base_blocks = [] if replace or not existing_blocks else copy.deepcopy(list(existing_blocks))
+    used = {str(b.get("name", "")) for b in base_blocks if isinstance(b, dict)}
+
+    if groups and isinstance(groups, (list, tuple)):
+        spec_list = [dict(g) for g in groups if isinstance(g, dict)]
+    else:
+        spec_list = [
+            {
+                "count": count,
+                "prefix": prefix,
+                "color": color,
+                "size_mm": size_mm,
+                "mass": mass,
+                "roughness": roughness,
+                "yaw_deg": yaw_deg,
+            }
+        ]
+
+    new_blocks = []
+    for g in spec_list:
+        g_count = max(1, min(24, int(g.get("count", 1))))
+        raw_pref = re.sub(r"[^A-Za-z0-9_-]+", "_", str(g.get("prefix") or "block")).strip("_") or "block"
+        g_color = normalize_hex(g.get("color", color), "#d83428")
+        g_sz = list(g.get("size_mm") or size_mm)[:3]
+        g_mass = float(g.get("mass", mass))
+        g_rough = float(g.get("roughness", roughness))
+        g_yaw = float(g.get("yaw_deg", yaw_deg))
+
+        num = 1
+        for _ in range(g_count):
+            while f"{raw_pref}_{num}" in used:
+                num += 1
+            bname = f"{raw_pref}_{num}"
+            used.add(bname)
+            num += 1
+            new_blocks.append({
+                "name": bname,
+                "size_mm": [round(_clamp(v, 12.0, 220.0), 2) for v in g_sz],
+                "pos_m": [0.40, 0.0],
+                "z_m": 0.0,
+                "stack_on": "",
+                "yaw_deg": round(g_yaw, 2),
+                "color": g_color,
+                "roughness": round(_clamp(g_rough, 0.05, 1.0), 2),
+                "mass": round(_clamp(g_mass, 0.01, 2.0), 3),
+            })
+
+    if not new_blocks:
+        return _norm_blocks_only(base_blocks)
+
+    layout = str(mode or "grid").strip().lower()
+    if layout == "random":
+        placed = randomize_blocks_in_range(
+            new_blocks,
+            x_min=x_min,
+            x_max=x_max,
+            y_min=y_min,
+            y_max=y_max,
+            yaw_min=yaw_min,
+            yaw_max=yaw_max,
+            min_gap_m=min_gap_m,
+            allow_stack=allow_stack,
+            seed=seed,
+            fixed_obstacles=(None if replace else base_blocks),
+        )
+        return _norm_blocks_only(base_blocks + placed)
+
+    if layout == "stack":
+        base_xy = None
+        init_stack_on = str(stack_on or "").strip()
+        if isinstance(pos_m, (list, tuple)) and len(pos_m) >= 2:
+            base_xy = [float(pos_m[0]), float(pos_m[1])]
+        elif init_stack_on:
+            for ob in base_blocks:
+                if ob.get("name") == init_stack_on and isinstance(ob.get("pos_m"), (list, tuple)):
+                    base_xy = [float(ob["pos_m"][0]), float(ob["pos_m"][1])]
+                    break
+        if base_xy is None:
+            cand_xy = [0.40, 0.0]
+            if base_blocks:
+                r0 = max(_block_radius_m(b) for b in new_blocks)
+                occ = [
+                    (float(ob["pos_m"][0]), float(ob["pos_m"][1]), _block_radius_m(ob))
+                    for ob in base_blocks
+                    if isinstance(ob.get("pos_m"), (list, tuple)) and len(ob["pos_m"]) >= 2
+                ]
+                x_lo, x_hi = sorted((_clamp(x_min, -2.0, 2.0), _clamp(x_max, -2.0, 2.0)))
+                y_lo, y_hi = sorted((_clamp(y_min, -2.0, 2.0), _clamp(y_max, -2.0, 2.0)))
+                if any(math.hypot(cand_xy[0] - ox, cand_xy[1] - oy) < (r0 + ro + 0.015) for ox, oy, ro in occ):
+                    rng = random.Random(seed)
+                    for _ in range(300):
+                        tx = rng.uniform(x_lo, x_hi)
+                        ty = rng.uniform(y_lo, y_hi)
+                        if all(math.hypot(tx - ox, ty - oy) >= (r0 + ro + 0.015) for ox, oy, ro in occ):
+                            cand_xy = [round(tx, 4), round(ty, 4)]
+                            break
+            base_xy = cand_xy
+
+        for i, blk in enumerate(new_blocks):
+            blk["pos_m"] = [round(base_xy[0], 4), round(base_xy[1], 4)]
+            blk["z_m"] = 0.0
+            blk["stack_on"] = init_stack_on if i == 0 else new_blocks[i - 1]["name"]
+        return _norm_blocks_only(base_blocks + new_blocks)
+
+    # Default: "grid" layout
+    x_lo, x_hi = sorted((_clamp(x_min, -2.0, 2.0), _clamp(x_max, -2.0, 2.0)))
+    y_lo, y_hi = sorted((_clamp(y_min, -2.0, 2.0), _clamp(y_max, -2.0, 2.0)))
+    max_dia = max(2.0 * _block_radius_m(b) for b in new_blocks)
+    pitch = max_dia + max(0.012, float(min_gap_m))
+
+    occ = []
+    if not replace:
+        for ob in base_blocks:
+            if isinstance(ob.get("pos_m"), (list, tuple)) and len(ob["pos_m"]) >= 2:
+                occ.append((float(ob["pos_m"][0]), float(ob["pos_m"][1]), _block_radius_m(ob)))
+
+    n_need = len(new_blocks)
+    span_x = max(0.05, x_hi - x_lo)
+    span_y = max(0.05, y_hi - y_lo)
+    cols = max(1, int(math.floor(span_y / pitch)) + 1)
+    rows = max(1, int(math.ceil(n_need / float(cols))))
+    if (rows - 1) * pitch > span_x:
+        # Try fitting more columns if needed or gently expand x_hi
+        cols = max(cols, min(n_need, int(math.ceil(math.sqrt(n_need)))))
+        rows = max(1, int(math.ceil(n_need / float(cols))))
+
+    cells = []
+    # Generate enough candidate grid cells, expanding X forward if crowded
+    extra_rows = 4 if occ else 0
+    for r in range(rows + extra_rows):
+        cx = x_lo + r * pitch if rows > 1 or occ else 0.5 * (x_lo + x_hi)
+        if cols == 1:
+            ys = [0.5 * (y_lo + y_hi)]
+        else:
+            ys = [y_lo + c * (max(span_y, (cols - 1) * pitch) / float(cols - 1)) for c in range(cols)]
+            y_center_shift = 0.5 * (y_lo + y_hi) - 0.5 * (ys[0] + ys[-1])
+            ys = [y + y_center_shift for y in ys]
+        for cy in ys:
+            cells.append((round(cx, 4), round(cy, 4)))
+
+    free_cells = []
+    req_r = 0.5 * max_dia
+    for cx, cy in cells:
+        if all(math.hypot(cx - ox, cy - oy) >= (req_r + ro + 0.010) for ox, oy, ro in occ):
+            free_cells.append((cx, cy))
+        if len(free_cells) >= n_need:
+            break
+
+    while len(free_cells) < n_need:
+        cx = (free_cells[-1][0] + pitch) if free_cells else x_lo
+        free_cells.append((round(cx, 4), round(0.5 * (y_lo + y_hi), 4)))
+
+    for blk, (cx, cy) in zip(new_blocks, free_cells):
+        blk["pos_m"] = [cx, cy]
+        blk["z_m"] = 0.0
+        blk["stack_on"] = ""
+
+    return _norm_blocks_only(base_blocks + new_blocks)
