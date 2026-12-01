@@ -1,0 +1,89 @@
+{
+  "task": "bench_l1_arm_pick",
+  "preset": "bench_l1_arm_pick",
+  "seed": 42,
+  "tag": "l1_arm_pick",
+  "camera_pitch_deg": 30.0,
+  "floor": {
+    "color": "#e4e2df",
+    "texture": "matte_desk",
+    "reflectance": 0.0,
+    "specular": 0.05
+  },
+  "wall": {
+    "color": "#c8c4c0",
+    "x_m": 1.15
+  },
+  "lighting": {
+    "preset": "neutral",
+    "azimuth_deg": 35.0,
+    "elevation_deg": 52.0,
+    "intensity": 0.95,
+    "ambient": 0.3,
+    "tint_rgb": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "cast_shadow": true,
+    "shadow_size": 2048
+  },
+  "car": {
+    "x": 0.0,
+    "y": 0.0,
+    "yaw_deg": 0.0,
+    "arm_xyz": [
+      250.0,
+      0.0,
+      110.0
+    ],
+    "nut_style": "matte_cyl"
+  },
+  "blocks": [
+    {
+      "name": "red_block",
+      "size_mm": [
+        52.0,
+        52.0,
+        48.0
+      ],
+      "pos_m": [
+        0.1892,
+        -0.0114
+      ],
+      "z_m": 0.0,
+      "stack_on": "",
+      "yaw_deg": -6.75,
+      "color": "#e23c42",
+      "roughness": 0.55,
+      "mass": 0.08
+    }
+  ],
+  "targets": [],
+  "noise": {
+    "arm_noise_mm": 0.0,
+    "arm_xy_jitter_mm": 0.0,
+    "arm_z_jitter_mm": 0.0,
+    "arm_deadband_mm": 0.0,
+    "arm_z_backlash_mm": 0.0,
+    "arm_z_drift_deg": 0.0,
+    "chassis_slip": 0.0,
+    "chassis_deadband_s": 0.0,
+    "chassis_yaw_drift": 0.0,
+    "chassis_turn_asym": 1.0,
+    "cam_jitter_px": 0.0,
+    "cam_color_shift": 0.0,
+    "cam_sensor_noise": 0.0,
+    "strict_suction_seal": true,
+    "suction_min_coverage": 0.92,
+    "overpress_reject_mm": 6.0
+  },
+  "eval_rules": {
+    "max_calls": 16,
+    "max_wall_s": 180.0,
+    "n_opt": 8,
+    "expose_vacuum_sensor": false,
+    "expose_tactile_stall": false,
+    "strict_veto": true
+  }
+}

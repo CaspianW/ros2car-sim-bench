@@ -1,6 +1,8 @@
-"""Configurable scene presets and schema normalization for Crobot MuJoCo 4.0 simulation."""
+"""Configurable scene presets, L1-L6 benchmark tasks, and declarative config schema for ros2car_sim."""
 import copy
+import json
 import math
+from pathlib import Path
 import random
 import re
 
@@ -71,15 +73,119 @@ NUT_STYLES = ("matte_cyl", "metallic_hex")
 
 REAL_CAR_NOISE = {
     "arm_noise_mm": 3.2,
+    "arm_xy_jitter_mm": 0.0,
+    "arm_z_jitter_mm": 0.0,
     "arm_deadband_mm": 2.0,
     "arm_z_backlash_mm": 3.5,
     "arm_z_drift_deg": 32.5,
     "chassis_slip": 0.12,
     "chassis_deadband_s": 0.07,
     "chassis_yaw_drift": 0.18,
-    "cam_jitter_px": 1.2,
+    "chassis_turn_asym": 1.0,
+    "cam_jitter_px": 0.0,
+    "cam_color_shift": 0.0,
+    "cam_sensor_noise": 0.0,
     "strict_suction_seal": True,
     "suction_min_coverage": 0.92,
+    "overpress_reject_mm": 6.0,
+}
+
+REAL_CAR_FULL_NOISE = {
+    "arm_noise_mm": 0.0,
+    "arm_xy_jitter_mm": 1.8,
+    "arm_z_jitter_mm": 1.5,
+    "arm_deadband_mm": 1.0,
+    "arm_z_backlash_mm": 2.0,
+    "arm_z_drift_deg": 27.0,
+    "chassis_slip": 0.10,
+    "chassis_deadband_s": 0.07,
+    "chassis_yaw_drift": 0.15,
+    "chassis_turn_asym": 1.70,
+    "cam_jitter_px": 0.0,
+    "cam_color_shift": 0.08,
+    "cam_sensor_noise": 1.2,
+    "strict_suction_seal": True,
+    "suction_min_coverage": 0.92,
+    "overpress_reject_mm": 6.0,
+}
+
+ZERO_NOISE = {
+    "arm_noise_mm": 0.0,
+    "arm_xy_jitter_mm": 0.0,
+    "arm_z_jitter_mm": 0.0,
+    "arm_deadband_mm": 0.0,
+    "arm_z_backlash_mm": 0.0,
+    "arm_z_drift_deg": 0.0,
+    "chassis_slip": 0.0,
+    "chassis_deadband_s": 0.0,
+    "chassis_yaw_drift": 0.0,
+    "chassis_turn_asym": 1.0,
+    "cam_jitter_px": 0.0,
+    "cam_color_shift": 0.0,
+    "cam_sensor_noise": 0.0,
+    "strict_suction_seal": True,
+    "suction_min_coverage": 0.92,
+    "overpress_reject_mm": 6.0,
+}
+
+DEFAULT_EVAL_RULES = {
+    "max_calls": 64,
+    "max_wall_s": 600.0,
+    "n_opt": 20,
+    "expose_vacuum_sensor": False,
+    "expose_tactile_stall": False,
+    "strict_veto": False,
+}
+
+BENCHMARK_EVAL_RULES = {
+    "bench_l1_arm_pick": {
+        "max_calls": 16,
+        "max_wall_s": 180.0,
+        "n_opt": 8,
+        "expose_vacuum_sensor": False,
+        "expose_tactile_stall": False,
+        "strict_veto": True,
+    },
+    "bench_l2_approach_pick": {
+        "max_calls": 24,
+        "max_wall_s": 240.0,
+        "n_opt": 12,
+        "expose_vacuum_sensor": False,
+        "expose_tactile_stall": False,
+        "strict_veto": True,
+    },
+    "bench_l3_color_place": {
+        "max_calls": 36,
+        "max_wall_s": 360.0,
+        "n_opt": 20,
+        "expose_vacuum_sensor": False,
+        "expose_tactile_stall": False,
+        "strict_veto": True,
+    },
+    "bench_l4_search_noisy": {
+        "max_calls": 36,
+        "max_wall_s": 360.0,
+        "n_opt": 18,
+        "expose_vacuum_sensor": False,
+        "expose_tactile_stall": False,
+        "strict_veto": True,
+    },
+    "bench_l5_stack_blocks": {
+        "max_calls": 42,
+        "max_wall_s": 420.0,
+        "n_opt": 24,
+        "expose_vacuum_sensor": False,
+        "expose_tactile_stall": False,
+        "strict_veto": True,
+    },
+    "bench_l6_dual_sort": {
+        "max_calls": 64,
+        "max_wall_s": 540.0,
+        "n_opt": 38,
+        "expose_vacuum_sensor": False,
+        "expose_tactile_stall": False,
+        "strict_veto": True,
+    },
 }
 
 FLOOR_TEXTURES = ("matte_desk", "matte_grid", "solid", "wood")
@@ -107,7 +213,10 @@ def normalize_hex(value, default="#e2e2e2"):
 
 
 DEFAULT_SCENE_CONFIG = {
+    "task": "yellow_green_cubes",
     "preset": "yellow_green_cubes",
+    "seed": 2026,
+    "tag": "",
     "camera_pitch_deg": 30.0,
     "floor": {
         "color": "#e2e2e2",
@@ -132,18 +241,8 @@ DEFAULT_SCENE_CONFIG = {
     },
     "blocks": [],
     "targets": [],
-    "noise": {
-        "arm_noise_mm": 0.0,
-        "arm_deadband_mm": 0.0,
-        "arm_z_backlash_mm": 0.0,
-        "arm_z_drift_deg": 0.0,
-        "chassis_slip": 0.0,
-        "chassis_deadband_s": 0.0,
-        "chassis_yaw_drift": 0.0,
-        "cam_jitter_px": 0.0,
-        "strict_suction_seal": True,
-        "suction_min_coverage": 0.92,
-    },
+    "noise": copy.deepcopy(ZERO_NOISE),
+    "eval_rules": copy.deepcopy(DEFAULT_EVAL_RULES),
 }
 
 PRESETS = {
@@ -447,6 +546,7 @@ PRESETS = {
         "noise": copy.deepcopy(REAL_CAR_NOISE),
     },
     "bench_l1_arm_pick": {
+        "task": "bench_l1_arm_pick",
         "preset": "bench_l1_arm_pick",
         "camera_pitch_deg": 30.0,
         "floor": {"color": "#e4e2df", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.05},
@@ -465,20 +565,11 @@ PRESETS = {
             },
         ],
         "targets": [],
-        "noise": {
-            "arm_noise_mm": 0.0,
-            "arm_deadband_mm": 0.0,
-            "arm_z_backlash_mm": 0.0,
-            "arm_z_drift_deg": 0.0,
-            "chassis_slip": 0.0,
-            "chassis_deadband_s": 0.0,
-            "chassis_yaw_drift": 0.0,
-            "cam_jitter_px": 0.0,
-            "strict_suction_seal": True,
-            "suction_min_coverage": 0.92,
-        },
+        "noise": copy.deepcopy(ZERO_NOISE),
+        "eval_rules": copy.deepcopy(BENCHMARK_EVAL_RULES["bench_l1_arm_pick"]),
     },
     "bench_l2_approach_pick": {
+        "task": "bench_l2_approach_pick",
         "preset": "bench_l2_approach_pick",
         "camera_pitch_deg": 30.0,
         "floor": {"color": "#e4e2df", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.05},
@@ -497,26 +588,17 @@ PRESETS = {
             },
         ],
         "targets": [],
-        "noise": {
-            "arm_noise_mm": 0.0,
-            "arm_deadband_mm": 0.0,
-            "arm_z_backlash_mm": 0.0,
-            "arm_z_drift_deg": 0.0,
-            "chassis_slip": 0.0,
-            "chassis_deadband_s": 0.0,
-            "chassis_yaw_drift": 0.0,
-            "cam_jitter_px": 0.0,
-            "strict_suction_seal": True,
-            "suction_min_coverage": 0.92,
-        },
+        "noise": copy.deepcopy(ZERO_NOISE),
+        "eval_rules": copy.deepcopy(BENCHMARK_EVAL_RULES["bench_l2_approach_pick"]),
     },
     "bench_l3_color_place": {
+        "task": "bench_l3_color_place",
         "preset": "bench_l3_color_place",
         "camera_pitch_deg": 30.0,
-        "floor": {"color": "#e4e2df", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.06},
-        "wall": {"color": "#c2beb9", "x_m": 1.10},
-        "lighting": {"preset": "neutral", **LIGHTING_PRESETS["neutral"]},
-        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0], "nut_style": "matte_cyl"},
+        "floor": {"color": "#e6e0dc", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.10},
+        "wall": {"color": "#b8afa9", "x_m": 1.10},
+        "lighting": {"preset": "lab_overhead_right", **LIGHTING_PRESETS["lab_overhead_right"]},
+        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0], "nut_style": "metallic_hex"},
         "blocks": [
             {
                 "name": "red_block",
@@ -524,7 +606,7 @@ PRESETS = {
                 "pos_m": [0.36, 0.08],
                 "yaw_deg": -8.0,
                 "color": "#e23c42",
-                "roughness": 0.55,
+                "roughness": 0.50,
                 "mass": 0.08,
             },
             {
@@ -533,16 +615,16 @@ PRESETS = {
                 "pos_m": [0.43, -0.02],
                 "yaw_deg": 14.0,
                 "color": "#ebd448",
-                "roughness": 0.55,
+                "roughness": 0.50,
                 "mass": 0.08,
             },
             {
                 "name": "blue_block",
                 "size_mm": [50.0, 50.0, 50.0],
-                "pos_m": [0.45, 0.14],
+                "pos_m": [0.46, 0.14],
                 "yaw_deg": -18.0,
                 "color": "#3474d6",
-                "roughness": 0.55,
+                "roughness": 0.50,
                 "mass": 0.08,
             },
         ],
@@ -551,31 +633,24 @@ PRESETS = {
                 "name": "green_bowl",
                 "kind": "bowl",
                 "pos_m": [0.30, -0.18],
-                "size_mm": [124.0, 124.0, 18.0],
+                "size_mm": [116.0, 116.0, 18.0],
                 "wall_mm": 6.0,
                 "yaw_deg": 0.0,
                 "color": "#3ea868",
+                "movable": True,
+                "mass": 0.32,
             },
         ],
-        "noise": {
-            "arm_noise_mm": 0.0,
-            "arm_deadband_mm": 0.0,
-            "arm_z_backlash_mm": 0.0,
-            "arm_z_drift_deg": 0.0,
-            "chassis_slip": 0.0,
-            "chassis_deadband_s": 0.0,
-            "chassis_yaw_drift": 0.0,
-            "cam_jitter_px": 0.0,
-            "strict_suction_seal": True,
-            "suction_min_coverage": 0.92,
-        },
+        "noise": copy.deepcopy(REAL_CAR_FULL_NOISE),
+        "eval_rules": copy.deepcopy(BENCHMARK_EVAL_RULES["bench_l3_color_place"]),
     },
     "bench_l4_search_noisy": {
+        "task": "bench_l4_search_noisy",
         "preset": "bench_l4_search_noisy",
         "camera_pitch_deg": 30.0,
-        "floor": {"color": "#e6e0dc", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.10},
+        "floor": {"color": "#e6e0dc", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.11},
         "wall": {"color": "#b8afa9", "x_m": 0.98},
-        "lighting": {"preset": "lab_overhead_right", **LIGHTING_PRESETS["lab_overhead_right"]},
+        "lighting": {"preset": "lab_shadow_close", **LIGHTING_PRESETS["lab_shadow_close"]},
         "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0], "nut_style": "metallic_hex"},
         "blocks": [
             {
@@ -598,26 +673,17 @@ PRESETS = {
             },
         ],
         "targets": [],
-        "noise": {
-            "arm_noise_mm": 2.0,
-            "arm_deadband_mm": 1.0,
-            "arm_z_backlash_mm": 2.0,
-            "arm_z_drift_deg": 18.0,
-            "chassis_slip": 0.10,
-            "chassis_deadband_s": 0.05,
-            "chassis_yaw_drift": 0.15,
-            "cam_jitter_px": 0.8,
-            "strict_suction_seal": True,
-            "suction_min_coverage": 0.92,
-        },
+        "noise": copy.deepcopy(REAL_CAR_FULL_NOISE),
+        "eval_rules": copy.deepcopy(BENCHMARK_EVAL_RULES["bench_l4_search_noisy"]),
     },
     "bench_l5_stack_blocks": {
+        "task": "bench_l5_stack_blocks",
         "preset": "bench_l5_stack_blocks",
         "camera_pitch_deg": 30.0,
-        "floor": {"color": "#e4e2df", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.06},
-        "wall": {"color": "#c2beb9", "x_m": 1.10},
-        "lighting": {"preset": "neutral", **LIGHTING_PRESETS["neutral"]},
-        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0], "nut_style": "matte_cyl"},
+        "floor": {"color": "#e6e0dc", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.11},
+        "wall": {"color": "#b8afa9", "x_m": 1.10},
+        "lighting": {"preset": "lab_shadow_close", **LIGHTING_PRESETS["lab_shadow_close"]},
+        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0], "nut_style": "metallic_hex"},
         "blocks": [
             {
                 "name": "red_block",
@@ -625,7 +691,7 @@ PRESETS = {
                 "pos_m": [0.36, 0.09],
                 "yaw_deg": 8.0,
                 "color": "#e23c42",
-                "roughness": 0.55,
+                "roughness": 0.50,
                 "mass": 0.075,
             },
             {
@@ -634,23 +700,77 @@ PRESETS = {
                 "pos_m": [0.39, -0.09],
                 "yaw_deg": -6.0,
                 "color": "#ebd448",
-                "roughness": 0.55,
+                "roughness": 0.50,
                 "mass": 0.10,
             },
         ],
         "targets": [],
-        "noise": {
-            "arm_noise_mm": 0.0,
-            "arm_deadband_mm": 0.0,
-            "arm_z_backlash_mm": 0.0,
-            "arm_z_drift_deg": 0.0,
-            "chassis_slip": 0.0,
-            "chassis_deadband_s": 0.0,
-            "chassis_yaw_drift": 0.0,
-            "cam_jitter_px": 0.0,
-            "strict_suction_seal": True,
-            "suction_min_coverage": 0.92,
-        },
+        "noise": copy.deepcopy(REAL_CAR_FULL_NOISE),
+        "eval_rules": copy.deepcopy(BENCHMARK_EVAL_RULES["bench_l5_stack_blocks"]),
+    },
+    "bench_l6_dual_sort": {
+        "task": "bench_l6_dual_sort",
+        "preset": "bench_l6_dual_sort",
+        "camera_pitch_deg": 30.0,
+        "floor": {"color": "#e6e0dc", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.11},
+        "wall": {"color": "#b8afa9", "x_m": 1.12},
+        "lighting": {"preset": "lab_shadow_close", **LIGHTING_PRESETS["lab_shadow_close"]},
+        "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0], "nut_style": "metallic_hex"},
+        "blocks": [
+            {
+                "name": "red_block",
+                "size_mm": [50.0, 50.0, 50.0],
+                "pos_m": [0.37, 0.075],
+                "yaw_deg": -10.0,
+                "color": "#e23c42",
+                "roughness": 0.50,
+                "mass": 0.08,
+            },
+            {
+                "name": "yellow_block",
+                "size_mm": [50.0, 50.0, 50.0],
+                "pos_m": [0.40, -0.065],
+                "yaw_deg": 14.0,
+                "color": "#ebd448",
+                "roughness": 0.50,
+                "mass": 0.08,
+            },
+            {
+                "name": "blue_block",
+                "size_mm": [50.0, 50.0, 50.0],
+                "pos_m": [0.47, 0.00],
+                "yaw_deg": -18.0,
+                "color": "#3474d6",
+                "roughness": 0.50,
+                "mass": 0.08,
+            },
+        ],
+        "targets": [
+            {
+                "name": "green_bowl",
+                "kind": "bowl",
+                "pos_m": [0.30, -0.20],
+                "size_mm": [116.0, 116.0, 18.0],
+                "wall_mm": 6.0,
+                "yaw_deg": 0.0,
+                "color": "#3ea868",
+                "movable": True,
+                "mass": 0.32,
+            },
+            {
+                "name": "blue_bowl",
+                "kind": "bowl",
+                "pos_m": [0.30, 0.20],
+                "size_mm": [116.0, 116.0, 18.0],
+                "wall_mm": 6.0,
+                "yaw_deg": 0.0,
+                "color": "#3474d6",
+                "movable": True,
+                "mass": 0.32,
+            },
+        ],
+        "noise": copy.deepcopy(REAL_CAR_FULL_NOISE),
+        "eval_rules": copy.deepcopy(BENCHMARK_EVAL_RULES["bench_l6_dual_sort"]),
     },
 }
 
@@ -660,13 +780,14 @@ BENCHMARK_TASKS = (
     "bench_l3_color_place",
     "bench_l4_search_noisy",
     "bench_l5_stack_blocks",
+    "bench_l6_dual_sort",
 )
 
 TARGET_KINDS = ("mat", "bowl")
 
 
 def _apply_benchmark_seed_perturbation(cfg, seed):
-    """Apply deterministic bounded pose perturbation for L1-L5 benchmark presets."""
+    """Apply deterministic bounded pose & real-car noise perturbation for L1-L6 benchmark presets."""
     preset = str(cfg.get("preset") or "")
     if preset not in BENCHMARK_TASKS or seed is None:
         return cfg
@@ -682,7 +803,7 @@ def _apply_benchmark_seed_perturbation(cfg, seed):
         blocks[0]["yaw_deg"] = round(rng.uniform(-15.0, 15.0), 2)
 
     elif preset == "bench_l2_approach_pick" and len(blocks) >= 1:
-        dist = rng.uniform(0.32, 0.48)
+        dist = rng.uniform(0.34, 0.48)
         ang = math.radians(rng.uniform(-18.0, 18.0))
         blocks[0]["pos_m"] = [round(dist * math.cos(ang), 4), round(dist * math.sin(ang), 4)]
         blocks[0]["yaw_deg"] = round(rng.uniform(-25.0, 25.0), 2)
@@ -714,6 +835,26 @@ def _apply_benchmark_seed_perturbation(cfg, seed):
         for b in blocks[:2]:
             b["yaw_deg"] = round(rng.uniform(-20.0, 20.0), 2)
 
+    elif preset == "bench_l6_dual_sort" and len(blocks) >= 3:
+        blocks[0]["pos_m"] = [round(0.37 + rng.uniform(-0.018, 0.018), 4), round(0.075 + rng.uniform(-0.015, 0.015), 4)]
+        blocks[1]["pos_m"] = [round(0.40 + rng.uniform(-0.018, 0.018), 4), round(-0.065 + rng.uniform(-0.015, 0.015), 4)]
+        blocks[2]["pos_m"] = [round(0.47 + rng.uniform(-0.018, 0.018), 4), round(0.00 + rng.uniform(-0.018, 0.018), 4)]
+        for b in blocks[:3]:
+            b["yaw_deg"] = round(rng.uniform(-22.0, 22.0), 2)
+        if len(targets) >= 2:
+            targets[0]["pos_m"] = [round(0.30 + rng.uniform(-0.015, 0.015), 4), round(-0.20 + rng.uniform(-0.015, 0.015), 4)]
+            targets[1]["pos_m"] = [round(0.30 + rng.uniform(-0.015, 0.015), 4), round(0.20 + rng.uniform(-0.015, 0.015), 4)]
+
+    # Seeded real-car full noise parameters for L3-L6
+    if preset in ("bench_l3_color_place", "bench_l4_search_noisy", "bench_l5_stack_blocks", "bench_l6_dual_sort"):
+        nz = cfg.setdefault("noise", copy.deepcopy(REAL_CAR_FULL_NOISE))
+        nz["chassis_turn_asym"] = round(rng.uniform(1.50, 1.90), 3)
+        nz["chassis_deadband_s"] = round(rng.uniform(0.06, 0.08), 3)
+        nz["chassis_yaw_drift"] = round(rng.choice((-1.0, 1.0)) * rng.uniform(0.11, 0.19), 3)
+        nz["arm_z_drift_deg"] = round(rng.uniform(24.0, 30.0), 2)
+        nz["cam_jitter_px"] = 0.0
+
+    cfg["seed"] = int(seed)
     return cfg
 
 
@@ -732,15 +873,32 @@ def _clamp(v, lo, hi):
 
 
 def normalize_scene_config(cfg=None, base=None):
-    """Merge and validate a partial or full scene configuration dict."""
+    """Merge and validate a partial or full declarative scene & benchmark configuration dict."""
     out = copy.deepcopy(base if base is not None else DEFAULT_SCENE_CONFIG)
     if not cfg:
+        out.setdefault("task", out.get("preset", "custom"))
+        out.setdefault("seed", 2026)
+        out.setdefault("tag", "")
+        out.setdefault("eval_rules", copy.deepcopy(DEFAULT_EVAL_RULES))
         return out
 
-    if "preset" in cfg and cfg["preset"] in PRESETS and base is None:
-        out = get_preset(cfg["preset"])
-    if "preset" in cfg:
-        out["preset"] = str(cfg["preset"] or out.get("preset") or "custom")
+    req_preset = cfg.get("preset") or cfg.get("task")
+    if req_preset in PRESETS and base is None:
+        out = get_preset(req_preset, seed=cfg.get("seed"))
+    if "preset" in cfg or "task" in cfg:
+        name_val = str(cfg.get("task") or cfg.get("preset") or out.get("preset") or "custom").strip() or "custom"
+        out["preset"] = str(cfg.get("preset") or name_val).strip() or name_val
+        out["task"] = str(cfg.get("task") or out["preset"]).strip() or out["preset"]
+    else:
+        out.setdefault("task", out.get("preset", "custom"))
+    if "seed" in cfg and cfg["seed"] is not None:
+        out["seed"] = int(cfg["seed"])
+    else:
+        out.setdefault("seed", 2026)
+    if "tag" in cfg and cfg["tag"] is not None:
+        out["tag"] = str(cfg["tag"]).strip()[:64]
+    else:
+        out.setdefault("tag", "")
     if "camera_pitch_deg" in cfg:
         out["camera_pitch_deg"] = round(_clamp(cfg["camera_pitch_deg"], 10.0, 55.0), 2)
 
@@ -885,6 +1043,8 @@ def normalize_scene_config(cfg=None, base=None):
                 "wall_mm": round(_clamp(t.get("wall_mm", 6.0), 3.0, 20.0), 2),
                 "yaw_deg": round(float(t.get("yaw_deg", 0.0)), 2),
                 "color": normalize_hex(t.get("color", "#3ea868"), "#3ea868"),
+                "movable": bool(t.get("movable", kind == "bowl")),
+                "mass": round(_clamp(t.get("mass", 0.32), 0.05, 5.0), 3),
             })
         out["targets"] = norm_targets
     elif "targets" not in out:
@@ -894,6 +1054,10 @@ def normalize_scene_config(cfg=None, base=None):
         nz = cfg["noise"]
         if "arm_noise_mm" in nz:
             out["noise"]["arm_noise_mm"] = round(_clamp(nz["arm_noise_mm"], 0.0, 15.0), 2)
+        if "arm_xy_jitter_mm" in nz:
+            out["noise"]["arm_xy_jitter_mm"] = round(_clamp(nz["arm_xy_jitter_mm"], 0.0, 15.0), 2)
+        if "arm_z_jitter_mm" in nz:
+            out["noise"]["arm_z_jitter_mm"] = round(_clamp(nz["arm_z_jitter_mm"], 0.0, 15.0), 2)
         if "arm_deadband_mm" in nz:
             out["noise"]["arm_deadband_mm"] = round(_clamp(nz["arm_deadband_mm"], 0.0, 8.0), 2)
         if "arm_z_backlash_mm" in nz:
@@ -906,16 +1070,66 @@ def normalize_scene_config(cfg=None, base=None):
             out["noise"]["chassis_deadband_s"] = round(_clamp(nz["chassis_deadband_s"], 0.0, 0.30), 3)
         if "chassis_yaw_drift" in nz:
             out["noise"]["chassis_yaw_drift"] = round(_clamp(nz["chassis_yaw_drift"], -1.0, 1.0), 3)
+        if "chassis_turn_asym" in nz:
+            out["noise"]["chassis_turn_asym"] = round(_clamp(nz["chassis_turn_asym"], 1.0, 3.5), 3)
         if "cam_jitter_px" in nz:
             out["noise"]["cam_jitter_px"] = round(_clamp(nz["cam_jitter_px"], 0.0, 6.0), 2)
+        if "cam_color_shift" in nz:
+            out["noise"]["cam_color_shift"] = round(_clamp(nz["cam_color_shift"], 0.0, 0.30), 3)
+        if "cam_sensor_noise" in nz:
+            out["noise"]["cam_sensor_noise"] = round(_clamp(nz["cam_sensor_noise"], 0.0, 12.0), 2)
         if "strict_suction_seal" in nz:
             out["noise"]["strict_suction_seal"] = bool(nz["strict_suction_seal"])
         if "suction_min_coverage" in nz:
             out["noise"]["suction_min_coverage"] = round(_clamp(nz["suction_min_coverage"], 0.35, 1.0), 3)
-    for k, v in DEFAULT_SCENE_CONFIG["noise"].items():
+        if "overpress_reject_mm" in nz:
+            out["noise"]["overpress_reject_mm"] = round(_clamp(nz["overpress_reject_mm"], 0.0, 30.0), 2)
+    for k, v in ZERO_NOISE.items():
         out["noise"].setdefault(k, v)
 
+    out.setdefault("eval_rules", copy.deepcopy(BENCHMARK_EVAL_RULES.get(out.get("preset", ""), DEFAULT_EVAL_RULES)))
+    if isinstance(cfg.get("eval_rules"), dict):
+        er = cfg["eval_rules"]
+        if "max_calls" in er:
+            out["eval_rules"]["max_calls"] = max(1, min(10000, int(er["max_calls"])))
+        if "max_wall_s" in er:
+            out["eval_rules"]["max_wall_s"] = round(_clamp(er["max_wall_s"], 5.0, 86400.0), 2)
+        if "n_opt" in er:
+            out["eval_rules"]["n_opt"] = max(1, min(1000, int(er["n_opt"])))
+        if "expose_vacuum_sensor" in er:
+            out["eval_rules"]["expose_vacuum_sensor"] = bool(er["expose_vacuum_sensor"])
+        if "expose_tactile_stall" in er:
+            out["eval_rules"]["expose_tactile_stall"] = bool(er["expose_tactile_stall"])
+        if "strict_veto" in er:
+            out["eval_rules"]["strict_veto"] = bool(er["strict_veto"])
+    for k, v in DEFAULT_EVAL_RULES.items():
+        out["eval_rules"].setdefault(k, v)
+
     return out
+
+
+def load_config_file(path, base_dir=None):
+    """Load a declarative scene/benchmark config file (.json, or .yaml/.yml if PyYAML is installed)."""
+    p = Path(str(path))
+    if not p.is_absolute() and base_dir is not None:
+        cand = Path(base_dir) / p
+        if cand.is_file():
+            p = cand
+    if not p.is_file():
+        raise FileNotFoundError(f"config file not found: {path}")
+    text = p.read_text(encoding="utf-8")
+    suf = p.suffix.lower()
+    if suf in (".yaml", ".yml"):
+        try:
+            import yaml  # type: ignore
+        except ImportError as exc:
+            raise ValueError("YAML config requested but PyYAML is not installed; use .json or pip install pyyaml") from exc
+        data = yaml.safe_load(text)
+    else:
+        data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("config file root must be a JSON/YAML object")
+    return normalize_scene_config(data, base=None)
 
 
 def resolve_block_poses(blocks):

@@ -1,0 +1,110 @@
+{
+  "task": "bench_l5_stack_blocks",
+  "preset": "bench_l5_stack_blocks",
+  "seed": 42,
+  "tag": "l5_stack_blocks",
+  "camera_pitch_deg": 30.0,
+  "floor": {
+    "color": "#e6e0dc",
+    "texture": "matte_desk",
+    "reflectance": 0.0,
+    "specular": 0.11
+  },
+  "wall": {
+    "color": "#b8afa9",
+    "x_m": 1.1
+  },
+  "lighting": {
+    "preset": "lab_shadow_close",
+    "azimuth_deg": -173.0,
+    "elevation_deg": 58.0,
+    "intensity": 1.02,
+    "ambient": 0.3,
+    "tint_rgb": [
+      0.99,
+      0.99,
+      1.0
+    ],
+    "cast_shadow": true,
+    "shadow_size": 2048,
+    "key_diffuse_scale": 0.28,
+    "fill_intensity": 0.2,
+    "soft_shadow": true
+  },
+  "car": {
+    "x": 0.0,
+    "y": 0.0,
+    "yaw_deg": 0.0,
+    "arm_xyz": [
+      250.0,
+      0.0,
+      110.0
+    ],
+    "nut_style": "metallic_hex"
+  },
+  "blocks": [
+    {
+      "name": "red_block",
+      "size_mm": [
+        48.0,
+        48.0,
+        48.0
+      ],
+      "pos_m": [
+        0.367,
+        0.076
+      ],
+      "z_m": 0.0,
+      "stack_on": "",
+      "yaw_deg": 9.46,
+      "color": "#e23c42",
+      "roughness": 0.5,
+      "mass": 0.075
+    },
+    {
+      "name": "yellow_block",
+      "size_mm": [
+        56.0,
+        56.0,
+        54.0
+      ],
+      "pos_m": [
+        0.3788,
+        -0.1061
+      ],
+      "z_m": 0.0,
+      "stack_on": "",
+      "yaw_deg": 7.07,
+      "color": "#ebd448",
+      "roughness": 0.5,
+      "mass": 0.1
+    }
+  ],
+  "targets": [],
+  "noise": {
+    "arm_noise_mm": 0.0,
+    "arm_xy_jitter_mm": 1.8,
+    "arm_z_jitter_mm": 1.5,
+    "arm_deadband_mm": 1.0,
+    "arm_z_backlash_mm": 2.0,
+    "arm_z_drift_deg": 24.56,
+    "chassis_slip": 0.1,
+    "chassis_deadband_s": 0.062,
+    "chassis_yaw_drift": 0.113,
+    "chassis_turn_asym": 1.857,
+    "cam_jitter_px": 0.0,
+    "cam_color_shift": 0.08,
+    "cam_sensor_noise": 1.2,
+    "strict_suction_seal": true,
+    "suction_min_coverage": 0.92,
+    "overpress_reject_mm": 6.0
+  },
+  "eval_rules": {
+    "max_calls": 42,
+    "max_wall_s": 420.0,
+    "n_opt": 24,
+    "expose_vacuum_sensor": false,
+    "expose_tactile_stall": false,
+    "strict_veto": true
+  }
+}

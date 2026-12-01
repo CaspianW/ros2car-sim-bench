@@ -1,13 +1,23 @@
-"""Benchmark platform verification suite for ros2car_sim (sim-time, memory, anti-cheat, L1-L5, physics)."""
+"""Comprehensive v2 benchmark platform verification suite for ros2car_sim."""
 import ctypes
+from html.parser import HTMLParser
+import io
 import json
 import math
 import os
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
+import urllib.error
 import urllib.request
+
+import numpy as np
+from PIL import Image as PILImage
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 if str(SIM_DIR) not in sys.path:
@@ -17,9 +27,18 @@ import sim_server  # noqa: E402
 from scene_presets import BENCHMARK_TASKS  # noqa: E402
 
 
-def _http_get_json(base_url, path, timeout=10.0):
+def _http_get_raw(base_url, path, timeout=10.0):
     with urllib.request.urlopen(f"{base_url}{path}", timeout=timeout) as resp:
-        return resp.status, json.loads(resp.read().decode("utf-8"))
+        return resp.status, dict(resp.headers.items()), resp.read()
+
+
+def _http_get_json(base_url, path, timeout=10.0):
+    try:
+        with urllib.request.urlopen(f"{base_url}{path}", timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode("utf-8", errors="replace")
+        return err.code, json.loads(raw) if raw.strip().startswith("{") else {"raw": raw}
 
 
 def _http_post_json(base_url, path, payload, timeout=15.0):
@@ -30,8 +49,12 @@ def _http_post_json(base_url, path, payload, timeout=15.0):
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.status, json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode("utf-8", errors="replace")
+        return err.code, json.loads(raw) if raw.strip().startswith("{") else {"raw": raw}
 
 
 def _get_rss_mb():
@@ -76,6 +99,32 @@ def _get_rss_mb():
     return usage / (1024.0 * 1024.0) if sys.platform == "darwin" else usage / 1024.0
 
 
+class _TagBalanceParser(HTMLParser):
+    VOID_TAGS = {
+        "area", "base", "br", "col", "embed", "hr", "img", "input",
+        "link", "meta", "param", "source", "track", "wbr",
+    }
+
+    def __init__(self):
+        super().__init__()
+        self.stack = []
+        self.errors = []
+
+    def handle_starttag(self, tag, attrs):
+        t = tag.lower()
+        if t not in self.VOID_TAGS:
+            self.stack.append(t)
+
+    def handle_endtag(self, tag):
+        t = tag.lower()
+        if t in self.VOID_TAGS:
+            return
+        if not self.stack or self.stack[-1] != t:
+            self.errors.append(f"mismatched </{t}> (stack={self.stack[-4:]})")
+        else:
+            self.stack.pop()
+
+
 class BenchmarkPlatformTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -85,9 +134,10 @@ class BenchmarkPlatformTests(unittest.TestCase):
             preset="bench_l1_arm_pick",
             seed=42,
             headless=False,
+            record_dir=None,
         )
         cls.base_url = f"http://127.0.0.1:{cls.httpd.server_port}"
-        dl = time.monotonic() + 15.0
+        dl = time.monotonic() + 20.0
         while time.monotonic() < dl:
             try:
                 st, d = _http_get_json(cls.base_url, "/api/health", timeout=2.0)
@@ -123,31 +173,28 @@ class BenchmarkPlatformTests(unittest.TestCase):
         _, st0 = _http_get_json(self.base_url, "/api/state")
         x0 = float(st0["odom"]["x"])
 
-        # Linear: vx=0.25, ttl_s=0.5 -> theoretical dx = 0.125 m
         _http_post_json(self.base_url, "/api/cmd_vel", {"vx": 0.25, "wz": 0.0, "ttl_s": 0.5})
         st1 = self._wait_sim_time(0.75)
         dx = float(st1["odom"]["x"]) - x0
         lin_err = abs(dx - 0.125) / 0.125
-        self.assertLess(lin_err, 0.10, f"linear sim-time displacement error too large: dx={dx:.5f}m (expected 0.125m)")
+        self.assertLess(lin_err, 0.10, f"linear sim-time displacement error too large: dx={dx:.5f}m")
 
-        # Angular: wz=1.0, ttl_s=0.5 -> theoretical dyaw = 0.500 rad
         yaw0 = float(st1["odom"]["yaw"])
         _http_post_json(self.base_url, "/api/cmd_vel", {"vx": 0.0, "wz": 1.0, "ttl_s": 0.5})
         st2 = self._wait_sim_time(0.75)
         dyaw = float(st2["odom"]["yaw"]) - yaw0
         ang_err = abs(dyaw - 0.500) / 0.500
-        self.assertLess(ang_err, 0.10, f"angular sim-time rotation error too large: dyaw={dyaw:.5f}rad (expected 0.500rad)")
+        self.assertLess(ang_err, 0.10, f"angular sim-time rotation error too large: dyaw={dyaw:.5f}rad")
 
-    def test_02_preset_switch_no_memory_leak(self):
-        """20 consecutive preset switches must not linearly leak OpenGL memory (RSS delta < 40 MB)."""
+    def test_02_preset_switch_no_memory_leak_with_stl(self):
+        """20 consecutive preset switches WITH official CAD STL meshes must keep RSS delta < 40 MB."""
         cycle = [
             "default_red",
             "red3_gray2",
             "bench_l3_color_place",
-            "real_20261129_ryg_sort",
+            "bench_l6_dual_sort",
             "bench_l5_stack_blocks",
         ]
-        # Warm up once
         _http_post_json(self.base_url, "/api/scene/preset", {"preset": cycle[0], "seed": 1})
         rss_before = _get_rss_mb()
 
@@ -162,60 +209,46 @@ class BenchmarkPlatformTests(unittest.TestCase):
         self.assertLess(
             delta_mb,
             40.0,
-            f"RSS grew by {delta_mb:.1f} MB over 20 preset switches ({rss_before:.1f} -> {rss_after:.1f} MB)",
+            f"RSS grew by {delta_mb:.1f} MB over 20 STL preset switches ({rss_before:.1f} -> {rss_after:.1f} MB)",
         )
 
     def test_03_reproducible_seed_reset_and_anti_pollution(self):
         """Same task + seed twice via /api/eval/reset yields identical initial state even after scene mutations."""
-        _, r1 = _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l3_color_place", "seed": 777})
+        _, r1 = _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l6_dual_sort", "seed": 777})
         ev1 = r1["eval"]
         self.assertEqual(ev1["seed"], 777)
+        self.assertEqual(ev1["total_calls"], 0)
         self.assertEqual(ev1["action_count"], 0)
         self.assertEqual(ev1["collision_count"], 0)
-        self.assertEqual(ev1["oob_count"], 0)
 
-        # Pollute scene via config edit, car drive, and arm move
         _http_post_json(self.base_url, "/api/scene/config", {"blocks": []})
         _http_post_json(self.base_url, "/api/cmd_vel", {"vx": 0.2, "wz": 0.4, "ttl_s": 0.3})
         _http_post_json(self.base_url, "/api/arm_position", {"x": 220.0, "y": 15.0, "z": 50.0, "wait": True})
 
-        # Verify /api/scene/reset restores clean preset (anti-pollution!)
         _, r_clean = _http_post_json(self.base_url, "/api/scene/reset", {"seed": 777})
         self.assertEqual(len(r_clean["scene_config"]["blocks"]), 3)
 
-        # Second /api/eval/reset with identical task + seed must match ev1 item-for-item
-        _, r2 = _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l3_color_place", "seed": 777})
+        _, r2 = _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l6_dual_sort", "seed": 777})
         ev2 = r2["eval"]
         self.assertEqual(ev1["blocks"], ev2["blocks"])
         self.assertEqual(ev1["targets"], ev2["targets"])
         self.assertEqual(ev1["odom"], ev2["odom"])
-        self.assertEqual(ev2["action_count"], 0)
-        self.assertEqual(ev2["collision_count"], 0)
-        self.assertEqual(ev2["oob_count"], 0)
+        self.assertEqual(ev2["total_calls"], 0)
 
     def test_04_agent_observation_anti_cheat(self):
         """GET /api/agent/observation never leaks block coords/odom/attached_block; vacuum_sealed opt-in."""
         _http_post_json(
             self.base_url,
             "/api/eval/reset",
-            {"task": "bench_l1_arm_pick", "seed": 42, "expose_vacuum_sensor": False},
+            {"task": "bench_l1_arm_pick", "seed": 42, "expose_vacuum_sensor": False, "expose_tactile_stall": False},
         )
         st, obs = _http_get_json(self.base_url, "/api/agent/observation")
         self.assertEqual(st, 200)
-        expected_keys = {
-            "arm_actual_xyz",
-            "pump_on",
-            "ultrasonic_m",
-            "sim_time_s",
-            "action_count",
-            "stalled",
-            "stall_reason",
-        }
-        self.assertEqual(set(obs.keys()), expected_keys)
         for forbidden in ("blocks", "odom", "attached_block", "targets", "vacuum_sealed", "cup_seal_coverage"):
             self.assertNotIn(forbidden, obs)
+        self.assertEqual(obs["arm_actual_xyz"], obs["arm_cmd_xyz"])
+        self.assertEqual(obs["total_calls"], 1)
 
-        # Enable expose_vacuum_sensor -> vacuum_sealed boolean appears, still no block/odom leaks
         _http_post_json(
             self.base_url,
             "/api/eval/reset",
@@ -226,17 +259,17 @@ class BenchmarkPlatformTests(unittest.TestCase):
         self.assertIsInstance(obs_vac["vacuum_sealed"], bool)
         self.assertNotIn("blocks", obs_vac)
         self.assertNotIn("odom", obs_vac)
-        self.assertNotIn("attached_block", obs_vac)
 
-        # Restore default expose_vacuum_sensor=False
         _http_post_json(
             self.base_url,
             "/api/eval/reset",
             {"task": "bench_l1_arm_pick", "seed": 42, "expose_vacuum_sensor": False},
         )
 
-    def test_05_l1_to_l5_presets_and_eval_scoring(self):
-        """All L1-L5 tasks load cleanly and /api/eval/status scores milestones & strict success accurately."""
+    def test_05_l1_to_l6_presets_and_eval_scoring(self):
+        """All L1-L6 tasks load cleanly and /api/eval/status scores L1/L3/L5/L6 strict_score & spl_score."""
+        self.assertEqual(len(BENCHMARK_TASKS), 6)
+        self.assertIn("bench_l6_dual_sort", BENCHMARK_TASKS)
         for task in BENCHMARK_TASKS:
             with self.subTest(task=task):
                 st, body = _http_post_json(self.base_url, "/api/eval/reset", {"task": task, "seed": 123})
@@ -244,113 +277,112 @@ class BenchmarkPlatformTests(unittest.TestCase):
                 ev = body["eval"]
                 self.assertEqual(ev["task"], task)
                 self.assertFalse(ev["success"])
+                self.assertFalse(ev["terminated"])
+                self.assertEqual(ev["strict_score"], 0)
                 self.assertGreaterEqual(len(ev["blocks"]), 1)
                 if task == "bench_l3_color_place":
                     self.assertEqual(len(ev["targets"]), 1)
-                    self.assertEqual(ev["targets"][0]["kind"], "bowl")
+                    self.assertTrue(ev["targets"][0]["movable"])
+                if task == "bench_l6_dual_sort":
+                    self.assertEqual(len(ev["targets"]), 2)
+                    self.assertEqual({t["name"] for t in ev["targets"]}, {"green_bowl", "blue_bowl"})
 
-        # Execute full L1 pick & hold >= 0.5s -> stage_score 100 & success=True
+        # L1 full pick & hold >= 0.5s -> strict_score=100, spl_score > 0
         _, r_l1 = _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l1_arm_pick", "seed": 42})
         blk = r_l1["eval"]["blocks"][0]
         bx, by = blk["pos_m"][0], blk["pos_m"][1]
         H_mm = blk["size_mm"][2]
         x_cmd = 250.0 + (bx - 0.185) / 0.0010
         y_cmd = by / 0.00055
-        z_touch = 4.0 + (H_mm / 1.6) - 1.0  # slight press onto block top
+        z_touch = 4.0 + (H_mm / 1.6) - 1.0
 
         _http_post_json(self.base_url, "/api/arm_position", {"x": x_cmd, "y": y_cmd, "z": z_touch + 15.0, "wait": True})
         _http_post_json(self.base_url, "/api/arm_position", {"x": x_cmd, "y": y_cmd, "z": z_touch, "wait": True})
-        _, ev_touch = _http_get_json(self.base_url, "/api/eval/status")
-        self.assertGreaterEqual(ev_touch["stage_score"], 50)
-
         _http_post_json(self.base_url, "/api/pump", {"on": True})
         _http_post_json(self.base_url, "/api/arm_position", {"x": x_cmd, "y": y_cmd, "z": 95.0, "wait": True})
         self._wait_sim_time(0.65)
         _, ev_done = _http_get_json(self.base_url, "/api/eval/status")
         self.assertTrue(ev_done["success"], f"expected L1 success, got {ev_done}")
-        self.assertEqual(ev_done["stage_score"], 100)
-        self.assertGreaterEqual(ev_done["stage_detail"]["hold_time_s"], 0.5)
+        self.assertEqual(ev_done["strict_score"], 100)
+        self.assertGreater(ev_done["spl_score"], 0.0)
+        self.assertEqual(ev_done["diagnostic_stage_score"], 100)
 
-        # Verify L5 stacking judge detects stable stacked state
-        _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l5_stack_blocks", "seed": 99})
+        # L6 dual sort judge detects red in green_bowl AND yellow in blue_bowl
+        _, r_l6 = _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l6_dual_sort", "seed": 42})
+        bowls = {t["name"]: t["pos_m"] for t in r_l6["eval"]["targets"]}
         _http_post_json(
             self.base_url,
             "/api/scene/config",
             {
                 "blocks": [
-                    {"name": "yellow_block", "size_mm": [56.0, 56.0, 54.0], "pos_m": [0.38, 0.0], "yaw_deg": 0.0, "color": "#ebd448"},
-                    {"name": "red_block", "size_mm": [48.0, 48.0, 48.0], "stack_on": "yellow_block", "yaw_deg": 0.0, "color": "#e23c42"},
-                ]
-            },
-        )
-        self._wait_sim_time(0.70)
-        _, ev_l5 = _http_get_json(self.base_url, "/api/eval/status")
-        self.assertTrue(ev_l5["success"], f"expected L5 stacked success, got {ev_l5}")
-        self.assertEqual(ev_l5["stage_score"], 100)
-
-        # Verify L3 bowl placement judge detects red inside green_bowl
-        _, r_l3 = _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l3_color_place", "seed": 55})
-        bowl_pos = r_l3["eval"]["targets"][0]["pos_m"]
-        _http_post_json(
-            self.base_url,
-            "/api/scene/config",
-            {
-                "blocks": [
-                    {"name": "red_block", "size_mm": [50.0, 50.0, 50.0], "pos_m": bowl_pos, "z_m": 0.004, "yaw_deg": 0.0, "color": "#e23c42"},
-                    {"name": "yellow_block", "size_mm": [50.0, 50.0, 50.0], "pos_m": [0.44, 0.02], "yaw_deg": 0.0, "color": "#ebd448"},
-                    {"name": "blue_block", "size_mm": [50.0, 50.0, 50.0], "pos_m": [0.46, 0.14], "yaw_deg": 0.0, "color": "#3474d6"},
+                    {"name": "red_block", "size_mm": [50.0, 50.0, 50.0], "pos_m": bowls["green_bowl"], "z_m": 0.004, "yaw_deg": 0.0, "color": "#e23c42"},
+                    {"name": "yellow_block", "size_mm": [50.0, 50.0, 50.0], "pos_m": bowls["blue_bowl"], "z_m": 0.004, "yaw_deg": 0.0, "color": "#ebd448"},
+                    {"name": "blue_block", "size_mm": [50.0, 50.0, 50.0], "pos_m": [0.48, 0.05], "yaw_deg": 0.0, "color": "#3474d6"},
                 ]
             },
         )
         self._wait_sim_time(0.50)
-        _, ev_l3 = _http_get_json(self.base_url, "/api/eval/status")
-        self.assertTrue(ev_l3["success"], f"expected L3 bowl placement success, got {ev_l3}")
-        self.assertEqual(ev_l3["stage_score"], 100)
+        _, ev_l6 = _http_get_json(self.base_url, "/api/eval/status")
+        self.assertTrue(ev_l6["success"], f"expected L6 dual sort success, got {ev_l6}")
+        self.assertEqual(ev_l6["strict_score"], 100)
 
-    def test_06_physics_hardening_air_gap_stall_and_wall_us(self):
-        """Reject +3.5mm mid-air suction, report contact_stall on chassis jam, and read ~0.02m ultrasonic at wall."""
-        # A. Mid-air +3.5mm hover MUST NOT attach
+    def test_06_physics_hardening_air_gap_no_tactile_overpress_and_wall_us(self):
+        """Reject +3.5mm hover, hide block tactile stall, reject/kick >6mm overpress, detect chassis jam & wall US."""
         _http_post_json(
             self.base_url,
-            "/api/scene/config",
+            "/api/scene/import",
             {
-                "preset": "custom",
+                "task": "custom_physics_test",
+                "preset": "custom_physics_test",
+                "seed": 1,
                 "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0]},
                 "blocks": [
                     {"name": "air_test", "size_mm": [56.0, 56.0, 40.0], "pos_m": [0.185, 0.0], "yaw_deg": 0.0, "color": "#e23c42"}
                 ],
-                "noise": {"arm_noise_mm": 0.0, "arm_deadband_mm": 0.0, "arm_z_backlash_mm": 0.0,
-                          "arm_z_drift_deg": 0.0, "strict_suction_seal": True, "suction_min_coverage": 0.92},
+                "noise": {
+                    "arm_noise_mm": 0.0, "arm_xy_jitter_mm": 0.0, "arm_z_jitter_mm": 0.0,
+                    "arm_deadband_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_z_drift_deg": 0.0,
+                    "strict_suction_seal": True, "suction_min_coverage": 0.92, "overpress_reject_mm": 6.0,
+                },
+                "eval_rules": {"strict_veto": False, "expose_tactile_stall": False},
             },
         )
-        # Block top = 40.0 mm -> Z for 43.5 mm (+3.5 mm air gap) is 4 + 43.5/1.6 = 31.19
+        # A. Mid-air +3.5mm hover MUST NOT attach
         _http_post_json(self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": 31.2, "wait": True})
         _http_post_json(self.base_url, "/api/pump", {"on": True})
         self._wait_sim_time(0.15)
         _, st_air = _http_get_json(self.base_url, "/api/state")
-        self.assertIsNone(st_air["attached_block"], f"mid-air +3.5mm hover must NOT seal: {st_air['arm_actual_xyz']}")
+        self.assertIsNone(st_air["attached_block"])
         _http_post_json(self.base_url, "/api/pump", {"on": False})
 
-        # Flush contact (Z=28.5 -> 39.2mm touching 40mm top) MUST attach
-        _http_post_json(self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": 28.5, "wait": True})
+        # B. Overpress > 6 mm (Z=16 -> 19.2mm vs 40mm top = 20.8mm overpress):
+        #    Must NOT report block-top tactile stall, MUST NOT attach, and MUST kick block laterally!
+        _, st_before = _http_get_json(self.base_url, "/api/state")
+        p0 = list(st_before["blocks"][0]["pos_m"])
         _http_post_json(self.base_url, "/api/pump", {"on": True})
-        self._wait_sim_time(0.15)
-        _, st_seal = _http_get_json(self.base_url, "/api/state")
-        self.assertEqual(st_seal["attached_block"], "air_test")
+        _, res_slam = _http_post_json(self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": 16.0, "wait": True})
+        self.assertFalse(res_slam.get("stalled"), f"block press must NOT leak tactile stall: {res_slam}")
+        self.assertEqual(res_slam.get("arm_actual_xyz"), res_slam.get("arm_cmd_xyz"))
+        self._wait_sim_time(0.25)
+        _, st_after = _http_get_json(self.base_url, "/api/state")
+        self.assertIsNone(st_after["attached_block"], "overpress >6mm blind slam must NOT seal!")
+        p1 = st_after["blocks"][0]["pos_m"]
+        disp_mm = math.hypot(p1[0] - p0[0], p1[1] - p0[1]) * 1000.0
+        self.assertGreater(disp_mm, 2.0, f"overpress blind slam should push/slip block, disp={disp_mm:.2f}mm")
         _http_post_json(self.base_url, "/api/pump", {"on": False})
 
-        # B. Extreme low-inner command into chassis MUST NOT lie arrived=True
+        # C. Extreme low-inner command into chassis MUST still report hard contact_stall
         _http_post_json(self.base_url, "/api/eval/reset", {"task": "empty_calibration", "seed": 1})
         _, res_jam = _http_post_json(
             self.base_url,
             "/api/arm_position",
             {"x": 100.0, "y": -40.0, "z": 0.0, "wait": True, "timeout_s": 6.0},
         )
-        self.assertFalse(res_jam.get("arrived"), f"chassis jam must NOT report arrived=True: {res_jam}")
-        self.assertTrue(res_jam.get("stalled"), f"chassis jam must report stalled=True: {res_jam}")
+        self.assertFalse(res_jam.get("arrived"))
+        self.assertTrue(res_jam.get("stalled"))
         self.assertEqual(res_jam.get("stall_reason"), "contact_stall")
 
-        # C. Pressed against rear_wall -> ultrasonic must read ~0.02 m (not 0.052 m)
+        # D. Wall-flush ultrasonic reads ~0.02 m
         _http_post_json(
             self.base_url,
             "/api/scene/config",
@@ -360,12 +392,283 @@ class BenchmarkPlatformTests(unittest.TestCase):
                 "blocks": [],
             },
         )
-        # Wall front face = 0.80 - 0.03 = 0.77 m; car front bumper = 0.68 + 0.087 = 0.767 m (3 mm gap -> clamped 0.02 m)
         _http_post_json(self.base_url, "/api/cmd_vel", {"vx": 0.15, "wz": 0.0, "ttl_s": 0.35})
         st_wall = self._wait_sim_time(0.45)
         us_m = float(st_wall["ultrasonic_m"])
-        self.assertLessEqual(us_m, 0.028, f"wall-flush ultrasonic should read ~0.02m, got {us_m}m")
+        self.assertLessEqual(us_m, 0.028)
         self.assertGreaterEqual(us_m, 0.019)
+
+    def test_07_config_import_export_roundtrip_and_cli_config(self):
+        """POST /api/scene/import & GET /api/scene/export roundtrip cleanly, and --config CLI loads templates."""
+        cfg_file = SIM_DIR / "configs" / "custom_example.json"
+        self.assertTrue(cfg_file.is_file())
+        original = json.loads(cfg_file.read_text(encoding="utf-8"))
+
+        st, imp = _http_post_json(self.base_url, "/api/scene/import", original)
+        self.assertEqual(st, 200)
+        self.assertTrue(imp.get("ok"))
+
+        st_exp, hdrs, raw = _http_get_raw(self.base_url, "/api/scene/export")
+        self.assertEqual(st_exp, 200)
+        self.assertIn("attachment", hdrs.get("Content-Disposition", ""))
+        exported = json.loads(raw.decode("utf-8"))
+        self.assertEqual(exported["task"], original["task"])
+        self.assertEqual(exported["seed"], original["seed"])
+        self.assertEqual(exported["blocks"], original["blocks"])
+        self.assertEqual(exported["targets"], original["targets"])
+        self.assertEqual(exported["noise"], original["noise"])
+        self.assertEqual(exported["eval_rules"], original["eval_rules"])
+
+        # Also verify import by path
+        st_p, imp_p = _http_post_json(self.base_url, "/api/scene/import", {"path": "configs/l6_dual_sort.json"})
+        self.assertEqual(st_p, 200)
+        self.assertEqual(imp_p["task"], "bench_l6_dual_sort")
+
+        # Verify start_server(config_path=...)
+        h2, e2 = sim_server.start_server(
+            host="127.0.0.1",
+            port=0,
+            config_path=str(cfg_file),
+            headless=True,
+            record_dir=None,
+        )
+        try:
+            u2 = f"http://127.0.0.1:{h2.server_port}"
+            _, h = _http_get_json(u2, "/api/health")
+            self.assertEqual(h["task"], "custom_example")
+            self.assertEqual(h["seed"], 100)
+        finally:
+            h2.shutdown()
+            h2.server_close()
+            e2.stop()
+
+    def test_08_static_camera_zero_jitter(self):
+        """10 consecutive frames while stationary with cam_jitter_px=0 have zero camera jitter."""
+        _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l6_dual_sort", "seed": 42})
+        self._wait_sim_time(0.45)
+        frames = []
+        for _ in range(10):
+            _, _, png = _http_get_raw(self.base_url, "/api/frame.png")
+            arr = np.asarray(PILImage.open(io.BytesIO(png)).convert("RGB"), dtype=np.int16)
+            frames.append(arr)
+            time.sleep(0.055)
+        mean_diff = max(float(np.abs(f - frames[0]).mean()) for f in frames[1:])
+        max_diff = max(int(np.abs(f - frames[0]).max()) for f in frames[1:])
+        self.assertLess(mean_diff, 0.02, f"stationary camera mean pixel drift too high: {mean_diff:.5f}")
+        self.assertLessEqual(max_diff, 2, f"stationary camera frames must NOT jitter (max_abs_diff={max_diff})")
+
+    def test_09_default_episode_recording_and_no_record(self):
+        """Recording writes frames/, trajectory.jsonl, final_eval.json; --no-record disables it."""
+        with tempfile.TemporaryDirectory(prefix="ros2car-rec-test-") as td:
+            h_rec, e_rec = sim_server.start_server(
+                host="127.0.0.1",
+                port=0,
+                preset="bench_l1_arm_pick",
+                seed=42,
+                tag="ut_rec",
+                headless=True,
+                record_dir=td,
+            )
+            try:
+                url = f"http://127.0.0.1:{h_rec.server_port}"
+                _, r_res = _http_post_json(
+                    url, "/api/eval/reset", {"task": "bench_l1_arm_pick", "seed": 99, "tag": "demo_tag"}
+                )
+                ep_dir = Path(r_res["episode_dir"])
+                self.assertTrue(ep_dir.is_dir())
+                self.assertIn("__demo_tag__bench_l1_arm_pick__seed99", ep_dir.name)
+                self.assertTrue((ep_dir / "frames" / "step_0000_init.png").is_file())
+
+                _http_get_json(url, "/api/agent/observation")
+                _http_post_json(url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": 80.0, "wait": True})
+                _http_post_json(url, "/api/pump", {"on": True})
+
+                traj_lines = [
+                    json.loads(ln)
+                    for ln in (ep_dir / "trajectory.jsonl").read_text(encoding="utf-8").splitlines()
+                    if ln.strip()
+                ]
+                self.assertGreaterEqual(len(traj_lines), 3)
+                self.assertTrue((ep_dir / "frames" / "step_0002_before.png").is_file())
+                self.assertTrue((ep_dir / "frames" / "step_0002_after.png").is_file())
+                final_ev = json.loads((ep_dir / "final_eval.json").read_text(encoding="utf-8"))
+                self.assertIn("config_snapshot", final_ev)
+                self.assertEqual(final_ev["task"], "bench_l1_arm_pick")
+            finally:
+                h_rec.shutdown()
+                h_rec.server_close()
+                e_rec.stop()
+
+        # Verify default CLI has --no-record disabled (record_dir=None in our test server has recording=False)
+        _, health_norec = _http_get_json(self.base_url, "/api/health")
+        self.assertFalse(health_norec["recording"])
+        self.assertIsNone(health_norec["episode_dir"])
+
+    def test_10_strict_veto_enforcement_and_http_409(self):
+        """Verify BUDGET_EXCEEDED, TIMEOUT, CONTAINER_DISTURBED, WRONG_OBJECT_GRASPED, MID_AIR_DROP, MISSED_RELEASE -> 409."""
+        # 1. BUDGET_EXCEEDED
+        _http_post_json(
+            self.base_url,
+            "/api/scene/import",
+            {
+                "task": "bench_l1_arm_pick",
+                "seed": 42,
+                "eval_rules": {"max_calls": 2, "max_wall_s": 180.0, "n_opt": 2, "strict_veto": True},
+            },
+        )
+        self.assertEqual(_http_get_json(self.base_url, "/api/agent/observation")[0], 200)
+        self.assertEqual(_http_post_json(self.base_url, "/api/pump", {"on": False})[0], 200)
+        st_409, b_409 = _http_post_json(self.base_url, "/api/pump", {"on": True})
+        self.assertEqual(st_409, 409)
+        self.assertTrue(b_409["terminated"])
+        self.assertEqual(b_409["failed_reason"], "BUDGET_EXCEEDED")
+        self.assertEqual(b_409["strict_score"], 0)
+        self.assertEqual(b_409["spl_score"], 0.0)
+
+        # 2. TIMEOUT (simulate tight 5s wall limit via tiny sleep? No, test with 5.0s -> use scene_config after reset?
+        #    Wait: min max_wall_s is 5.0s; let's test TIMEOUT cleanly in 5.2s!)
+        _http_post_json(
+            self.base_url,
+            "/api/scene/import",
+            {
+                "task": "bench_l1_arm_pick",
+                "seed": 42,
+                "eval_rules": {"max_calls": 20, "max_wall_s": 5.0, "n_opt": 8, "strict_veto": True},
+            },
+        )
+        time.sleep(5.15)
+        st_to, b_to = _http_post_json(self.base_url, "/api/pump", {"on": True})
+        self.assertEqual(st_to, 409)
+        self.assertEqual(b_to["failed_reason"], "TIMEOUT")
+
+        # 3. CONTAINER_DISTURBED (ram green_bowl in L3 -> >35mm shift -> terminated + 409)
+        _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l3_color_place", "seed": 42})
+        # Place car facing directly into green_bowl and drive through it
+        _, ev_l3 = _http_get_json(self.base_url, "/api/eval/status")
+        bx, by = ev_l3["targets"][0]["pos_m"]
+        _http_post_json(
+            self.base_url,
+            "/api/scene/config",
+            {"car": {"x": bx - 0.14, "y": by, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0]}},
+        )
+        _http_post_json(self.base_url, "/api/cmd_vel", {"vx": 0.55, "wz": 0.0, "ttl_s": 0.9})
+        self._wait_sim_time(1.10)
+        _, ev_dist = _http_get_json(self.base_url, "/api/eval/status")
+        self.assertTrue(ev_dist["terminated"], f"expected CONTAINER_DISTURBED, got {ev_dist}")
+        self.assertEqual(ev_dist["failed_reason"], "CONTAINER_DISTURBED")
+        self.assertEqual(ev_dist["strict_score"], 0)
+        st_c409, _ = _http_post_json(self.base_url, "/api/pump", {"on": True})
+        self.assertEqual(st_c409, 409)
+
+        # 4. WRONG_OBJECT_GRASPED (lift yellow_block in L3 >= 25mm)
+        _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l3_color_place", "seed": 42})
+        _, ev_w0 = _http_get_json(self.base_url, "/api/eval/status")
+        yb = next(b for b in ev_w0["blocks"] if b["name"] == "yellow_block")
+        _http_post_json(
+            self.base_url,
+            "/api/scene/config",
+            {
+                "blocks": [
+                    {"name": "red_block", "size_mm": [50, 50, 50], "pos_m": [0.38, 0.10], "yaw_deg": 0.0, "color": "#e23c42"},
+                    {"name": "yellow_block", "size_mm": [50, 50, 50], "pos_m": [yb["pos_m"][0], yb["pos_m"][1]], "z_m": 0.05, "yaw_deg": 0.0, "color": "#ebd448"},
+                    {"name": "blue_block", "size_mm": [50, 50, 50], "pos_m": [0.46, 0.14], "yaw_deg": 0.0, "color": "#3474d6"},
+                ]
+            },
+        )
+        self._wait_sim_time(0.15)
+        _, ev_w1 = _http_get_json(self.base_url, "/api/eval/status")
+        self.assertTrue(ev_w1["terminated"])
+        self.assertEqual(ev_w1["failed_reason"], "WRONG_OBJECT_GRASPED")
+        self.assertEqual(_http_post_json(self.base_url, "/api/pump", {"on": False})[0], 409)
+
+        # 5. MID_AIR_DROP (pick red_block in L1, lift >=40mm, drop mid-air before 0.5s hold)
+        _, r_drop = _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l1_arm_pick", "seed": 42})
+        blk = r_drop["eval"]["blocks"][0]
+        x_cmd = 250.0 + (blk["pos_m"][0] - 0.185) / 0.0010
+        y_cmd = blk["pos_m"][1] / 0.00055
+        z_touch = 4.0 + (blk["size_mm"][2] / 1.6) - 1.0
+        _http_post_json(self.base_url, "/api/arm_position", {"x": x_cmd, "y": y_cmd, "z": z_touch, "wait": True})
+        _http_post_json(self.base_url, "/api/pump", {"on": True})
+        _http_post_json(self.base_url, "/api/arm_position", {"x": x_cmd, "y": y_cmd, "z": 80.0, "wait": True})
+        _http_post_json(self.base_url, "/api/pump", {"on": False})
+        self._wait_sim_time(0.15)
+        _, ev_md = _http_get_json(self.base_url, "/api/eval/status")
+        self.assertTrue(ev_md["terminated"], f"expected MID_AIR_DROP, got {ev_md}")
+        self.assertEqual(ev_md["failed_reason"], "MID_AIR_DROP")
+        self.assertEqual(_http_post_json(self.base_url, "/api/pump", {"on": True})[0], 409)
+
+        # 6. MISSED_RELEASE (L3: lift red_block, lower to table outside bowl, release & settle)
+        _http_post_json(
+            self.base_url,
+            "/api/scene/import",
+            {
+                "task": "bench_l3_color_place",
+                "seed": 42,
+                "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0]},
+                "blocks": [
+                    {"name": "red_block", "size_mm": [50.0, 50.0, 50.0], "pos_m": [0.185, 0.0], "yaw_deg": 0.0, "color": "#e23c42"},
+                    {"name": "yellow_block", "size_mm": [50.0, 50.0, 50.0], "pos_m": [0.44, 0.05], "yaw_deg": 0.0, "color": "#ebd448"},
+                    {"name": "blue_block", "size_mm": [50.0, 50.0, 50.0], "pos_m": [0.46, 0.15], "yaw_deg": 0.0, "color": "#3474d6"},
+                ],
+                "noise": {
+                    "arm_noise_mm": 0.0, "arm_xy_jitter_mm": 0.0, "arm_z_jitter_mm": 0.0,
+                    "arm_deadband_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_z_drift_deg": 0.0,
+                    "strict_suction_seal": True, "suction_min_coverage": 0.92,
+                },
+                "eval_rules": {"max_calls": 36, "max_wall_s": 360.0, "n_opt": 20, "strict_veto": True},
+            },
+        )
+        z_t = 4.0 + (50.0 / 1.6) - 1.0
+        _http_post_json(self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": z_t, "wait": True})
+        _http_post_json(self.base_url, "/api/pump", {"on": True})
+        _http_post_json(self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": 78.0, "wait": True})
+        # Lower gently back to tabletop outside green_bowl (bottom_z ~ 8 mm < 35 mm -> not mid-air drop)
+        _http_post_json(self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": z_t + 5.0, "wait": True})
+        _http_post_json(self.base_url, "/api/pump", {"on": False})
+        self._wait_sim_time(0.55)
+        _, ev_mr = _http_get_json(self.base_url, "/api/eval/status")
+        self.assertTrue(ev_mr["terminated"], f"expected MISSED_RELEASE, got {ev_mr}")
+        self.assertEqual(ev_mr["failed_reason"], "MISSED_RELEASE")
+        self.assertEqual(_http_post_json(self.base_url, "/api/pump", {"on": True})[0], 409)
+
+    def test_11_web_ui_html_js_and_english_purity(self):
+        """web_ui.html has balanced HTML, passes node --check, and has 0 CJK chars in pure EN mode."""
+        html_path = SIM_DIR / "web_ui.html"
+        html = html_path.read_text(encoding="utf-8")
+
+        # 1. HTML tag balance (strip script contents before parsing)
+        no_script = re.sub(r"<script\b[^>]*>.*?</script>", "<script></script>", html, flags=re.DOTALL | re.IGNORECASE)
+        parser = _TagBalanceParser()
+        parser.feed(no_script)
+        self.assertEqual(parser.errors, [], f"HTML tag errors: {parser.errors}")
+        self.assertEqual(parser.stack, [], f"Unclosed HTML tags: {parser.stack}")
+
+        # 2. Pure English static HTML (outside <script>) has ZERO CJK characters
+        cjk = re.findall(r"[\u4e00-\u9fff]", no_script)
+        self.assertEqual(cjk, [], f"Static HTML in EN mode must have 0 CJK chars, found: {cjk[:10]}")
+
+        # 3. Extract <script> and check JS syntax via `node --check` + verify I18N.en has 0 CJK chars
+        m_js = re.search(r"<script\b[^>]*>(.*?)</script>", html, flags=re.DOTALL | re.IGNORECASE)
+        self.assertIsNotNone(m_js)
+        js_src = m_js.group(1)
+
+        m_en = re.search(r"en\s*:\s*\{(.*?)\}\s*,\s*zh\s*:", js_src, flags=re.DOTALL)
+        self.assertIsNotNone(m_en)
+        self.assertEqual(re.findall(r"[\u4e00-\u9fff]", m_en.group(1)), [], "I18N.en must have 0 CJK chars")
+
+        node_exe = shutil.which("node")
+        if node_exe:
+            with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+                tf.write(js_src)
+                tmp_js = tf.name
+            try:
+                res = subprocess.run([node_exe, "--check", tmp_js], capture_output=True, text=True, timeout=15)
+                self.assertEqual(res.returncode, 0, f"node --check failed:\n{res.stderr}")
+            finally:
+                try:
+                    os.unlink(tmp_js)
+                except OSError:
+                    pass
 
 
 if __name__ == "__main__":

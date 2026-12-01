@@ -1,1957 +1,1741 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Crobot MuJoCo 4.0 Simulator</title>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Crobot Sim Bench v2</title>
 <style>
   :root {
-    --bg: #0f131a;
-    --panel: #171c26;
-    --panel-2: #1e2533;
-    --border: #2a3345;
-    --text: #e6ecf5;
-    --muted: #8f9bb3;
+    --bg: #09090b;
+    --surface: #111114;
+    --surface-2: #18181b;
+    --surface-3: #202026;
+    --border: #27272a;
+    --border-strong: #3f3f46;
+    --text: #f4f4f5;
+    --muted: #a1a1aa;
+    --dim: #71717a;
     --accent: #3b82f6;
-    --accent-hover: #60a5fa;
-    --ok: #22c55e;
-    --warn: #f59e0b;
-    --danger: #ef4444;
-    --radius: 10px;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --accent-hover: #2563eb;
+    --green: #22c55e;
+    --red: #ef4444;
+    --amber: #f59e0b;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Consolas, monospace;
   }
   * { box-sizing: border-box; }
   html, body {
-    margin: 0; padding: 0;
-    background: var(--bg); color: var(--text);
-    font-family: var(--sans); font-size: 13px; line-height: 1.45;
-    height: 100%;
+    margin: 0;
+    padding: 0;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
   }
   .app {
-    display: grid;
-    grid-template-rows: auto 1fr;
-    min-height: 100vh;
-  }
-  header {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 10px 16px;
-    background: var(--panel);
-    border-bottom: 1px solid var(--border);
-    gap: 12px; flex-wrap: wrap;
-  }
-  .brand { display: flex; align-items: center; gap: 10px; }
-  .dot {
-    width: 10px; height: 10px; border-radius: 50%;
-    background: var(--warn); box-shadow: 0 0 8px var(--warn);
-  }
-  .dot.online { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
-  .brand h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: 0.2px; }
-  .brand span { color: var(--muted); font-size: 12px; }
-  .header-meta { display: flex; align-items: center; gap: 10px; font-family: var(--mono); font-size: 12px; color: var(--muted); }
-  .pill {
-    padding: 3px 8px; border-radius: 999px;
-    background: var(--panel-2); border: 1px solid var(--border);
-    color: var(--text);
-  }
-  .pill-btn {
-    display: inline-flex; align-items: center; gap: 4px;
-    padding: 3px 10px; border-radius: 999px;
-    background: var(--panel-2); border: 1px solid var(--border);
-    color: var(--muted); font-family: var(--sans); font-size: 12px; font-weight: 500;
-    cursor: pointer; transition: background 0.12s, border-color 0.12s, color 0.12s;
-  }
-  .pill-btn:hover { background: #263042; border-color: var(--accent); color: var(--text); }
-  .pill-btn .lang-opt.active { color: #93c5fd; font-weight: 700; }
-  .pill-btn .lang-sep { opacity: 0.45; }
-  .main {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 370px;
-    gap: 12px;
-    padding: 12px;
-    align-items: start;
-  }
-  @media (max-width: 1180px) {
-    .main { grid-template-columns: 1fr; }
-  }
-  .views-col { display: flex; flex-direction: column; gap: 12px; }
-  .viewports {
-    display: grid;
-    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-    gap: 12px;
-  }
-  @media (max-width: 900px) {
-    .viewports { grid-template-columns: 1fr; }
-  }
-  .card {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
+    display: flex;
+    flex-direction: column;
+    width: 100vw;
+    height: 100vh;
     overflow: hidden;
   }
-  .card-head {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 8px 12px;
-    background: var(--panel-2);
+
+  /* Top Toolbar (52px) */
+  .topbar {
+    height: 52px;
+    min-height: 52px;
+    background: var(--surface);
     border-bottom: 1px solid var(--border);
-    gap: 8px; flex-wrap: wrap;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 12px;
+    gap: 10px;
+    z-index: 30;
   }
-  .card-title { font-weight: 600; font-size: 13px; }
-  .card-sub { color: var(--muted); font-size: 11px; }
-  .card-body { padding: 10px 12px; }
-  .viewport-box {
-    position: relative;
-    background: #080a0e;
-    display: flex; align-items: center; justify-content: center;
-    user-select: none; -webkit-user-select: none;
+  .tb-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
   }
-  .viewport-box.third { aspect-ratio: 4 / 3; cursor: grab; }
-  .viewport-box.third.dragging { cursor: grabbing; }
-  .viewport-box.first { aspect-ratio: 4 / 3; }
-  .viewport-box img {
-    width: 100%; height: 100%;
-    object-fit: contain; display: block;
-    pointer-events: none;
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
   }
-  #firstOverlay {
-    position: absolute; inset: 0;
-    width: 100%; height: 100%;
-    pointer-events: none;
+  .status-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 8px rgba(34, 197, 94, 0.7);
+    flex-shrink: 0;
   }
-  .cup-hud-badge {
-    position: absolute; left: 8px; top: 8px;
-    padding: 4px 9px; border-radius: 6px;
-    font-family: var(--mono); font-size: 11px; font-weight: 600;
-    background: rgba(10, 14, 20, 0.82);
-    border: 1px solid rgba(56, 189, 248, 0.45);
-    color: #67e8f9;
-    pointer-events: none;
-    max-width: calc(100% - 16px);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  .status-dot.offline {
+    background: var(--red);
+    box-shadow: 0 0 8px rgba(239, 68, 68, 0.7);
   }
-  .cup-hud-badge.out {
-    border-color: rgba(245, 158, 11, 0.55);
-    color: #fcd34d;
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
-  .cup-hud-badge.overpress {
-    border-color: rgba(239, 68, 68, 0.85);
-    background: rgba(69, 10, 10, 0.88);
+  .tb-label {
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  select, input[type="text"], input[type="number"], textarea {
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-family: inherit;
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+  select:focus, input:focus, textarea:focus {
+    border-color: var(--accent);
+  }
+  .tb-select { max-width: 210px; font-weight: 500; }
+  .tb-seed { width: 72px; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .tb-tag { width: 104px; }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 6px 11px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  .btn:hover { background: var(--surface-3); border-color: var(--border-strong); }
+  .btn:active { transform: translateY(0.5px); }
+  .btn-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn-danger {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(239, 68, 68, 0.4);
     color: #fca5a5;
   }
-  .overlay-toggle {
-    display: inline-flex; align-items: center; gap: 5px;
-    font-size: 11px; color: #cbd5e1; cursor: pointer;
+  .btn-danger:hover { background: rgba(239, 68, 68, 0.25); }
+  .btn-sm { padding: 4px 8px; font-size: 12px; }
+  .btn.active {
+    background: rgba(59, 130, 246, 0.2);
+    border-color: var(--accent);
+    color: #93c5fd;
+  }
+
+  /* Core Dual Views (~78% height) */
+  .views-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    padding: 10px 12px 8px;
+    overflow: hidden;
+  }
+  .view-card {
+    position: relative;
+    background: #050507;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+    min-width: 0;
     user-select: none;
   }
-  .arm-controls { display: flex; flex-direction: column; gap: 8px; width: 100%; }
-  .arm-sliders-grid {
-    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; width: 100%;
-  }
-  @media (max-width: 720px) {
-    .arm-sliders-grid { grid-template-columns: 1fr; }
-  }
-  .arm-axis-box {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    padding: 6px 8px;
-  }
-  .arm-axis-head {
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 6px; margin-bottom: 4px; font-size: 11px; color: #cbd5e1;
-  }
-  .arm-axis-head input[type="number"] {
-    width: 64px; padding: 2px 5px; font-family: var(--mono); font-size: 11px;
-  }
-  .hint-overlay {
-    position: absolute; left: 8px; bottom: 8px;
-    background: rgba(10, 14, 20, 0.72);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    padding: 3px 8px; border-radius: 6px;
-    font-size: 11px; color: #cbd5e1;
+  .view-card img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
     pointer-events: none;
   }
-  .btn-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-  button, select, input[type="text"], input[type="number"] {
-    font-family: inherit; font-size: 12px;
-    color: var(--text); background: var(--panel-2);
-    border: 1px solid var(--border); border-radius: 6px;
-    padding: 5px 9px;
-    outline: none;
+  #tp-card { cursor: grab; }
+  #tp-card.dragging { cursor: grabbing; }
+  #fp-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
   }
-  button { cursor: pointer; transition: background 0.12s, border-color 0.12s; }
-  button:hover { background: #263042; border-color: #3f4d68; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-  button.primary:hover { background: var(--accent-hover); }
-  button.danger { background: rgba(239, 68, 68, 0.15); border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
-  button.danger:hover { background: rgba(239, 68, 68, 0.28); }
-  button.active { background: rgba(59, 130, 246, 0.25); border-color: var(--accent); color: #93c5fd; }
-  button.sm { padding: 3px 7px; font-size: 11px; }
-  select, input[type="text"], input[type="number"] { width: 100%; }
-  input[type="color"] {
-    width: 34px; height: 28px; padding: 2px;
-    background: var(--panel-2); border: 1px solid var(--border);
-    border-radius: 6px; cursor: pointer;
+  .view-hud-top {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    right: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    pointer-events: none;
   }
-  input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
-  .sidebar { display: flex; flex-direction: column; gap: 10px; }
-  .field { margin-bottom: 8px; }
-  .field:last-child { margin-bottom: 0; }
-  .field-head {
-    display: flex; justify-content: space-between; align-items: center;
-    margin-bottom: 3px; font-size: 12px; color: #cbd5e1;
+  .hud-chip {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    border-radius: 7px;
+    background: rgba(9, 9, 11, 0.74);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(63, 63, 70, 0.65);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text);
   }
-  .val { font-family: var(--mono); color: #93c5fd; font-size: 11px; }
-  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
-  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-  .swatches { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-  .swatch {
-    width: 24px; height: 24px; border-radius: 6px;
-    border: 2px solid rgba(255,255,255,0.18);
-    cursor: pointer; padding: 0;
+  .hud-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--muted);
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 12px;
+    cursor: pointer;
   }
-  .swatch.selected { border-color: var(--accent); transform: scale(1.06); }
-  .toggle-row {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 4px 0;
+  .hud-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+  .hud-btn.active { color: #93c5fd; background: rgba(59, 130, 246, 0.22); border-color: rgba(59, 130, 246, 0.45); }
+  .hud-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--muted);
+    cursor: pointer;
   }
-  .toggle-row label { display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: 12px; }
-  .telemetry-grid {
+  .view-hud-bottom {
+    position: absolute;
+    left: 10px;
+    bottom: 10px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(9, 9, 11, 0.68);
+    border: 1px solid rgba(63, 63, 70, 0.5);
+    color: var(--muted);
+    font-size: 12px;
+    pointer-events: none;
+  }
+
+  /* Bottom KPI Bar (5 cards) */
+  .kpi-bar {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 10px;
+    padding: 0 12px 8px;
+    flex-shrink: 0;
+  }
+  .kpi-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .kpi-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .kpi-val {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 15px;
+    font-weight: 650;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kpi-sub {
+    font-size: 12px;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 650;
+    letter-spacing: 0.01em;
+    font-family: var(--font-mono);
+  }
+  .badge-run { background: rgba(59, 130, 246, 0.16); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.4); }
+  .badge-pass { background: rgba(34, 197, 94, 0.18); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.45); }
+  .badge-fail { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.45); }
+  .badge-on { background: rgba(34, 197, 94, 0.16); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.35); }
+  .badge-off { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
+  .rec-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--red);
+    box-shadow: 0 0 6px rgba(239, 68, 68, 0.85);
+    display: inline-block;
+  }
+  .rec-dot.off { background: var(--dim); box-shadow: none; }
+  .prog-track {
+    width: 100%;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    overflow: hidden;
+  }
+  .prog-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+    transition: width 0.2s ease, background 0.2s ease;
+  }
+  .prog-fill.warn { background: var(--amber); }
+  .prog-fill.danger { background: var(--red); }
+
+  /* Collapsible Manual Teleop Bar (collapsed by default: 36px) */
+  .teleop-dock {
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .teleop-toggle {
+    width: 100%;
+    height: 36px;
+    padding: 0 14px;
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .teleop-toggle:hover { color: var(--text); background: rgba(255, 255, 255, 0.02); }
+  .teleop-body {
+    display: none;
+    padding: 10px 14px 12px;
+    border-top: 1px solid var(--border);
+    grid-template-columns: 280px 1fr 190px;
+    gap: 16px;
+    align-items: center;
+  }
+  .teleop-dock.open .teleop-body { display: grid; }
+  .dpad {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+  }
+  .slider-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .slider-row {
+    display: grid;
+    grid-template-columns: 92px 1fr 56px;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .slider-row input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+  /* Right Slide-Over Settings Drawer (390px, closed by default) */
+  .drawer-backdrop {
+    position: fixed;
+    top: 52px;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.35);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease;
+    z-index: 35;
+  }
+  .drawer-backdrop.open { opacity: 1; pointer-events: auto; }
+  .drawer {
+    position: fixed;
+    top: 52px;
+    right: 0;
+    bottom: 0;
+    width: 390px;
+    max-width: 94vw;
+    background: var(--surface);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    transform: translateX(100%);
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    z-index: 40;
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.55);
+  }
+  .drawer.open { transform: translateX(0); }
+  .drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .drawer-title { font-size: 14px; font-weight: 650; }
+  .drawer-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+  }
+  .tab-btn {
+    padding: 6px 4px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 550;
+    cursor: pointer;
+    text-align: center;
+  }
+  .tab-btn:hover { color: var(--text); background: var(--surface-2); }
+  .tab-btn.active {
+    background: var(--surface-2);
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
+  .drawer-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px 14px 20px;
+  }
+  .tab-pane { display: none; flex-direction: column; gap: 12px; }
+  .tab-pane.active { display: flex; }
+  .sec {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 11px;
+    display: flex;
+    flex-direction: column;
     gap: 8px;
   }
-  .tel-item {
-    background: var(--panel-2);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 7px 10px;
+  .sec-title {
+    font-size: 12px;
+    font-weight: 650;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
   }
-  .tel-item.compressed {
-    border-color: rgba(245, 158, 11, 0.6);
+  .field-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
   }
-  .tel-item.overpress {
-    border-color: rgba(239, 68, 68, 0.8);
-    background: rgba(127, 29, 29, 0.35);
-  }
-  .tel-label { font-size: 11px; color: var(--muted); }
-  .tel-val { font-family: var(--mono); font-size: 12px; margin-top: 2px; color: var(--text); word-break: break-word; }
-  .tel-val.compressed { color: #fcd34d; }
-  .tel-val.overpress { color: #fca5a5; font-weight: 700; }
-  .block-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; max-height: 220px; overflow-y: auto; }
-  .block-row {
+  .field-grid-2 {
     display: grid;
-    grid-template-columns: 14px minmax(0, 1fr) auto;
-    align-items: center; gap: 8px;
-    background: var(--panel-2);
-    border: 1px solid var(--border);
-    border-radius: 7px;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .field-col {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .field-col input, .field-col select { width: 100%; }
+  .hint {
+    font-size: 12px;
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.1);
+    border: 1px solid rgba(59, 130, 246, 0.25);
+    border-radius: 6px;
     padding: 6px 8px;
   }
-  .color-chip { width: 14px; height: 14px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.25); }
-  .block-info { min-width: 0; }
-  .block-name { font-weight: 600; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .block-meta { font-family: var(--mono); font-size: 11px; color: var(--muted); }
-  .subbox {
-    background: rgba(15, 19, 26, 0.55);
+  .obj-list { display: flex; flex-direction: column; gap: 6px; }
+  .obj-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    background: var(--surface);
     border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 12px;
+  }
+  .swatch {
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    flex-shrink: 0;
+  }
+  .dropzone {
+    border: 1.5px dashed var(--border-strong);
     border-radius: 8px;
-    padding: 8px;
+    padding: 14px 10px;
+    text-align: center;
+    color: var(--muted);
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .dropzone.over, .dropzone:hover {
+    border-color: var(--accent);
+    background: rgba(59, 130, 246, 0.08);
+    color: var(--text);
+  }
+  .json-box {
+    width: 100%;
+    height: 280px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.45;
+    resize: vertical;
   }
   .toast {
-    position: fixed; right: 16px; bottom: 16px;
-    background: #1e293b; color: #e2e8f0;
-    border: 1px solid var(--accent);
-    border-radius: 8px; padding: 8px 12px;
-    font-size: 12px; opacity: 0; pointer-events: none;
-    transition: opacity 0.2s;
-    z-index: 50;
+    position: fixed;
+    bottom: 52px;
+    left: 50%;
+    transform: translateX(-50%) translateY(16px);
+    background: var(--surface-3);
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    padding: 7px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s, transform 0.18s;
+    z-index: 60;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   }
-  .toast.show { opacity: 1; }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 </style>
 </head>
 <body>
 <div class="app">
-  <header>
-    <div class="brand">
-      <div class="dot" id="connDot"></div>
-      <h1 data-i18n="brandTitle">Crobot MuJoCo 4.0 Simulator</h1>
-      <span data-i18n="brandSub">Offline Web UI</span>
+  <!-- Top Compact Toolbar -->
+  <header class="topbar">
+    <div class="tb-group">
+      <span id="conn-dot" class="status-dot"></span>
+      <span class="brand" data-i18n="appTitle">Crobot Sim Bench</span>
+      <span id="fps-pill" class="pill">-- FPS</span>
     </div>
-    <div class="header-meta">
-      <span class="pill" id="fpsBadge">FPS: --</span>
-      <span class="pill" id="seqBadge">Seq: --</span>
-      <span class="pill" id="presetBadge">Preset: --</span>
-      <button type="button" id="langToggleBtn" class="pill-btn" title="Switch language (EN / 中文)">
-        <span class="lang-opt active" data-lang-opt="en">EN</span><span class="lang-sep">/</span><span class="lang-opt" data-lang-opt="zh">中文</span>
-      </button>
+
+    <div class="tb-group">
+      <label class="tb-label" for="preset-sel" data-i18n="taskLabel">Task</label>
+      <select id="preset-sel" class="tb-select"></select>
+      <label class="tb-label" for="seed-input" data-i18n="seedLabel">Seed</label>
+      <input id="seed-input" class="tb-seed" type="number" value="42" step="1"/>
+      <label class="tb-label" for="tag-input" data-i18n="tagLabel">Tag</label>
+      <input id="tag-input" class="tb-tag" type="text" placeholder="run_tag"/>
+      <button id="btn-reset" class="btn btn-primary" type="button" data-i18n="btnReset">Reset</button>
+    </div>
+
+    <div class="tb-group">
+      <input id="file-import" type="file" accept=".json,.yaml,.yml" style="display:none"/>
+      <button id="btn-import" class="btn" type="button" data-i18n="btnImport">Import JSON</button>
+      <button id="btn-export" class="btn" type="button" data-i18n="btnExport">Export JSON</button>
+      <button id="btn-settings" class="btn" type="button" data-i18n="btnSettings">Settings</button>
+      <button id="btn-lang" class="btn" type="button">EN / ZH</button>
     </div>
   </header>
 
-  <div class="main">
-    <!-- Left column: Dual live views + Telemetry & Quick Tests -->
-    <div class="views-col">
-      <div class="viewports">
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <span class="card-title" data-i18n="viewThirdTitle">3rd-Person View</span>
-              <span class="card-sub">800×600</span>
-            </div>
-            <div class="btn-row">
-              <button class="sm active" data-orbit-preset="iso" data-i18n="orbitIso">Iso</button>
-              <button class="sm" data-orbit-preset="close" data-i18n="orbitClose">Close</button>
-              <button class="sm" data-orbit-preset="side" data-i18n="orbitSide">Side</button>
-              <button class="sm" data-orbit-preset="top" data-i18n="orbitTop">Top</button>
-              <button class="sm" data-orbit-preset="front" data-i18n="orbitFront">Front</button>
-              <button class="sm" id="btnFollowCar" data-i18n="btnFollowCar">Follow Car</button>
-            </div>
-          </div>
-          <div class="viewport-box third" id="thirdBox">
-            <img id="thirdImg" alt="Third-person MuJoCo view" data-i18n-alt="thirdImgAlt">
-            <div class="hint-overlay" data-i18n="thirdHint">Left-drag Orbit · Wheel Zoom · Right-drag Pan</div>
-          </div>
+  <!-- Core Dual Views -->
+  <main class="views-grid">
+    <section id="tp-card" class="view-card">
+      <img id="tp-img" alt="3rd-Person 3D View"/>
+      <div class="view-hud-top">
+        <div class="hud-chip">
+          <span data-i18n="viewThird">3rd-Person 3D</span>
         </div>
-
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <span class="card-title" data-i18n="viewFirstTitle">1st-Person Robot Cam</span>
-              <span class="card-sub">640×480</span>
-            </div>
-            <div class="btn-row">
-              <label class="overlay-toggle"><input type="checkbox" id="toggleCupOverlay" checked> <span data-i18n="toggleCupOverlay">Show Cup/Obs Overlay</span></label>
-              <span class="card-sub" id="camPitchTag">Pitch: --°</span>
-            </div>
-          </div>
-          <div class="viewport-box first">
-            <img id="firstImg" alt="First-person robot camera view" data-i18n-alt="firstImgAlt">
-            <canvas id="firstOverlay" width="640" height="480"></canvas>
-            <div class="cup-hud-badge out" id="cupHudBadge">Cup Observable: --</div>
-            <div class="hint-overlay" data-i18n="firstHint">ROS /camera/image_raw (YUY2 source)</div>
-          </div>
+        <div class="hud-chip">
+          <button class="hud-btn active" data-orbit="iso" data-i18n="orbIso">Iso</button>
+          <button class="hud-btn" data-orbit="side" data-i18n="orbSide">Side</button>
+          <button class="hud-btn" data-orbit="top" data-i18n="orbTop">Top</button>
+          <button class="hud-btn" data-orbit="front" data-i18n="orbFront">Front</button>
+          <button class="hud-btn" data-orbit="close" data-i18n="orbClose">Close</button>
+          <label class="hud-check">
+            <input id="chk-follow" type="checkbox" checked/>
+            <span data-i18n="followCar">Follow</span>
+          </label>
         </div>
       </div>
+      <div class="view-hud-bottom" data-i18n="orbitHint">Left drag: orbit | Right drag: pan | Wheel: zoom</div>
+    </section>
 
-      <!-- Telemetry & Quick Actions -->
-      <div class="card">
-        <div class="card-head">
-          <span class="card-title" data-i18n="telemetryTitle">Live Telemetry & Quick Tests</span>
-          <div class="btn-row">
-            <button class="primary sm" id="btnObserveHover" data-i18n="btnObserveHover">Observe Hover (250,0,62)</button>
-            <button class="sm" id="btnMidProbe" data-i18n="btnMidProbe">Mid Probe (250,0,35)</button>
-            <button class="sm" id="btnRetract" data-i18n="btnRetract">Retract (250,0,110)</button>
-            <button class="sm" id="btnPumpOn" data-i18n="btnPumpOn">Pump ON</button>
-            <button class="sm" id="btnPumpOff" data-i18n="btnPumpOff">Pump OFF</button>
-          </div>
+    <section id="fp-card" class="view-card">
+      <img id="fp-img" alt="1st-Person Robot Camera"/>
+      <canvas id="fp-overlay"></canvas>
+      <div class="view-hud-top">
+        <div class="hud-chip">
+          <span data-i18n="viewFirst">1st-Person Robot Camera</span>
+          <span id="hud-pitch-val" class="mono">30.0 deg</span>
         </div>
-        <div class="card-body">
-          <div class="telemetry-grid">
-            <div class="tel-item">
-              <div class="tel-label" data-i18n="telOdomLabel">Odometry (x, y, yaw)</div>
-              <div class="tel-val" id="telOdom">--</div>
-            </div>
-            <div class="tel-item">
-              <div class="tel-label" data-i18n="telArmCmdLabel">Arm Command (mm)</div>
-              <div class="tel-val" id="telArmCmd">--</div>
-            </div>
-            <div class="tel-item">
-              <div class="tel-label" data-i18n="telArmActualLabel">Arm Actual (mm)</div>
-              <div class="tel-val" id="telArmActual">--</div>
-            </div>
-            <div class="tel-item">
-              <div class="tel-label" data-i18n="telPumpLabel">Pump / Attached</div>
-              <div class="tel-val" id="telPump">--</div>
-            </div>
-            <div class="tel-item">
-              <div class="tel-label" data-i18n="telUltraLabel">Ultrasonic Range</div>
-              <div class="tel-val" id="telUltra">--</div>
-            </div>
-            <div class="tel-item" id="telSpringItem">
-              <div class="tel-label" data-i18n="telSpringLabel">Spring Plunger</div>
-              <div class="tel-val" id="telSpring">--</div>
-            </div>
-          </div>
+        <div class="hud-chip">
+          <button id="btn-pitch-down" class="hud-btn" type="button">-1</button>
+          <button id="btn-pitch-up" class="hud-btn" type="button">+1</button>
+          <label class="hud-check">
+            <input id="chk-overlay" type="checkbox"/>
+            <span data-i18n="overlayLbl">Overlay</span>
+          </label>
+        </div>
+      </div>
+    </section>
+  </main>
 
-          <div class="subbox" style="margin-top: 10px;">
-            <div class="arm-controls">
-              <div class="btn-row" style="justify-content: space-between;">
-                <div class="btn-row">
-                  <span style="color: var(--muted); font-size: 11px;" data-i18n="chassisJogLabel">Chassis Jog:</span>
-                  <button class="sm" data-vel="0.12,0" data-i18n="jogForward">Forward ↑</button>
-                  <button class="sm" data-vel="-0.12,0" data-i18n="jogBack">Back ↓</button>
-                  <button class="sm" data-vel="0,0.45" data-i18n="jogLeft">Left ↺</button>
-                  <button class="sm" data-vel="0,-0.45" data-i18n="jogRight">Right ↻</button>
-                  <button class="sm danger" data-vel="0,0" data-i18n="jogStop">Stop ■</button>
-                </div>
-                <button class="sm primary" id="btnQuickArm" data-i18n="btnQuickArm">Move Arm</button>
-              </div>
-              <div class="arm-sliders-grid">
-                <div class="arm-axis-box">
-                  <div class="arm-axis-head">
-                    <span data-i18n="armXLabel">Arm X (180..290)</span>
-                    <input type="number" id="quickX" value="250" min="180" max="290" step="1">
-                  </div>
-                  <input type="range" id="armSliderX" min="180" max="290" step="1" value="250">
-                </div>
-                <div class="arm-axis-box">
-                  <div class="arm-axis-head">
-                    <span data-i18n="armYLabel">Arm Y (-35..35)</span>
-                    <input type="number" id="quickY" value="0" min="-35" max="35" step="1">
-                  </div>
-                  <input type="range" id="armSliderY" min="-35" max="35" step="1" value="0">
-                </div>
-                <div class="arm-axis-box">
-                  <div class="arm-axis-head">
-                    <span data-i18n="armZLabel">Arm Z (6..115)</span>
-                    <input type="number" id="quickZ" value="62" min="6" max="115" step="1">
-                  </div>
-                  <input type="range" id="armSliderZ" min="6" max="115" step="1" value="62">
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+  <!-- Bottom 5 KPI Status Cards -->
+  <section class="kpi-bar">
+    <div class="kpi-card">
+      <div class="kpi-head">
+        <span data-i18n="kpiEpisode">Episode &amp; Score</span>
+        <span id="kpi-spl" class="mono">SPL 0.00</span>
+      </div>
+      <div><span id="kpi-badge" class="badge badge-run">RUNNING</span></div>
+      <div class="kpi-sub">
+        <span id="kpi-stage">Stage 0%</span>
+        <span id="kpi-task-name">--</span>
       </div>
     </div>
 
-    <!-- Right sidebar: Scene, Camera, Floor, Lighting, Blocks, Realism -->
-    <div class="sidebar">
-      <!-- Scene Preset & Pitch -->
-      <div class="card">
-        <div class="card-head">
-          <span class="card-title" data-i18n="sceneTitle">Scene & Camera</span>
-          <button class="sm danger" id="btnResetScene" data-i18n="btnResetScene">Reset</button>
-        </div>
-        <div class="card-body">
-          <div class="field">
-            <div class="field-head"><span data-i18n="scenePresetLabel">Scene Preset</span></div>
-            <div class="btn-row" style="flex-wrap: nowrap;">
-              <select id="presetSelect">
-                <option value="red3_gray2">red3_gray2</option>
-                <option value="yellow_green_cubes">yellow_green_cubes</option>
-                <option value="default_red">default_red</option>
-                <option value="multi_shape_blocks">multi_shape_blocks</option>
-                <option value="harsh_shadow_warm">harsh_shadow_warm</option>
-                <option value="empty_calibration">empty_calibration</option>
-              </select>
-              <button class="primary sm" id="btnLoadPreset" style="white-space:nowrap;" data-i18n="btnLoadPreset">Load</button>
-            </div>
-          </div>
-          <div class="field">
-            <div class="field-head">
-              <span data-i18n="camPitchLabel">Camera Pitch</span>
-              <span class="val" id="pitchVal">30.0°</span>
-            </div>
-            <input type="range" id="pitchSlider" min="10" max="55" step="0.5" value="30">
-            <div style="font-size:11px;color:var(--muted);margin-top:3px;" data-i18n="pitchNote">Hardware baseline is ~29–30°; &gt;36° clips distant blocks ahead.</div>
-          </div>
-        </div>
+    <div class="kpi-card">
+      <div class="kpi-head">
+        <span data-i18n="kpiCalls">Calls Budget</span>
+        <span id="kpi-calls-pct" class="mono">0%</span>
       </div>
+      <div id="kpi-calls-val" class="kpi-val">0 / 16</div>
+      <div class="prog-track"><div id="kpi-calls-bar" class="prog-fill"></div></div>
+    </div>
 
-      <!-- Floor -->
-      <div class="card">
-        <div class="card-head">
-          <span class="card-title" data-i18n="floorTitle">Floor</span>
-        </div>
-        <div class="card-body">
-          <div class="field">
-            <div class="field-head">
-              <span data-i18n="floorColorLabel">Color & Swatches</span>
-              <span class="val" id="floorColorVal">#e2e2e2</span>
-            </div>
-            <div class="swatches" id="floorSwatches">
-              <button class="swatch" data-color="#e2e2e2" style="background:#e2e2e2" title="Lab Matte Gray" data-i18n-title="swatchGray"></button>
-              <button class="swatch" data-color="#d8c6a8" style="background:#d8c6a8" title="Warm Sand" data-i18n-title="swatchSand"></button>
-              <button class="swatch" data-color="#c9b18f" style="background:#c9b18f" title="Warm Wood" data-i18n-title="swatchWood"></button>
-              <button class="swatch" data-color="#cfd8dc" style="background:#cfd8dc" title="Cool Slate" data-i18n-title="swatchSlate"></button>
-              <button class="swatch" data-color="#d4e2d4" style="background:#d4e2d4" title="Soft Sage" data-i18n-title="swatchSage"></button>
-              <button class="swatch" data-color="#485262" style="background:#485262" title="Dark Bench" data-i18n-title="swatchDark"></button>
-              <input type="color" id="floorColorPicker" value="#e2e2e2" title="Custom color" data-i18n-title="swatchCustom">
-            </div>
-          </div>
-          <div class="field">
-            <div class="field-head"><span data-i18n="floorTextureLabel">Texture</span></div>
-            <select id="floorTextureSelect">
-              <option value="matte_desk" data-i18n="floorTex_matte_desk">Matte Desk</option>
-              <option value="matte_grid" data-i18n="floorTex_matte_grid">Matte Grid</option>
-              <option value="solid" data-i18n="floorTex_solid">Solid Color</option>
-              <option value="wood" data-i18n="floorTex_wood">Wood Grain</option>
-            </select>
-          </div>
-        </div>
+    <div class="kpi-card">
+      <div class="kpi-head">
+        <span data-i18n="kpiWall">Wall Time</span>
+        <span id="kpi-sim-time" class="mono">Sim 0.0s</span>
       </div>
+      <div id="kpi-wall-val" class="kpi-val">0.0s / 180s</div>
+      <div class="prog-track"><div id="kpi-wall-bar" class="prog-fill"></div></div>
+    </div>
 
-      <!-- Lighting -->
-      <div class="card">
-        <div class="card-head">
-          <span class="card-title" data-i18n="lightingTitle">Lighting & Shadows</span>
-        </div>
-        <div class="card-body">
-          <div class="field">
-            <div class="field-head"><span data-i18n="lightingPresetLabel">Lighting Preset</span></div>
-            <div class="grid-4" id="lightPresetBtns">
-              <button class="sm" data-light-preset="neutral" data-i18n="light_neutral">Neutral</button>
-              <button class="sm" data-light-preset="warm" data-i18n="light_warm">Warm</button>
-              <button class="sm" data-light-preset="cool" data-i18n="light_cool">Cool</button>
-              <button class="sm" data-light-preset="harsh_side" data-i18n="light_harsh_side">Harsh Side</button>
-            </div>
-          </div>
-          <div class="toggle-row">
-            <label><input type="checkbox" id="castShadowToggle" checked> <span data-i18n="castShadows">Cast Shadows</span></label>
-          </div>
-          <div class="grid-2">
-            <div class="field">
-              <div class="field-head"><span data-i18n="lightAzLabel">Azimuth</span><span class="val" id="lightAzVal">35°</span></div>
-              <input type="range" id="lightAz" min="-180" max="180" step="1" value="35">
-            </div>
-            <div class="field">
-              <div class="field-head"><span data-i18n="lightElLabel">Elevation</span><span class="val" id="lightElVal">52°</span></div>
-              <input type="range" id="lightEl" min="10" max="88" step="1" value="52">
-            </div>
-          </div>
-          <div class="grid-2">
-            <div class="field">
-              <div class="field-head"><span data-i18n="lightIntLabel">Intensity</span><span class="val" id="lightIntVal">0.95</span></div>
-              <input type="range" id="lightInt" min="0.1" max="2.0" step="0.05" value="0.95">
-            </div>
-            <div class="field">
-              <div class="field-head"><span data-i18n="lightAmbLabel">Ambient</span><span class="val" id="lightAmbVal">0.30</span></div>
-              <input type="range" id="lightAmb" min="0.02" max="0.8" step="0.02" value="0.30">
-            </div>
-          </div>
-        </div>
+    <div class="kpi-card">
+      <div class="kpi-head">
+        <span data-i18n="kpiArmPump">Arm &amp; Pump</span>
+        <span id="kpi-pump-badge" class="badge badge-off">OFF</span>
       </div>
-
-      <!-- Hexahedron Block Manager -->
-      <div class="card">
-        <div class="card-head">
-          <span class="card-title" data-i18n="blocksTitle">Hexahedron Blocks</span>
-          <span class="card-sub" id="blockCountBadge">0 blocks</span>
-        </div>
-        <div class="card-body">
-          <div class="block-list" id="blockList"></div>
-
-          <div class="subbox">
-            <div class="field-head" style="margin-bottom:6px;">
-              <strong id="blockFormTitle">Add Block</strong>
-              <button class="sm" id="btnCancelBlockEdit" style="display:none;" data-i18n="btnCancel">Cancel</button>
-            </div>
-            <div class="grid-2" style="margin-bottom:6px;">
-              <div>
-                <div class="tel-label" data-i18n="blkNameLabel">Name</div>
-                <input type="text" id="blkName" placeholder="yellow_cube">
-              </div>
-              <div>
-                <div class="tel-label" data-i18n="blkColorLabel">Color</div>
-                <div style="display:flex; gap:6px; align-items:center;">
-                  <input type="color" id="blkColor" value="#e8d048">
-                  <input type="text" id="blkColorHex" value="#e8d048">
-                </div>
-              </div>
-            </div>
-            <div class="grid-3" style="margin-bottom:6px;">
-              <div><div class="tel-label" data-i18n="blkLLabel">L (mm)</div><input type="number" id="blkL" value="50" min="12" max="220" step="1"></div>
-              <div><div class="tel-label" data-i18n="blkWLabel">W (mm)</div><input type="number" id="blkW" value="50" min="12" max="220" step="1"></div>
-              <div><div class="tel-label" data-i18n="blkHLabel">H (mm)</div><input type="number" id="blkH" value="50" min="12" max="220" step="1"></div>
-            </div>
-            <div class="grid-3" style="margin-bottom:6px;">
-              <div><div class="tel-label" data-i18n="blkXLabel">X (m)</div><input type="number" id="blkX" value="0.38" min="-2.2" max="2.2" step="0.01"></div>
-              <div><div class="tel-label" data-i18n="blkYLabel">Y (m)</div><input type="number" id="blkY" value="0.00" min="-2.2" max="2.2" step="0.01"></div>
-              <div><div class="tel-label" data-i18n="blkYawLabel">Yaw (°)</div><input type="number" id="blkYaw" value="0" step="1"></div>
-            </div>
-            <div class="grid-2" style="margin-bottom:8px;">
-              <div>
-                <div class="tel-label" data-i18n="blkStackOnLabel">Stack On</div>
-                <select id="blkStackOn">
-                  <option value="">Tabletop</option>
-                </select>
-              </div>
-              <div>
-                <div class="tel-label" data-i18n="blkZBaseLabel">Z Base (mm)</div>
-                <input type="number" id="blkZBaseMm" value="0" min="0" max="400" step="1">
-              </div>
-            </div>
-            <button class="primary" style="width:100%;" id="btnSaveBlock">Add Block</button>
-          </div>
-
-          <!-- Batch Add -->
-          <div class="subbox" style="margin-top: 8px;">
-            <div class="field-head" style="margin-bottom:6px;">
-              <strong data-i18n="batchAddTitle">Batch Add</strong>
-              <button class="sm" id="btnBatchRed3Gray2" title="Quick fill 3 red + 2 gray blocks" data-i18n="btnBatchRed3Gray2" data-i18n-title="btnBatchRed3Gray2Title">3 Red + 2 Gray</button>
-            </div>
-            <div class="grid-3" style="margin-bottom:6px;">
-              <div><div class="tel-label" data-i18n="batchCountLabel">Count (1..12)</div><input type="number" id="batchCount" value="3" min="1" max="12" step="1"></div>
-              <div><div class="tel-label" data-i18n="batchPrefixLabel">Prefix</div><input type="text" id="batchPrefix" value="red"></div>
-              <div>
-                <div class="tel-label" data-i18n="batchColorLabel">Color</div>
-                <div style="display:flex; gap:4px; align-items:center;">
-                  <input type="color" id="batchColor" value="#d83428">
-                  <input type="text" id="batchColorHex" value="#d83428">
-                </div>
-              </div>
-            </div>
-            <div class="grid-3" style="margin-bottom:6px;">
-              <div><div class="tel-label" data-i18n="blkLLabel">L (mm)</div><input type="number" id="batchL" value="48" min="12" max="220" step="1"></div>
-              <div><div class="tel-label" data-i18n="blkWLabel">W (mm)</div><input type="number" id="batchW" value="48" min="12" max="220" step="1"></div>
-              <div><div class="tel-label" data-i18n="blkHLabel">H (mm)</div><input type="number" id="batchH" value="48" min="12" max="220" step="1"></div>
-            </div>
-            <div class="grid-2" style="margin-bottom:8px; align-items: end;">
-              <div>
-                <div class="tel-label" data-i18n="batchModeLabel">Layout Mode</div>
-                <select id="batchMode">
-                  <option value="grid" data-i18n="batchMode_grid">Grid</option>
-                  <option value="random" data-i18n="batchMode_random">Random Range</option>
-                  <option value="stack" data-i18n="batchMode_stack">Stack Tower</option>
-                </select>
-              </div>
-              <div class="toggle-row" style="padding-bottom:4px;">
-                <label><input type="checkbox" id="batchReplace" checked> <span data-i18n="batchReplaceLabel">Replace existing</span></label>
-              </div>
-            </div>
-            <button class="primary" style="width:100%;" id="btnBatchAdd" data-i18n="btnBatchAdd">Batch Add</button>
-          </div>
-
-          <!-- Randomize Range -->
-          <div class="subbox" style="margin-top: 8px;">
-            <div class="field-head" style="margin-bottom:6px;">
-              <strong data-i18n="randomizeTitle">Randomize Range</strong>
-            </div>
-            <div class="grid-4" style="margin-bottom:6px;">
-              <div><div class="tel-label" data-i18n="randXMinLabel">X min</div><input type="number" id="randXMin" value="0.32" min="-2.0" max="2.0" step="0.01"></div>
-              <div><div class="tel-label" data-i18n="randXMaxLabel">X max</div><input type="number" id="randXMax" value="0.50" min="-2.0" max="2.0" step="0.01"></div>
-              <div><div class="tel-label" data-i18n="randYMinLabel">Y min</div><input type="number" id="randYMin" value="-0.14" min="-2.0" max="2.0" step="0.01"></div>
-              <div><div class="tel-label" data-i18n="randYMaxLabel">Y max</div><input type="number" id="randYMax" value="0.14" min="-2.0" max="2.0" step="0.01"></div>
-            </div>
-            <div class="grid-3" style="margin-bottom:8px;">
-              <div><div class="tel-label" data-i18n="randYawMinLabel">Yaw min (°)</div><input type="number" id="randYawMin" value="-30" step="1"></div>
-              <div><div class="tel-label" data-i18n="randYawMaxLabel">Yaw max (°)</div><input type="number" id="randYawMax" value="30" step="1"></div>
-              <div><div class="tel-label" data-i18n="randMinGapLabel">Min Gap (mm)</div><input type="number" id="randMinGapMm" value="20" min="2" max="150" step="1"></div>
-            </div>
-            <div class="toggle-row" style="margin-bottom:6px;">
-              <label><input type="checkbox" id="randAllowStack"> <span data-i18n="randAllowStackLabel">Allow Stack</span></label>
-            </div>
-            <button class="primary" style="width:100%;" id="btnRandomizeBlocks" data-i18n="btnRandomizeBlocks">Randomize</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Realism & Noise -->
-      <div class="card">
-        <div class="card-head">
-          <span class="card-title" data-i18n="realismTitle">Realism & Noise</span>
-        </div>
-        <div class="card-body">
-          <div class="toggle-row">
-            <label><input type="checkbox" id="strictSealToggle" checked> <span data-i18n="strictSealLabel">Strict Suction Seal</span></label>
-          </div>
-          <div class="field">
-            <div class="field-head"><span data-i18n="armNoiseLabel">Arm Noise</span><span class="val" id="armNoiseVal">0.0 mm</span></div>
-            <input type="range" id="armNoiseSlider" min="0" max="15" step="0.5" value="0">
-          </div>
-          <div class="field">
-            <div class="field-head"><span data-i18n="chassisSlipLabel">Chassis Slip</span><span class="val" id="chassisSlipVal">0.00</span></div>
-            <input type="range" id="chassisSlipSlider" min="0" max="0.6" step="0.02" value="0">
-          </div>
-        </div>
+      <div id="kpi-arm-val" class="kpi-val">X 250 Y 0 Z 110</div>
+      <div class="kpi-sub">
+        <span id="kpi-attached">No object</span>
       </div>
     </div>
-  </div>
+
+    <div class="kpi-card">
+      <div class="kpi-head">
+        <span data-i18n="kpiUsRec">Ultrasonic &amp; REC</span>
+        <span id="kpi-rec-pill" class="mono"><span id="kpi-rec-dot" class="rec-dot off"></span> <span id="kpi-rec-txt">REC OFF</span></span>
+      </div>
+      <div id="kpi-us-val" class="kpi-val">-- m</div>
+      <div class="kpi-sub">
+        <span id="kpi-ep-dir">--</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Bottom Collapsible Manual Teleop Dock (collapsed by default) -->
+  <footer id="teleop-dock" class="teleop-dock">
+    <button id="teleop-toggle" class="teleop-toggle" type="button">
+      <span id="teleop-arrow-label" data-i18n="teleopCollapsed">&gt; Manual Control (Teleop)</span>
+      <span id="teleop-hint" class="mono" data-i18n="teleopSub">Chassis jog &amp; Arm XYZ sliders</span>
+    </button>
+    <div class="teleop-body">
+      <div class="dpad">
+        <div></div>
+        <button class="btn btn-sm" id="jog-fwd" type="button" data-i18n="jogFwd">Fwd</button>
+        <div></div>
+        <button class="btn btn-sm" id="jog-left" type="button" data-i18n="jogLeft">Left</button>
+        <button class="btn btn-sm btn-danger" id="jog-stop" type="button" data-i18n="jogStop">Stop</button>
+        <button class="btn btn-sm" id="jog-right" type="button" data-i18n="jogRight">Right</button>
+        <div></div>
+        <button class="btn btn-sm" id="jog-back" type="button" data-i18n="jogBack">Back</button>
+        <div></div>
+      </div>
+
+      <div class="slider-grid">
+        <div class="slider-row">
+          <span>Arm X</span>
+          <input id="sl-arm-x" type="range" min="100" max="300" step="1" value="250"/>
+          <span id="val-arm-x" class="mono">250</span>
+        </div>
+        <div class="slider-row">
+          <span>Arm Y</span>
+          <input id="sl-arm-y" type="range" min="-40" max="40" step="1" value="0"/>
+          <span id="val-arm-y" class="mono">0</span>
+        </div>
+        <div class="slider-row">
+          <span>Arm Z</span>
+          <input id="sl-arm-z" type="range" min="0" max="140" step="1" value="110"/>
+          <span id="val-arm-z" class="mono">110</span>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <button id="btn-arm-send" class="btn btn-primary btn-sm" type="button" data-i18n="btnMoveArm">Move Arm</button>
+        <button id="btn-pump-toggle" class="btn btn-sm" type="button" data-i18n="btnPumpOn">Pump ON</button>
+        <button id="btn-arm-retract" class="btn btn-sm" type="button" data-i18n="btnRetract">Retract (250,0,110)</button>
+      </div>
+    </div>
+  </footer>
 </div>
 
-<div class="toast" id="toast"></div>
+<!-- Right Slide-Over Settings Drawer (closed by default) -->
+<div id="drawer-backdrop" class="drawer-backdrop"></div>
+<aside id="settings-drawer" class="drawer" aria-hidden="true">
+  <div class="drawer-head">
+    <span class="drawer-title" data-i18n="drawerTitle">Workbench Settings</span>
+    <button id="btn-drawer-close" class="btn btn-sm" type="button">X</button>
+  </div>
+  <div class="drawer-tabs">
+    <button class="tab-btn active" data-tab="scene" type="button" data-i18n="tabScene">Scene</button>
+    <button class="tab-btn" data-tab="objects" type="button" data-i18n="tabObjects">Objects</button>
+    <button class="tab-btn" data-tab="noise" type="button" data-i18n="tabNoise">Noise &amp; Eval</button>
+    <button class="tab-btn" data-tab="json" type="button" data-i18n="tabJson">Config JSON</button>
+  </div>
+  <div class="drawer-body">
+    <!-- Tab 1: Scene -->
+    <div id="pane-scene" class="tab-pane active">
+      <div class="sec">
+        <div class="sec-title" data-i18n="secCamera">Camera</div>
+        <div class="slider-row" style="grid-template-columns:80px 1fr 48px;">
+          <span data-i18n="pitchLbl">Pitch</span>
+          <input id="sl-pitch" type="range" min="10" max="55" step="0.5" value="30"/>
+          <span id="val-pitch" class="mono">30.0</span>
+        </div>
+        <div class="hint" data-i18n="pitchHint">Real robot standard ~29-30 deg; &gt;36 deg crops distant front blocks.</div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-title" data-i18n="secFloorWall">Tabletop &amp; Wall</div>
+        <div class="field-grid-2">
+          <label class="field-col">
+            <span data-i18n="floorTexLbl">Floor Texture</span>
+            <select id="sel-floor-tex">
+              <option value="matte_desk">matte_desk</option>
+              <option value="matte_grid">matte_grid</option>
+              <option value="solid">solid</option>
+              <option value="wood">wood</option>
+            </select>
+          </label>
+          <label class="field-col">
+            <span data-i18n="floorColorLbl">Floor Color</span>
+            <input id="inp-floor-color" type="text" value="#e4e2df"/>
+          </label>
+          <label class="field-col">
+            <span data-i18n="wallDistLbl">Wall X (m)</span>
+            <input id="inp-wall-x" type="number" step="0.05" min="0.55" max="2.2" value="1.15"/>
+          </label>
+          <label class="field-col">
+            <span data-i18n="nutStyleLbl">Nut Style</span>
+            <select id="sel-nut-style">
+              <option value="metallic_hex">metallic_hex</option>
+              <option value="matte_cyl">matte_cyl</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-title" data-i18n="secLighting">Lighting</div>
+        <div class="field-grid-2">
+          <label class="field-col">
+            <span data-i18n="lightPresetLbl">Light Preset</span>
+            <select id="sel-light-preset">
+              <option value="neutral">neutral</option>
+              <option value="warm">warm</option>
+              <option value="cool">cool</option>
+              <option value="harsh_side">harsh_side</option>
+              <option value="lab_overhead_right">lab_overhead_right</option>
+              <option value="lab_shadow_close">lab_shadow_close</option>
+            </select>
+          </label>
+          <label class="field-col">
+            <span data-i18n="castShadowLbl">Cast Shadow</span>
+            <select id="sel-cast-shadow">
+              <option value="true">ON</option>
+              <option value="false">OFF</option>
+            </select>
+          </label>
+        </div>
+        <button id="btn-apply-scene" class="btn btn-primary btn-sm" type="button" data-i18n="btnApplyScene">Apply Scene Settings</button>
+      </div>
+    </div>
+
+    <!-- Tab 2: Objects -->
+    <div id="pane-objects" class="tab-pane">
+      <div class="sec">
+        <div class="sec-title" data-i18n="secBlocks">Active Blocks</div>
+        <div id="obj-list" class="obj-list"></div>
+      </div>
+      <div class="sec">
+        <div class="sec-title" data-i18n="secAddBlock">Add Block</div>
+        <div class="field-grid-2">
+          <label class="field-col">
+            <span data-i18n="blkNameLbl">Name</span>
+            <input id="add-blk-name" type="text" value="custom_block"/>
+          </label>
+          <label class="field-col">
+            <span data-i18n="blkColorLbl">Color Hex</span>
+            <input id="add-blk-color" type="text" value="#e23c42"/>
+          </label>
+          <label class="field-col">
+            <span data-i18n="blkSizeLbl">Size mm (L,W,H)</span>
+            <input id="add-blk-size" type="text" value="50,50,50"/>
+          </label>
+          <label class="field-col">
+            <span data-i18n="blkPosLbl">Pos m (X,Y)</span>
+            <input id="add-blk-pos" type="text" value="0.38,0.0"/>
+          </label>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button id="btn-add-block" class="btn btn-primary btn-sm" style="flex:1;" type="button" data-i18n="btnAddBlock">Add Block</button>
+          <button id="btn-randomize" class="btn btn-sm" style="flex:1;" type="button" data-i18n="btnRandomize">Randomize</button>
+        </div>
+      </div>
+      <div class="sec">
+        <div class="sec-title" data-i18n="secBatch">Batch Spawn</div>
+        <div class="field-grid-2">
+          <label class="field-col">
+            <span data-i18n="batchCountLbl">Count</span>
+            <input id="batch-count" type="number" min="1" max="12" value="3"/>
+          </label>
+          <label class="field-col">
+            <span data-i18n="batchModeLbl">Layout</span>
+            <select id="batch-mode">
+              <option value="grid">grid</option>
+              <option value="random">random</option>
+              <option value="stack">stack</option>
+            </select>
+          </label>
+        </div>
+        <button id="btn-batch-spawn" class="btn btn-sm" type="button" data-i18n="btnBatchSpawn">Spawn Batch</button>
+      </div>
+    </div>
+
+    <!-- Tab 3: Noise & Eval -->
+    <div id="pane-noise" class="tab-pane">
+      <div class="sec">
+        <div class="sec-title" data-i18n="secNoise">Physics &amp; Sensor Noise</div>
+        <div class="field-grid-2">
+          <label class="field-col"><span>chassis_turn_asym</span><input id="nz-turn-asym" type="number" step="0.05" min="1" max="3.5" value="1.0"/></label>
+          <label class="field-col"><span>chassis_slip</span><input id="nz-slip" type="number" step="0.02" min="0" max="0.6" value="0.0"/></label>
+          <label class="field-col"><span>chassis_deadband_s</span><input id="nz-deadband" type="number" step="0.01" min="0" max="0.3" value="0.0"/></label>
+          <label class="field-col"><span>chassis_yaw_drift</span><input id="nz-yaw-drift" type="number" step="0.02" min="-1" max="1" value="0.0"/></label>
+          <label class="field-col"><span>arm_z_drift_deg</span><input id="nz-z-drift" type="number" step="1" min="-45" max="45" value="0.0"/></label>
+          <label class="field-col"><span>arm_xy_jitter_mm</span><input id="nz-xy-jit" type="number" step="0.2" min="0" max="15" value="0.0"/></label>
+          <label class="field-col"><span>arm_z_jitter_mm</span><input id="nz-z-jit" type="number" step="0.2" min="0" max="15" value="0.0"/></label>
+          <label class="field-col"><span>cam_jitter_px</span><input id="nz-cam-jit" type="number" step="0.2" min="0" max="6" value="0.0"/></label>
+          <label class="field-col"><span>cam_color_shift</span><input id="nz-color-shift" type="number" step="0.01" min="0" max="0.3" value="0.0"/></label>
+          <label class="field-col"><span>overpress_reject_mm</span><input id="nz-overpress" type="number" step="0.5" min="0" max="30" value="6.0"/></label>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-title" data-i18n="secEvalRules">Strict Benchmark Rules</div>
+        <div class="field-grid-2">
+          <label class="field-col"><span>max_calls</span><input id="ev-max-calls" type="number" min="1" max="1000" value="16"/></label>
+          <label class="field-col"><span>max_wall_s</span><input id="ev-max-wall" type="number" min="5" max="86400" value="180"/></label>
+          <label class="field-col"><span>n_opt</span><input id="ev-n-opt" type="number" min="1" max="500" value="8"/></label>
+          <label class="field-col">
+            <span>strict_veto</span>
+            <select id="ev-strict-veto"><option value="true">ON</option><option value="false">OFF</option></select>
+          </label>
+          <label class="field-col">
+            <span>expose_vacuum_sensor</span>
+            <select id="ev-vac-sensor"><option value="false">OFF</option><option value="true">ON</option></select>
+          </label>
+          <label class="field-col">
+            <span>expose_tactile_stall</span>
+            <select id="ev-tactile"><option value="false">OFF</option><option value="true">ON</option></select>
+          </label>
+        </div>
+        <button id="btn-apply-noise" class="btn btn-primary btn-sm" type="button" data-i18n="btnApplyNoise">Apply Noise &amp; Eval Rules</button>
+      </div>
+    </div>
+
+    <!-- Tab 4: Config JSON -->
+    <div id="pane-json" class="tab-pane">
+      <div id="json-dropzone" class="dropzone" data-i18n="dropHint">Drop a .json config file here or click to import</div>
+      <div style="display:flex;gap:8px;">
+        <button id="btn-json-refresh" class="btn btn-sm" style="flex:1;" type="button" data-i18n="btnRefreshJson">Refresh</button>
+        <button id="btn-json-apply" class="btn btn-primary btn-sm" style="flex:1;" type="button" data-i18n="btnImportBox">Import Editor JSON</button>
+        <button id="btn-json-dl" class="btn btn-sm" style="flex:1;" type="button" data-i18n="btnDownload">Download</button>
+      </div>
+      <textarea id="json-preview" class="json-box" spellcheck="false"></textarea>
+    </div>
+  </div>
+</aside>
+
+<div id="toast" class="toast"></div>
 
 <script>
-(() => {
-  const $ = (id) => document.getElementById(id);
+(function () {
+  "use strict";
 
-  const LANG_STORAGE_KEY = "ros2car_ui_lang";
   const I18N = {
     en: {
-      docTitle: "Crobot MuJoCo 4.0 Simulator",
-      brandTitle: "Crobot MuJoCo 4.0 Simulator",
-      brandSub: "Offline Web UI",
-      langToggleTitle: "Switch to Chinese",
-      fpsBadge: (v) => `FPS: ${v}`,
-      seqBadge: (v) => `Seq: ${v}`,
-      presetBadge: (v) => `Preset: ${v}`,
-      viewThirdTitle: "3rd-Person View",
-      orbitIso: "Iso",
-      orbitClose: "Close",
-      orbitSide: "Side",
-      orbitTop: "Top",
-      orbitFront: "Front",
-      btnFollowCar: "Follow Car",
-      thirdImgAlt: "Third-person MuJoCo view",
-      thirdHint: "Left-drag Orbit · Wheel Zoom · Right-drag Pan",
-      viewFirstTitle: "1st-Person Robot Cam",
-      toggleCupOverlay: "Show Cup/Obs Overlay",
-      camPitchTag: (v) => `Pitch: ${v}°`,
-      firstImgAlt: "First-person robot camera view",
-      firstHint: "ROS /camera/image_raw (YUY2 source)",
-      cupObsOutPlaceholder: "Cup Observable: --",
-      cupObsYes: (uv, xyz, springTag) => `Cup Observable: YES ${uv} | ${xyz} mm | ${springTag}`,
-      cupObsOut: (springTag) => `OUT_OF_VIEW (Lower arm into view) | ${springTag}`,
-      cupSpringOverpress: (mm) => `Spring: ${mm} mm OVERPRESS`,
-      cupSpringNormal: (mm) => `Spring: ${mm} mm`,
-      nutTag: "NUT",
-      telemetryTitle: "Live Telemetry & Quick Tests",
-      btnObserveHover: "Observe Hover (250,0,62)",
-      btnMidProbe: "Mid Probe (250,0,35)",
-      btnRetract: "Retract (250,0,110)",
+      appTitle: "Crobot Sim Bench",
+      taskLabel: "Task",
+      seedLabel: "Seed",
+      tagLabel: "Tag",
+      btnReset: "Reset",
+      btnImport: "Import JSON",
+      btnExport: "Export JSON",
+      btnSettings: "Settings",
+      viewThird: "3rd-Person 3D",
+      viewFirst: "1st-Person Robot Camera",
+      orbIso: "Iso",
+      orbSide: "Side",
+      orbTop: "Top",
+      orbFront: "Front",
+      orbClose: "Close",
+      followCar: "Follow",
+      orbitHint: "Left drag: orbit | Right drag: pan | Wheel: zoom",
+      overlayLbl: "Overlay",
+      kpiEpisode: "Episode & Score",
+      kpiCalls: "Calls Budget",
+      kpiWall: "Wall Time",
+      kpiArmPump: "Arm & Pump",
+      kpiUsRec: "Ultrasonic & REC",
+      teleopCollapsed: "> Manual Control (Teleop)",
+      teleopExpanded: "v Manual Control (Teleop)",
+      teleopSub: "Chassis jog & Arm XYZ sliders",
+      jogFwd: "Fwd",
+      jogBack: "Back",
+      jogLeft: "Left",
+      jogRight: "Right",
+      jogStop: "Stop",
+      btnMoveArm: "Move Arm",
       btnPumpOn: "Pump ON",
       btnPumpOff: "Pump OFF",
-      telOdomLabel: "Odometry (x, y, yaw)",
-      telArmCmdLabel: "Arm Command (mm)",
-      telArmActualLabel: "Arm Actual (mm)",
-      telPumpLabel: "Pump / Attached",
-      telUltraLabel: "Ultrasonic Range",
-      telSpringLabel: "Spring Plunger",
-      pumpOn: "ON",
-      pumpOff: "OFF",
-      attachedBlock: (name) => ` · Attached: ${name}`,
-      attachedFree: " · Free",
-      telSpringOverpress: (mm) => `Spring: ${mm} mm · OVERPRESS`,
-      telSpringNormal: (mm) => `Spring: ${mm} mm`,
-      chassisJogLabel: "Chassis Jog:",
-      jogForward: "Forward ↑",
-      jogBack: "Back ↓",
-      jogLeft: "Left ↺",
-      jogRight: "Right ↻",
-      jogStop: "Stop ■",
-      btnQuickArm: "Move Arm",
-      armXLabel: "Arm X (180..290)",
-      armYLabel: "Arm Y (-35..35)",
-      armZLabel: "Arm Z (6..115)",
-      sceneTitle: "Scene & Camera",
-      btnResetScene: "Reset",
-      scenePresetLabel: "Scene Preset",
-      btnLoadPreset: "Load",
-      camPitchLabel: "Camera Pitch",
-      pitchNote: "Hardware baseline is ~29–30°; >36° clips distant blocks ahead.",
-      floorTitle: "Floor",
-      floorColorLabel: "Color & Swatches",
-      swatchGray: "Lab Matte Gray",
-      swatchSand: "Warm Sand",
-      swatchWood: "Warm Wood",
-      swatchSlate: "Cool Slate",
-      swatchSage: "Soft Sage",
-      swatchDark: "Dark Bench",
-      swatchCustom: "Custom color",
-      floorTextureLabel: "Texture",
-      floorTex_matte_desk: "Matte Desk",
-      floorTex_matte_grid: "Matte Grid",
-      floorTex_solid: "Solid Color",
-      floorTex_wood: "Wood Grain",
-      lightingTitle: "Lighting & Shadows",
-      lightingPresetLabel: "Lighting Preset",
-      light_neutral: "Neutral",
-      light_warm: "Warm",
-      light_cool: "Cool",
-      light_harsh_side: "Harsh Side",
-      castShadows: "Cast Shadows",
-      lightAzLabel: "Azimuth",
-      lightElLabel: "Elevation",
-      lightIntLabel: "Intensity",
-      lightAmbLabel: "Ambient",
-      blocksTitle: "Hexahedron Blocks",
-      blockCount: (n) => `${n} ${n === 1 ? "block" : "blocks"}`,
-      emptyBlocks: "No blocks in scene (empty).",
-      stackOnTag: (name) => ` · on ${name}`,
-      btnEdit: "Edit",
-      btnDel: "Del",
-      formTitleAdd: "Add Block",
-      formTitleEdit: (name) => `Edit: ${name}`,
-      btnCancel: "Cancel",
-      blkNameLabel: "Name",
-      blkColorLabel: "Color",
-      blkLLabel: "L (mm)",
-      blkWLabel: "W (mm)",
-      blkHLabel: "H (mm)",
-      blkXLabel: "X (m)",
-      blkYLabel: "Y (m)",
-      blkYawLabel: "Yaw (°)",
-      blkStackOnLabel: "Stack On",
-      blkZBaseLabel: "Z Base (mm)",
-      tabletopOption: "Tabletop",
-      btnSaveAdd: "Add Block",
-      btnSaveEdit: "Save Block",
-      batchAddTitle: "Batch Add",
-      btnBatchRed3Gray2: "3 Red + 2 Gray",
-      btnBatchRed3Gray2Title: "Quick fill 3 red + 2 gray blocks",
-      batchCountLabel: "Count (1..12)",
-      batchPrefixLabel: "Prefix",
-      batchColorLabel: "Color",
-      batchModeLabel: "Layout Mode",
-      batchMode_grid: "Grid",
-      batchMode_random: "Random Range",
-      batchMode_stack: "Stack Tower",
-      batchReplaceLabel: "Replace existing",
-      btnBatchAdd: "Batch Add",
-      randomizeTitle: "Randomize Range",
-      randXMinLabel: "X min",
-      randXMaxLabel: "X max",
-      randYMinLabel: "Y min",
-      randYMaxLabel: "Y max",
-      randYawMinLabel: "Yaw min (°)",
-      randYawMaxLabel: "Yaw max (°)",
-      randMinGapLabel: "Min Gap (mm)",
-      randAllowStackLabel: "Allow Stack",
-      btnRandomizeBlocks: "Randomize",
-      realismTitle: "Realism & Noise",
-      strictSealLabel: "Strict Suction Seal",
-      armNoiseLabel: "Arm Noise",
-      chassisSlipLabel: "Chassis Slip",
-      toastConfigErr: (m) => `Config error: ${m}`,
-      toastOrbitErr: (m) => `Orbit error: ${m}`,
-      toastBlockDeleted: "Block deleted",
-      toastDeleteFail: (m) => `Delete failed: ${m}`,
-      toastBlockUpdated: "Block updated",
-      toastBlockAdded: "Block added",
-      toastSaveFail: (m) => `Save failed: ${m}`,
-      toastBatchAdded: (n) => `Batch added (${n} blocks)`,
-      toastBatchFail: (m) => `Batch add failed: ${m}`,
-      toastBatch3Red2Gray: (n) => `Batch added 3 red + 2 gray (${n} blocks)`,
-      toastRandomized: (n) => `Randomized ${n} blocks`,
-      toastRandomizeFail: (m) => `Randomize failed: ${m}`,
-      toastLoadedPreset: (p) => `Loaded preset: ${p}`,
-      toastPresetErr: (m) => `Preset error: ${m}`,
-      toastSceneReset: "Scene reset",
-      toastResetErr: (m) => `Reset error: ${m}`,
-      toastLightingErr: (m) => `Lighting error: ${m}`,
-      toastArmErr: (m) => `Arm error: ${m}`,
-      toastObserveHover: "Arm moving to Observe Hover (250, 0, 62)",
-      toastMidProbe: "Arm moving to Mid Probe (250, 0, 35)",
-      toastRetract: "Arm retracting to (250, 0, 110)",
-      toastPumpOn: "Pump ON",
-      toastPumpOff: "Pump OFF",
-      toastPumpErr: (m) => `Pump error: ${m}`,
-      toastCmdVelErr: (m) => `CmdVel error: ${m}`,
+      btnRetract: "Retract (250,0,110)",
+      drawerTitle: "Workbench Settings",
+      tabScene: "Scene",
+      tabObjects: "Objects",
+      tabNoise: "Noise & Eval",
+      tabJson: "Config JSON",
+      secCamera: "Camera",
+      pitchLbl: "Pitch",
+      pitchHint: "Real robot standard ~29-30 deg; >36 deg crops distant front blocks.",
+      secFloorWall: "Tabletop & Wall",
+      floorTexLbl: "Floor Texture",
+      floorColorLbl: "Floor Color",
+      wallDistLbl: "Wall X (m)",
+      nutStyleLbl: "Nut Style",
+      secLighting: "Lighting",
+      lightPresetLbl: "Light Preset",
+      castShadowLbl: "Cast Shadow",
+      btnApplyScene: "Apply Scene Settings",
+      secBlocks: "Active Blocks",
+      secAddBlock: "Add Block",
+      blkNameLbl: "Name",
+      blkColorLbl: "Color Hex",
+      blkSizeLbl: "Size mm (L,W,H)",
+      blkPosLbl: "Pos m (X,Y)",
+      btnAddBlock: "Add Block",
+      btnRandomize: "Randomize",
+      secBatch: "Batch Spawn",
+      batchCountLbl: "Count",
+      batchModeLbl: "Layout",
+      btnBatchSpawn: "Spawn Batch",
+      secNoise: "Physics & Sensor Noise",
+      secEvalRules: "Strict Benchmark Rules",
+      btnApplyNoise: "Apply Noise & Eval Rules",
+      dropHint: "Drop a .json config file here or click to import",
+      btnRefreshJson: "Refresh",
+      btnImportBox: "Import Editor JSON",
+      btnDownload: "Download",
+      grpBench: "Benchmark L1-L6",
+      grpPresets: "Scene Presets",
+      statusRun: "RUNNING",
+      statusPass: "PASS 100",
+      statusFail: "FAIL",
+      noObj: "No object",
+      attachedPrefix: "Attached: ",
+      recOn: "REC",
+      recOff: "REC OFF",
+      noBlocks: "No blocks in scene",
+      removeBtn: "Del",
+      toastReset: "Episode reset complete",
+      toastImported: "Config imported successfully",
+      toastApplied: "Settings applied",
+      toastErr: "Request failed: "
     },
     zh: {
-      docTitle: "Crobot MuJoCo 4.0 仿真控制台",
-      brandTitle: "Crobot MuJoCo 4.0 吸盘机械臂小车仿真",
-      brandSub: "离线 Web 控制台",
-      langToggleTitle: "切换为英文 (Switch to English)",
-      fpsBadge: (v) => `帧率: ${v}`,
-      seqBadge: (v) => `帧序号: ${v}`,
-      presetBadge: (v) => `预设: ${v}`,
-      viewThirdTitle: "第三人称视角",
-      orbitIso: "等轴",
-      orbitClose: "特写",
-      orbitSide: "侧视",
-      orbitTop: "俯视",
-      orbitFront: "正视",
-      btnFollowCar: "跟随小车",
-      thirdImgAlt: "第三人称 MuJoCo 仿真视角",
-      thirdHint: "左键拖拽旋转 · 滚轮缩放 · 右键拖拽平移",
-      viewFirstTitle: "第一人称机载相机",
-      toggleCupOverlay: "显示吸盘/观测叠加",
-      camPitchTag: (v) => `俯仰: ${v}°`,
-      firstImgAlt: "第一人称机载相机视角",
-      firstHint: "ROS /camera/image_raw (YUY2 图像源)",
-      cupObsOutPlaceholder: "吸盘可见: --",
-      cupObsYes: (uv, xyz, springTag) => `吸盘可见: 是 ${uv} | ${xyz} mm | ${springTag}`,
-      cupObsOut: (springTag) => `超出视野 (请下移机械臂进入视野) | ${springTag}`,
-      cupSpringOverpress: (mm) => `弹簧压缩: ${mm} mm 过压`,
-      cupSpringNormal: (mm) => `弹簧压缩: ${mm} mm`,
-      nutTag: "螺母",
-      telemetryTitle: "实时遥测与快捷控制",
-      btnObserveHover: "观察悬停 (250,0,62)",
-      btnMidProbe: "中位探测 (250,0,35)",
-      btnRetract: "高收避让 (250,0,110)",
-      btnPumpOn: "开启气泵",
-      btnPumpOff: "关闭气泵",
-      telOdomLabel: "里程计 (x, y, yaw)",
-      telArmCmdLabel: "机械臂指令 (mm)",
-      telArmActualLabel: "机械臂实际 (mm)",
-      telPumpLabel: "气泵与吸附状态",
-      telUltraLabel: "超声波测距",
-      telSpringLabel: "弹簧压缩量",
-      pumpOn: "开启",
-      pumpOff: "关闭",
-      attachedBlock: (name) => ` · 已吸附: ${name}`,
-      attachedFree: " · 未吸附",
-      telSpringOverpress: (mm) => `压缩: ${mm} mm · 过压告警`,
-      telSpringNormal: (mm) => `压缩: ${mm} mm`,
-      chassisJogLabel: "底盘点动:",
-      jogForward: "前进 ↑",
-      jogBack: "后退 ↓",
-      jogLeft: "左转 ↺",
-      jogRight: "右转 ↻",
-      jogStop: "停止 ■",
-      btnQuickArm: "移动机械臂",
-      armXLabel: "X 轴 (180..290)",
-      armYLabel: "Y 轴 (-35..35)",
-      armZLabel: "Z 轴 (6..115)",
-      sceneTitle: "场景与相机",
-      btnResetScene: "重置",
-      scenePresetLabel: "场景预设",
-      btnLoadPreset: "加载",
-      camPitchLabel: "相机俯仰角",
-      pitchNote: "实车标准视角约 29~30°，>36° 会裁切前方远处木块",
-      floorTitle: "桌面 / 地面",
-      floorColorLabel: "颜色色板",
-      swatchGray: "实验室哑光灰",
-      swatchSand: "暖沙色",
-      swatchWood: "暖木色",
-      swatchSlate: "冷灰蓝",
-      swatchSage: "柔灰绿",
-      swatchDark: "深色台面",
-      swatchCustom: "自定义颜色",
-      floorTextureLabel: "表面纹理",
-      floorTex_matte_desk: "哑光桌面",
-      floorTex_matte_grid: "哑光网格",
-      floorTex_solid: "纯色",
-      floorTex_wood: "木纹",
-      lightingTitle: "光照与阴影",
-      lightingPresetLabel: "光照预设",
-      light_neutral: "中性",
-      light_warm: "暖光",
-      light_cool: "冷光",
-      light_harsh_side: "强侧光",
-      castShadows: "投射阴影",
-      lightAzLabel: "方位角",
-      lightElLabel: "高度角",
-      lightIntLabel: "主光强度",
-      lightAmbLabel: "环境光",
-      blocksTitle: "长方体目标块",
-      blockCount: (n) => `${n} 个木块`,
-      emptyBlocks: "当前场景暂无木块（空）。",
-      stackOnTag: (name) => ` · 叠放于 ${name}`,
-      btnEdit: "编辑",
-      btnDel: "删除",
-      formTitleAdd: "添加木块",
-      formTitleEdit: (name) => `编辑: ${name}`,
-      btnCancel: "取消",
-      blkNameLabel: "名称",
-      blkColorLabel: "颜色",
-      blkLLabel: "长 (mm)",
-      blkWLabel: "宽 (mm)",
-      blkHLabel: "高 (mm)",
-      blkXLabel: "X (m)",
-      blkYLabel: "Y (m)",
-      blkYawLabel: "偏航角 (°)",
-      blkStackOnLabel: "叠放于",
-      blkZBaseLabel: "底面高度 (mm)",
-      tabletopOption: "桌面",
-      btnSaveAdd: "添加长方体",
-      btnSaveEdit: "保存修改",
-      batchAddTitle: "批量添加",
-      btnBatchRed3Gray2: "3红+2灰",
-      btnBatchRed3Gray2Title: "快速生成 3 个红块 + 2 个灰块",
-      batchCountLabel: "数量 (1..12)",
-      batchPrefixLabel: "名称前缀",
-      batchColorLabel: "颜色",
-      batchModeLabel: "排布模式",
-      batchMode_grid: "网格排布",
-      batchMode_random: "随机范围",
-      batchMode_stack: "叠放成塔",
-      batchReplaceLabel: "替换现有木块",
-      btnBatchAdd: "批量添加",
-      randomizeTitle: "随机范围摆放",
-      randXMinLabel: "X 最小",
-      randXMaxLabel: "X 最大",
-      randYMinLabel: "Y 最小",
-      randYMaxLabel: "Y 最大",
-      randYawMinLabel: "最小偏航 (°)",
-      randYawMaxLabel: "最大偏航 (°)",
-      randMinGapLabel: "最小间距 (mm)",
-      randAllowStackLabel: "允许叠放",
-      btnRandomizeBlocks: "随机摆放",
-      realismTitle: "物理误差与气密性",
-      strictSealLabel: "严格气密校验",
-      armNoiseLabel: "机械臂噪声",
-      chassisSlipLabel: "底盘打滑",
-      toastConfigErr: (m) => `配置更新失败: ${m}`,
-      toastOrbitErr: (m) => `视角控制失败: ${m}`,
-      toastBlockDeleted: "已删除木块",
-      toastDeleteFail: (m) => `删除失败: ${m}`,
-      toastBlockUpdated: "已更新木块",
-      toastBlockAdded: "已添加木块",
-      toastSaveFail: (m) => `保存失败: ${m}`,
-      toastBatchAdded: (n) => `已批量添加 ${n} 个木块`,
-      toastBatchFail: (m) => `批量添加失败: ${m}`,
-      toastBatch3Red2Gray: (n) => `已批量添加 3红+2灰（共 ${n} 个木块）`,
-      toastRandomized: (n) => `已随机摆放 ${n} 个木块`,
-      toastRandomizeFail: (m) => `随机摆放失败: ${m}`,
-      toastLoadedPreset: (p) => `已加载预设: ${p}`,
-      toastPresetErr: (m) => `预设加载失败: ${m}`,
-      toastSceneReset: "场景已重置",
-      toastResetErr: (m) => `重置失败: ${m}`,
-      toastLightingErr: (m) => `光照设置失败: ${m}`,
-      toastArmErr: (m) => `机械臂控制失败: ${m}`,
-      toastObserveHover: "机械臂移动至观察悬停 (250, 0, 62)",
-      toastMidProbe: "机械臂移动至中位探测 (250, 0, 35)",
-      toastRetract: "机械臂高收避让至 (250, 0, 110)",
-      toastPumpOn: "气泵已开启",
-      toastPumpOff: "气泵已关闭",
-      toastPumpErr: (m) => `气泵控制失败: ${m}`,
-      toastCmdVelErr: (m) => `底盘速度指令失败: ${m}`,
-    },
+      appTitle: "\u673a\u5668\u4eba\u4eff\u771f\u8bc4\u6d4b\u5de5\u4f5c\u53f0",
+      taskLabel: "\u4efb\u52a1",
+      seedLabel: "\u79cd\u5b50",
+      tagLabel: "\u6807\u7b7e",
+      btnReset: "\u91cd\u7f6e",
+      btnImport: "\u5bfc\u5165\u914d\u7f6e",
+      btnExport: "\u5bfc\u51fa\u914d\u7f6e",
+      btnSettings: "\u8bbe\u7f6e",
+      viewThird: "\u7b2c\u4e09\u4eba\u79f0\u4e09\u7ef4\u89c6\u89d2",
+      viewFirst: "\u7b2c\u4e00\u4eba\u79f0\u673a\u8f7d\u76f8\u673a",
+      orbIso: "\u7b49\u8f74",
+      orbSide: "\u4fa7\u89c6",
+      orbTop: "\u4fef\u89c6",
+      orbFront: "\u6b63\u89c6",
+      orbClose: "\u8fd1\u666f",
+      followCar: "\u8ddf\u968f",
+      orbitHint: "\u5de6\u952e\u62d6\u62fd\u65cb\u8f6c | \u53f3\u952e\u5e73\u79fb | \u6eda\u8f6e\u7f29\u653e",
+      overlayLbl: "\u53e0\u52a0\u5c42",
+      kpiEpisode: "\u8bc4\u6d4b\u72b6\u6001\u4e0e\u5f97\u5206",
+      kpiCalls: "\u8c03\u7528\u6b65\u6570\u9884\u7b97",
+      kpiWall: "\u8017\u65f6\u7edf\u8ba1",
+      kpiArmPump: "\u673a\u68b0\u81c2\u4e0e\u6c14\u6cf5",
+      kpiUsRec: "\u8d85\u58f0\u6ce2\u4e0e\u5f55\u5236",
+      teleopCollapsed: "> \u624b\u52a8\u8c03\u8bd5\u63a7\u5236",
+      teleopExpanded: "v \u624b\u52a8\u8c03\u8bd5\u63a7\u5236",
+      teleopSub: "\u5e95\u76d8\u70b9\u52a8\u4e0e\u673a\u68b0\u81c2\u5750\u6807\u6ed1\u5757",
+      jogFwd: "\u524d\u8fdb",
+      jogBack: "\u540e\u9000",
+      jogLeft: "\u5de6\u8f6c",
+      jogRight: "\u53f3\u8f6c",
+      jogStop: "\u505c\u6b62",
+      btnMoveArm: "\u79fb\u52a8\u673a\u68b0\u81c2",
+      btnPumpOn: "\u5f00\u542f\u6c14\u6cf5",
+      btnPumpOff: "\u5173\u95ed\u6c14\u6cf5",
+      btnRetract: "\u6536\u81c2\u590d\u4f4d",
+      drawerTitle: "\u5de5\u4f5c\u53f0\u914d\u7f6e",
+      tabScene: "\u573a\u666f",
+      tabObjects: "\u7269\u4f53",
+      tabNoise: "\u566a\u58f0\u4e0e\u8bc4\u6d4b",
+      tabJson: "\u914d\u7f6e\u6587\u4ef6",
+      secCamera: "\u76f8\u673a\u8bbe\u7f6e",
+      pitchLbl: "\u4fef\u4ef0\u89d2",
+      pitchHint: "\u5b9e\u8f66\u6807\u51c6\u89c6\u89d2\u7ea6 29~30\u00b0\uff0c>36\u00b0 \u4f1a\u88c1\u5207\u524d\u65b9\u8fdc\u5904\u6728\u5757\u3002",
+      secFloorWall: "\u684c\u9762\u4e0e\u80cc\u666f\u5899",
+      floorTexLbl: "\u684c\u9762\u6750\u8d28",
+      floorColorLbl: "\u684c\u9762\u989c\u8272",
+      wallDistLbl: "\u5899\u8ddd\u79bb(\u7c73)",
+      nutStyleLbl: "\u87ba\u6bcd\u6837\u5f0f",
+      secLighting: "\u5149\u7167\u8bbe\u7f6e",
+      lightPresetLbl: "\u5149\u7167\u9884\u8bbe",
+      castShadowLbl: "\u6295\u5c04\u9634\u5f71",
+      btnApplyScene: "\u5e94\u7528\u573a\u666f\u8bbe\u7f6e",
+      secBlocks: "\u5f53\u524d\u65b9\u5757\u5217\u8868",
+      secAddBlock: "\u6dfb\u52a0\u65b9\u5757",
+      blkNameLbl: "\u540d\u79f0",
+      blkColorLbl: "\u989c\u8272\u503c",
+      blkSizeLbl: "\u5c3a\u5bf8\u6beb\u7c73",
+      blkPosLbl: "\u4f4d\u7f6e\u7c73",
+      btnAddBlock: "\u6dfb\u52a0\u65b9\u5757",
+      btnRandomize: "\u968f\u673a\u6446\u653e",
+      secBatch: "\u6279\u91cf\u751f\u6210",
+      batchCountLbl: "\u6570\u91cf",
+      batchModeLbl: "\u5e03\u5c40\u6a21\u5f0f",
+      btnBatchSpawn: "\u6279\u91cf\u751f\u6210",
+      secNoise: "\u7269\u7406\u4e0e\u4f20\u611f\u5668\u566a\u58f0",
+      secEvalRules: "\u4e25\u683c\u8bc4\u6d4b\u89c4\u5219",
+      btnApplyNoise: "\u5e94\u7528\u566a\u58f0\u4e0e\u89c4\u5219",
+      dropHint: "\u62d6\u653e\u914d\u7f6e\u6587\u4ef6\u5230\u6b64\u5904\u6216\u70b9\u51fb\u9009\u62e9\u5bfc\u5165",
+      btnRefreshJson: "\u5237\u65b0",
+      btnImportBox: "\u5bfc\u5165\u7f16\u8f91\u5668\u914d\u7f6e",
+      btnDownload: "\u4e0b\u8f7d\u6587\u4ef6",
+      grpBench: "\u6807\u51c6\u8bc4\u6d4b\u4efb\u52a1",
+      grpPresets: "\u901a\u7528\u573a\u666f\u9884\u8bbe",
+      statusRun: "\u8fd0\u884c\u4e2d",
+      statusPass: "\u901a\u8fc7 100",
+      statusFail: "\u5931\u8d25",
+      noObj: "\u672a\u5438\u9644\u7269\u4f53",
+      attachedPrefix: "\u5df2\u5438\u9644: ",
+      recOn: "\u5f55\u5236\u4e2d",
+      recOff: "\u672a\u5f55\u5236",
+      noBlocks: "\u573a\u666f\u4e2d\u65e0\u65b9\u5757",
+      removeBtn: "\u5220\u9664",
+      toastReset: "\u56de\u5408\u5df2\u91cd\u7f6e",
+      toastImported: "\u914d\u7f6e\u5bfc\u5165\u6210\u529f",
+      toastApplied: "\u8bbe\u7f6e\u5df2\u5e94\u7528",
+      toastErr: "\u64cd\u4f5c\u5931\u8d25: "
+    }
   };
 
-  function normalizeLang(raw) {
-    if (!raw) return null;
-    const s = String(raw).trim().toLowerCase();
-    if (s === "en" || s.startsWith("en-")) return "en";
-    if (s === "zh" || s.startsWith("zh-")) return "zh";
-    return null;
-  }
-
-  function resolveInitialLang() {
+  function detectLang() {
+    const qp = new URLSearchParams(window.location.search).get("lang");
+    if (qp === "zh" || qp === "en") return qp;
     try {
-      const paramLang = normalizeLang(new URLSearchParams(window.location.search).get("lang"));
-      if (paramLang) return paramLang;
-    } catch (_) {}
-    try {
-      const saved = normalizeLang(localStorage.getItem(LANG_STORAGE_KEY));
-      if (saved) return saved;
+      const saved = localStorage.getItem("ros2car_sim_lang");
+      if (saved === "zh" || saved === "en") return saved;
     } catch (_) {}
     return "en";
   }
 
-  let currentLang = resolveInitialLang();
-
-  function t(key, ...args) {
-    const dict = I18N[currentLang] || I18N.en;
-    const val = dict[key] !== undefined ? dict[key] : I18N.en[key];
-    return typeof val === "function" ? val(...args) : val;
-  }
-
-  let currentConfig = null;
-  let currentBlocks = [];
-  let editingBlockIndex = -1;
-  let presetsPopulated = false;
-  let toastTimer = null;
+  let lang = detectLang();
   let lastState = null;
+  let presetsBuilt = false;
+  let drawerOpen = false;
+  let teleopOpen = false;
+  let formSyncedKey = "";
+  let toastTimer = null;
 
-  function renderMetaBadges(st = lastState) {
-    const fps = st && st.fps != null ? Number(st.fps).toFixed(1) : "--";
-    const seq = st && st.frame_seq != null ? st.frame_seq : "--";
-    const preset = currentConfig ? (currentConfig.preset || "custom") : "--";
-    $("fpsBadge").textContent = t("fpsBadge", fps);
-    $("seqBadge").textContent = t("seqBadge", seq);
-    $("presetBadge").textContent = t("presetBadge", preset);
-    const pitch = currentConfig ? Number(currentConfig.camera_pitch_deg ?? 30).toFixed(1) : "--";
-    $("camPitchTag").textContent = t("camPitchTag", pitch);
-  }
-
-  function updateBlockFormLabels() {
-    if (editingBlockIndex >= 0 && currentBlocks[editingBlockIndex]) {
-      $("blockFormTitle").textContent = t("formTitleEdit", currentBlocks[editingBlockIndex].name || "");
-      $("btnSaveBlock").textContent = t("btnSaveEdit");
-    } else {
-      $("blockFormTitle").textContent = t("formTitleAdd");
-      $("btnSaveBlock").textContent = t("btnSaveAdd");
-    }
-  }
-
-  function renderTelemetry(st) {
-    if (!st) return;
-    const odom = st.odom || {};
-    const yawDeg = odom.yaw_deg != null
-      ? Number(odom.yaw_deg)
-      : (odom.yaw != null ? (Number(odom.yaw) * 180) / Math.PI : 0);
-    $("telOdom").textContent = `x=${Number(odom.x ?? 0).toFixed(3)}m, y=${Number(odom.y ?? 0).toFixed(3)}m, yaw=${yawDeg.toFixed(1)}°`;
-    $("telArmCmd").textContent = fmtArr(st.arm_cmd_xyz, 1);
-    $("telArmActual").textContent = fmtArr(st.arm_actual_xyz, 1);
-    const pumpText = st.pump_on ? t("pumpOn") : t("pumpOff");
-    const attachedText = st.attached_block ? t("attachedBlock", st.attached_block) : t("attachedFree");
-    $("telPump").textContent = `${pumpText}${attachedText}`;
-    const us = st.ultrasonic_m;
-    $("telUltra").textContent = us != null ? `${Number(us).toFixed(3)} m (${(Number(us) * 100).toFixed(1)} cm)` : "--";
-
-    const cupObs = st.cup_observation || {};
-    const springMm = cupObs.spring_compression_mm != null ? Number(cupObs.spring_compression_mm) : null;
-    const overpress = Boolean(cupObs.overpress);
-    const compressed = Boolean(!overpress && springMm != null && springMm > 0.5);
-    $("telSpring").textContent = springMm != null
-      ? (overpress ? t("telSpringOverpress", springMm.toFixed(1)) : t("telSpringNormal", springMm.toFixed(1)))
-      : "--";
-    $("telSpringItem").classList.toggle("overpress", overpress);
-    $("telSpringItem").classList.toggle("compressed", compressed);
-    $("telSpring").classList.toggle("overpress", overpress);
-    $("telSpring").classList.toggle("compressed", compressed);
-  }
-
-  function applyLanguage() {
-    document.documentElement.lang = currentLang === "zh" ? "zh-CN" : "en";
-    document.title = t("docTitle");
-    const toggleBtn = $("langToggleBtn");
-    if (toggleBtn) {
-      toggleBtn.title = t("langToggleTitle");
-      toggleBtn.querySelectorAll("[data-lang-opt]").forEach((el) => {
-        el.classList.toggle("active", el.dataset.langOpt === currentLang);
-      });
-    }
-    document.querySelectorAll("[data-i18n]").forEach((el) => {
-      el.textContent = t(el.dataset.i18n);
-    });
-    document.querySelectorAll("[data-i18n-title]").forEach((el) => {
-      el.title = t(el.dataset.i18nTitle);
-    });
-    document.querySelectorAll("[data-i18n-alt]").forEach((el) => {
-      el.alt = t(el.dataset.i18nAlt);
-    });
-    renderMetaBadges();
-    updateBlockFormLabels();
-    renderBlockList();
-    if (lastState) renderTelemetry(lastState);
-    if (lastOverlayState) {
-      renderFirstOverlay(lastOverlayState);
-    } else {
-      $("cupHudBadge").textContent = t("cupObsOutPlaceholder");
-    }
-  }
-
-  function setLanguage(nextLang) {
-    const normalized = normalizeLang(nextLang) || "en";
-    currentLang = normalized;
-    try {
-      localStorage.setItem(LANG_STORAGE_KEY, currentLang);
-    } catch (_) {}
-    try {
-      const url = new URL(window.location.href);
-      if (url.searchParams.has("lang")) {
-        url.searchParams.set("lang", currentLang);
-        window.history.replaceState({}, "", url.toString());
-      }
-    } catch (_) {}
-    applyLanguage();
-  }
-
-  const orbit = {
-    azimuth: 132,
-    elevation: -24,
-    distance: 0.84,
-    lookat: [0.18, 0.0, 0.09],
-    follow_car: true,
-  };
-  let dragMode = null; // "orbit" | "pan" | null
-  let dragLastX = 0;
-  let dragLastY = 0;
-  let orbitSendTimer = null;
+  const $ = (id) => document.getElementById(id);
+  const tr = (key) => (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key;
 
   function showToast(msg) {
     const el = $("toast");
     el.textContent = msg;
     el.classList.add("show");
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove("show"), 1800);
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
   }
 
-  async function postJson(url, payload) {
-    const res = await fetch(url, {
+  function applyI18n() {
+    document.documentElement.lang = lang;
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const k = el.getAttribute("data-i18n");
+      if (k === "teleopCollapsed") {
+        el.textContent = teleopOpen ? tr("teleopExpanded") : tr("teleopCollapsed");
+      } else {
+        el.textContent = tr(k);
+      }
+    });
+    $("btn-lang").textContent = lang === "en" ? "EN" : "\u4e2d\u6587";
+    presetsBuilt = false;
+    if (lastState) {
+      buildPresets(lastState);
+      renderState(lastState);
+    }
+  }
+
+  async function apiGet(path) {
+    const r = await fetch(path, { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return r.json();
+  }
+
+  async function apiPost(path, body) {
+    const r = await fetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload || {}),
+      body: JSON.stringify(body || {})
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.ok === false) {
-      throw new Error(data.error || `HTTP ${res.status}`);
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      throw new Error(data.failed_reason || data.error || ("HTTP " + r.status));
     }
     return data;
   }
 
-  function throttle(fn, ms) {
-    let timer = null;
-    let lastArgs = null;
-    return (...args) => {
-      lastArgs = args;
-      if (!timer) {
-        timer = setTimeout(() => {
-          timer = null;
-          fn(...lastArgs);
-        }, ms);
-      }
-    };
-  }
-
-  const pushSceneConfig = throttle(async (partial) => {
-    try {
-      const res = await postJson("/api/scene/config", partial);
-      if (res.scene_config) applySceneConfig(res.scene_config, false);
-    } catch (e) {
-      showToast(t("toastConfigErr", e.message));
-    }
-  }, 70);
-
-  function scheduleOrbitSend() {
-    if (orbitSendTimer) return;
-    orbitSendTimer = setTimeout(async () => {
-      orbitSendTimer = null;
-      try {
-        await postJson("/api/camera/orbit", {
-          azimuth: orbit.azimuth,
-          elevation: orbit.elevation,
-          distance: orbit.distance,
-          lookat: orbit.lookat,
-          follow_car: orbit.follow_car,
-        });
-      } catch (_) {}
-    }, 45);
-  }
-
-  // --- Dual camera refresh loops (sequential so requests never backlog) ---
-  function startStreamLoop(imgEl, basePath, intervalMs) {
-    let active = true;
-    const loader = new Image();
-    function next() {
-      if (!active) return;
-      loader.src = `${basePath}?t=${Date.now()}`;
-    }
-    loader.onload = () => {
-      imgEl.src = loader.src;
-      setTimeout(next, intervalMs);
-    };
-    loader.onerror = () => {
-      setTimeout(next, 350);
-    };
-    next();
-    return () => { active = false; };
-  }
-
-  // --- 3rd-person mouse orbit / zoom / pan ---
-  const thirdBox = $("thirdBox");
-  thirdBox.addEventListener("contextmenu", (e) => e.preventDefault());
-  thirdBox.addEventListener("mousedown", (e) => {
-    if (e.button === 0) dragMode = "orbit";
-    else if (e.button === 2) dragMode = "pan";
-    else return;
-    dragLastX = e.clientX;
-    dragLastY = e.clientY;
-    thirdBox.classList.add("dragging");
-    e.preventDefault();
-  });
-
-  window.addEventListener("mousemove", (e) => {
-    if (!dragMode) return;
-    const dx = e.clientX - dragLastX;
-    const dy = e.clientY - dragLastY;
-    dragLastX = e.clientX;
-    dragLastY = e.clientY;
-
-    if (dragMode === "orbit") {
-      orbit.azimuth = ((orbit.azimuth - dx * 0.45) % 360 + 360) % 360;
-      orbit.elevation = Math.max(-88, Math.min(-5, orbit.elevation - dy * 0.35));
-      scheduleOrbitSend();
-    } else if (dragMode === "pan") {
-      orbit.follow_car = false;
-      $("btnFollowCar").classList.remove("active");
-      const az = (orbit.azimuth * Math.PI) / 180;
-      const scale = orbit.distance * 0.0022;
-      // Camera right & forward projections in MuJoCo world XY
-      const rightX = -Math.sin(az);
-      const rightY = Math.cos(az);
-      const fwdX = -Math.cos(az);
-      const fwdY = -Math.sin(az);
-      orbit.lookat[0] += (-dx * rightX + dy * fwdX) * scale;
-      orbit.lookat[1] += (-dx * rightY + dy * fwdY) * scale;
-      scheduleOrbitSend();
-    }
-  });
-
-  window.addEventListener("mouseup", () => {
-    if (dragMode) {
-      dragMode = null;
-      thirdBox.classList.remove("dragging");
-    }
-  });
-
-  thirdBox.addEventListener("wheel", (e) => {
-    e.preventDefault();
-    const factor = e.deltaY > 0 ? 1.1 : 0.91;
-    orbit.distance = Math.max(0.25, Math.min(4.0, orbit.distance * factor));
-    scheduleOrbitSend();
-  }, { passive: false });
-
-  document.querySelectorAll("[data-orbit-preset]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const preset = btn.dataset.orbitPreset;
-      try {
-        const res = await postJson("/api/camera/orbit", { preset });
-        if (res.orbit) syncOrbitState(res.orbit);
-      } catch (e) {
-        showToast(t("toastOrbitErr", e.message));
-      }
+  function buildPresets(st) {
+    if (presetsBuilt) return;
+    const sel = $("preset-sel");
+    const bench = st.benchmark_tasks || [];
+    const all = st.presets || [];
+    const others = all.filter((p) => !bench.includes(p));
+    sel.innerHTML = "";
+    const og1 = document.createElement("optgroup");
+    og1.label = tr("grpBench");
+    bench.forEach((p) => {
+      const o = document.createElement("option");
+      o.value = p;
+      o.textContent = p;
+      og1.appendChild(o);
     });
-  });
-
-  $("btnFollowCar").addEventListener("click", async () => {
-    orbit.follow_car = !orbit.follow_car;
-    $("btnFollowCar").classList.toggle("active", orbit.follow_car);
-    try {
-      await postJson("/api/camera/orbit", { follow_car: orbit.follow_car });
-    } catch (e) {
-      showToast(t("toastOrbitErr", e.message));
-    }
-  });
-
-  function syncOrbitState(o) {
-    if (!o || dragMode) return;
-    if (typeof o.azimuth === "number") orbit.azimuth = o.azimuth;
-    if (typeof o.elevation === "number") orbit.elevation = o.elevation;
-    if (typeof o.distance === "number") orbit.distance = o.distance;
-    if (Array.isArray(o.lookat) && o.lookat.length === 3) orbit.lookat = [...o.lookat];
-    if (typeof o.follow_car === "boolean") {
-      orbit.follow_car = o.follow_car;
-      $("btnFollowCar").classList.toggle("active", orbit.follow_car);
-    }
-    if (o.preset) {
-      document.querySelectorAll("[data-orbit-preset]").forEach((btn) => {
-        btn.classList.toggle("active", btn.dataset.orbitPreset === o.preset);
-      });
-    }
-  }
-
-  // --- Scene Config UI sync ---
-  function setIfUnfocused(el, val) {
-    if (document.activeElement !== el) el.value = val;
-  }
-
-  let lastBlocksJson = "";
-  function applySceneConfig(cfg, syncFromPoll = true) {
-    if (!cfg) return;
-    currentConfig = cfg;
-    $("presetBadge").textContent = t("presetBadge", cfg.preset || "custom");
-    if (cfg.preset && document.activeElement !== $("presetSelect")) {
-      const opt = Array.from($("presetSelect").options).find((o) => o.value === cfg.preset);
-      if (opt) $("presetSelect").value = cfg.preset;
-    }
-
-    const pitch = Number(cfg.camera_pitch_deg ?? 30);
-    setIfUnfocused($("pitchSlider"), pitch);
-    $("pitchVal").textContent = `${pitch.toFixed(1)}°`;
-    $("camPitchTag").textContent = t("camPitchTag", pitch.toFixed(1));
-
-    const floor = cfg.floor || {};
-    const fCol = (floor.color || "#e2e2e2").toLowerCase();
-    setIfUnfocused($("floorColorPicker"), fCol);
-    $("floorColorVal").textContent = fCol;
-    document.querySelectorAll("#floorSwatches .swatch").forEach((sw) => {
-      sw.classList.toggle("selected", sw.dataset.color.toLowerCase() === fCol);
+    sel.appendChild(og1);
+    const og2 = document.createElement("optgroup");
+    og2.label = tr("grpPresets");
+    others.forEach((p) => {
+      const o = document.createElement("option");
+      o.value = p;
+      o.textContent = p;
+      og2.appendChild(o);
     });
-    if (floor.texture && document.activeElement !== $("floorTextureSelect")) {
-      $("floorTextureSelect").value = floor.texture;
-    }
+    sel.appendChild(og2);
+    presetsBuilt = true;
+  }
 
+  function syncFormsFromState(st) {
+    const cfg = st.scene_config || {};
+    const key = JSON.stringify([cfg.task || cfg.preset, st.seed, cfg.camera_pitch_deg, cfg.floor, cfg.wall, cfg.lighting, cfg.noise, cfg.eval_rules]);
+    if (key === formSyncedKey) return;
+    formSyncedKey = key;
+
+    const curTask = cfg.task || cfg.preset || "";
+    const sel = $("preset-sel");
+    if (curTask && Array.from(sel.options).some((o) => o.value === curTask)) {
+      sel.value = curTask;
+    }
+    if (document.activeElement !== $("seed-input")) $("seed-input").value = st.seed ?? 42;
+    if (document.activeElement !== $("tag-input") && st.tag !== undefined) $("tag-input").value = st.tag || "";
+
+    const pitch = Number(cfg.camera_pitch_deg ?? 30.0);
+    $("sl-pitch").value = pitch;
+    $("val-pitch").textContent = pitch.toFixed(1);
+
+    const fl = cfg.floor || {};
+    $("sel-floor-tex").value = fl.texture || "matte_desk";
+    $("inp-floor-color").value = fl.color || "#e4e2df";
+    $("inp-wall-x").value = (cfg.wall && cfg.wall.x_m) || 1.15;
+    $("sel-nut-style").value = (cfg.car && cfg.car.nut_style) || "metallic_hex";
     const lt = cfg.lighting || {};
-    document.querySelectorAll("#lightPresetBtns button").forEach((b) => {
-      b.classList.toggle("active", b.dataset.lightPreset === lt.preset);
-    });
-    if (typeof lt.cast_shadow === "boolean") $("castShadowToggle").checked = lt.cast_shadow;
-    const az = Number(lt.azimuth_deg ?? 35);
-    const el = Number(lt.elevation_deg ?? 52);
-    const inten = Number(lt.intensity ?? 0.95);
-    const amb = Number(lt.ambient ?? 0.30);
-    setIfUnfocused($("lightAz"), az); $("lightAzVal").textContent = `${az.toFixed(0)}°`;
-    setIfUnfocused($("lightEl"), el); $("lightElVal").textContent = `${el.toFixed(0)}°`;
-    setIfUnfocused($("lightInt"), inten); $("lightIntVal").textContent = inten.toFixed(2);
-    setIfUnfocused($("lightAmb"), amb); $("lightAmbVal").textContent = amb.toFixed(2);
+    $("sel-light-preset").value = lt.preset || "neutral";
+    $("sel-cast-shadow").value = lt.cast_shadow === false ? "false" : "true";
 
     const nz = cfg.noise || {};
-    if (typeof nz.strict_suction_seal === "boolean") $("strictSealToggle").checked = nz.strict_suction_seal;
-    const armN = Number(nz.arm_noise_mm ?? 0);
-    const slip = Number(nz.chassis_slip ?? 0);
-    setIfUnfocused($("armNoiseSlider"), armN); $("armNoiseVal").textContent = `${armN.toFixed(1)} mm`;
-    setIfUnfocused($("chassisSlipSlider"), slip); $("chassisSlipVal").textContent = slip.toFixed(2);
+    $("nz-turn-asym").value = nz.chassis_turn_asym ?? 1.0;
+    $("nz-slip").value = nz.chassis_slip ?? 0.0;
+    $("nz-deadband").value = nz.chassis_deadband_s ?? 0.0;
+    $("nz-yaw-drift").value = nz.chassis_yaw_drift ?? 0.0;
+    $("nz-z-drift").value = nz.arm_z_drift_deg ?? 0.0;
+    $("nz-xy-jit").value = nz.arm_xy_jitter_mm ?? 0.0;
+    $("nz-z-jit").value = nz.arm_z_jitter_mm ?? 0.0;
+    $("nz-cam-jit").value = nz.cam_jitter_px ?? 0.0;
+    $("nz-color-shift").value = nz.cam_color_shift ?? 0.0;
+    $("nz-overpress").value = nz.overpress_reject_mm ?? 6.0;
 
-    const blocks = Array.isArray(cfg.blocks) ? cfg.blocks : [];
-    const blocksJson = JSON.stringify(blocks);
-    if (!syncFromPoll || blocksJson !== lastBlocksJson) {
-      lastBlocksJson = blocksJson;
-      currentBlocks = JSON.parse(blocksJson);
-      renderBlockList();
-    }
+    const er = cfg.eval_rules || {};
+    $("ev-max-calls").value = er.max_calls ?? 16;
+    $("ev-max-wall").value = er.max_wall_s ?? 180;
+    $("ev-n-opt").value = er.n_opt ?? 8;
+    $("ev-strict-veto").value = er.strict_veto ? "true" : "false";
+    $("ev-vac-sensor").value = er.expose_vacuum_sensor ? "true" : "false";
+    $("ev-tactile").value = er.expose_tactile_stall ? "true" : "false";
   }
 
-  function refreshStackOnOptions(selectedVal = null) {
-    const sel = $("blkStackOn");
-    if (!sel) return;
-    const prev = selectedVal !== null ? selectedVal : sel.value;
-    const editingName = (editingBlockIndex >= 0 && currentBlocks[editingBlockIndex])
-      ? currentBlocks[editingBlockIndex].name
-      : null;
-    sel.innerHTML = "";
-    const baseOpt = document.createElement("option");
-    baseOpt.value = "";
-    baseOpt.textContent = t("tabletopOption");
-    sel.appendChild(baseOpt);
-    currentBlocks.forEach((b) => {
-      if (!b || !b.name || b.name === editingName) return;
-      const opt = document.createElement("option");
-      opt.value = b.name;
-      opt.textContent = b.name;
-      sel.appendChild(opt);
-    });
-    const hasPrev = Array.from(sel.options).some((o) => o.value === prev);
-    sel.value = hasPrev ? prev : "";
-    $("blkZBaseMm").disabled = Boolean(sel.value);
-  }
-
-  function renderBlockList() {
-    const list = $("blockList");
-    $("blockCountBadge").textContent = t("blockCount", currentBlocks.length);
+  function renderBlocksList(st) {
+    const list = $("obj-list");
+    const blocks = (st.scene_config && st.scene_config.blocks) || [];
     list.innerHTML = "";
-    refreshStackOnOptions();
-    if (!currentBlocks.length) {
-      list.innerHTML = `<div style="color:var(--muted);font-size:12px;padding:6px;">${t("emptyBlocks")}</div>`;
+    if (!blocks.length) {
+      const empty = document.createElement("div");
+      empty.style.color = "var(--dim)";
+      empty.style.fontSize = "12px";
+      empty.textContent = tr("noBlocks");
+      list.appendChild(empty);
       return;
     }
-    currentBlocks.forEach((b, idx) => {
-      const sz = b.size_mm || [50, 50, 50];
-      const pos = b.pos_m || [0.38, 0];
-      const zMm = Math.round(Number(b.z_m || 0) * 1000);
+    blocks.forEach((b, idx) => {
       const row = document.createElement("div");
-      row.className = "block-row";
-      row.innerHTML = `
-        <div class="color-chip" style="background:${b.color || "#e8d048"}"></div>
-        <div class="block-info">
-          <div class="block-name"></div>
-          <div class="block-meta"></div>
-        </div>
-        <div class="btn-row">
-          <button class="sm" data-act="edit"></button>
-          <button class="sm danger" data-act="del"></button>
-        </div>
-      `;
-      row.querySelector('[data-act="edit"]').textContent = t("btnEdit");
-      row.querySelector('[data-act="del"]').textContent = t("btnDel");
-      row.querySelector(".block-name").textContent = b.name || `block_${idx}`;
-      const stackTag = b.stack_on ? t("stackOnTag", b.stack_on) : (zMm > 0 ? ` · z=${zMm}mm` : "");
-      row.querySelector(".block-meta").textContent =
-        `${sz[0]}×${sz[1]}×${sz[2]} mm @ (${Number(pos[0]).toFixed(2)}, ${Number(pos[1]).toFixed(2)}) m · ${Number(b.yaw_deg || 0).toFixed(0)}°${stackTag}`;
-      row.querySelector('[data-act="edit"]').addEventListener("click", () => startEditBlock(idx));
-      row.querySelector('[data-act="del"]').addEventListener("click", () => deleteBlock(idx));
+      row.className = "obj-item";
+      const left = document.createElement("div");
+      left.style.display = "flex";
+      left.style.alignItems = "center";
+      left.style.gap = "7px";
+      left.style.minWidth = "0";
+      const sw = document.createElement("span");
+      sw.className = "swatch";
+      sw.style.background = b.color || "#999";
+      const info = document.createElement("span");
+      info.className = "mono";
+      info.style.overflow = "hidden";
+      info.style.textOverflow = "ellipsis";
+      const p = b.pos_m || [0, 0];
+      info.textContent = b.name + " [" + Number(p[0]).toFixed(2) + "," + Number(p[1]).toFixed(2) + "]";
+      left.appendChild(sw);
+      left.appendChild(info);
+
+      const del = document.createElement("button");
+      del.className = "btn btn-sm btn-danger";
+      del.type = "button";
+      del.textContent = tr("removeBtn");
+      del.onclick = async () => {
+        const next = blocks.filter((_, i) => i !== idx);
+        try {
+          await apiPost("/api/scene/config", { blocks: next });
+          showToast(tr("toastApplied"));
+        } catch (e) {
+          showToast(tr("toastErr") + e.message);
+        }
+      };
+      row.appendChild(left);
+      row.appendChild(del);
       list.appendChild(row);
     });
   }
 
-  function resetBlockForm() {
-    editingBlockIndex = -1;
-    updateBlockFormLabels();
-    $("btnCancelBlockEdit").style.display = "none";
-    $("blkName").value = "";
-    $("blkColor").value = "#e8d048";
-    $("blkColorHex").value = "#e8d048";
-    $("blkL").value = 50;
-    $("blkW").value = 50;
-    $("blkH").value = 50;
-    $("blkX").value = 0.38;
-    $("blkY").value = 0.0;
-    $("blkYaw").value = 0;
-    $("blkZBaseMm").value = 0;
-    refreshStackOnOptions("");
-  }
-
-  function startEditBlock(idx) {
-    const b = currentBlocks[idx];
-    if (!b) return;
-    editingBlockIndex = idx;
-    updateBlockFormLabels();
-    $("btnCancelBlockEdit").style.display = "inline-block";
-    $("blkName").value = b.name || "";
-    $("blkColor").value = b.color || "#e8d048";
-    $("blkColorHex").value = b.color || "#e8d048";
-    $("blkL").value = b.size_mm?.[0] ?? 50;
-    $("blkW").value = b.size_mm?.[1] ?? 50;
-    $("blkH").value = b.size_mm?.[2] ?? 50;
-    $("blkX").value = b.pos_m?.[0] ?? 0.38;
-    $("blkY").value = b.pos_m?.[1] ?? 0;
-    $("blkYaw").value = b.yaw_deg ?? 0;
-    $("blkZBaseMm").value = Math.round(Number(b.z_m || 0) * 1000);
-    refreshStackOnOptions(b.stack_on || "");
-  }
-
-  async function deleteBlock(idx) {
-    const next = currentBlocks.filter((_, i) => i !== idx);
-    if (editingBlockIndex === idx) resetBlockForm();
-    try {
-      const res = await postJson("/api/scene/config", { blocks: next });
-      if (res.scene_config) applySceneConfig(res.scene_config, false);
-      showToast(t("toastBlockDeleted"));
-    } catch (e) {
-      showToast(t("toastDeleteFail", e.message));
+  function drawFpOverlay(st) {
+    const cv = $("fp-overlay");
+    const ctx = cv.getContext("2d");
+    const rect = $("fp-card").getBoundingClientRect();
+    if (cv.width !== Math.round(rect.width) || cv.height !== Math.round(rect.height)) {
+      cv.width = Math.max(1, Math.round(rect.width));
+      cv.height = Math.max(1, Math.round(rect.height));
     }
-  }
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    if (!$("chk-overlay").checked || !st) return;
 
-  $("btnCancelBlockEdit").addEventListener("click", resetBlockForm);
-  $("blkColor").addEventListener("input", () => { $("blkColorHex").value = $("blkColor").value; });
-  $("blkColorHex").addEventListener("change", () => {
-    const v = $("blkColorHex").value.trim();
-    if (/^#[0-9a-fA-F]{6}$/.test(v)) $("blkColor").value = v;
-  });
-  $("blkStackOn").addEventListener("change", () => {
-    const baseName = $("blkStackOn").value;
-    $("blkZBaseMm").disabled = Boolean(baseName);
-    if (baseName) {
-      $("blkZBaseMm").value = 0;
-      const baseBlk = currentBlocks.find((b) => b.name === baseName);
-      if (baseBlk && Array.isArray(baseBlk.pos_m)) {
-        $("blkX").value = Number(baseBlk.pos_m[0]).toFixed(2);
-        $("blkY").value = Number(baseBlk.pos_m[1]).toFixed(2);
-      }
-    }
-  });
+    const imgW = 640, imgH = 480;
+    const scale = Math.min(cv.width / imgW, cv.height / imgH);
+    const ox = (cv.width - imgW * scale) * 0.5;
+    const oy = (cv.height - imgH * scale) * 0.5;
 
-  $("btnSaveBlock").addEventListener("click", async () => {
-    const stackOn = $("blkStackOn").value.trim();
-    const zBaseMm = stackOn ? 0 : clampVal($("blkZBaseMm").value, 0, 400);
-    const blk = {
-      name: $("blkName").value.trim() || `block_${currentBlocks.length + 1}`,
-      size_mm: [Number($("blkL").value), Number($("blkW").value), Number($("blkH").value)],
-      pos_m: [Number($("blkX").value), Number($("blkY").value)],
-      z_m: zBaseMm / 1000.0,
-      stack_on: stackOn,
-      yaw_deg: Number($("blkYaw").value),
-      color: $("blkColorHex").value.trim() || $("blkColor").value,
-    };
-    const next = currentBlocks.map((b) => ({ ...b }));
-    if (editingBlockIndex >= 0 && editingBlockIndex < next.length) {
-      next[editingBlockIndex] = { ...next[editingBlockIndex], ...blk };
-    } else {
-      next.push(blk);
-    }
-    try {
-      const res = await postJson("/api/scene/config", { blocks: next });
-      if (res.scene_config) applySceneConfig(res.scene_config, false);
-      showToast(editingBlockIndex >= 0 ? t("toastBlockUpdated") : t("toastBlockAdded"));
-      resetBlockForm();
-    } catch (e) {
-      showToast(t("toastSaveFail", e.message));
-    }
-  });
+    // Center crosshair
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.45)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(ox + imgW * scale * 0.5, oy);
+    ctx.lineTo(ox + imgW * scale * 0.5, oy + imgH * scale);
+    ctx.moveTo(ox, oy + imgH * scale * 0.5);
+    ctx.lineTo(ox + imgW * scale, oy + imgH * scale * 0.5);
+    ctx.stroke();
 
-  // --- Batch Add & Randomize Range ---
-  $("batchColor").addEventListener("input", () => { $("batchColorHex").value = $("batchColor").value; });
-  $("batchColorHex").addEventListener("change", () => {
-    const v = $("batchColorHex").value.trim();
-    if (/^#[0-9a-fA-F]{6}$/.test(v)) $("batchColor").value = v;
-  });
-
-  function readRangeOpts() {
-    return {
-      x_min: Number($("randXMin").value),
-      x_max: Number($("randXMax").value),
-      y_min: Number($("randYMin").value),
-      y_max: Number($("randYMax").value),
-      yaw_min: Number($("randYawMin").value),
-      yaw_max: Number($("randYawMax").value),
-      min_gap_m: Math.max(0.002, Number($("randMinGapMm").value) / 1000.0),
-      allow_stack: $("randAllowStack").checked,
-    };
-  }
-
-  $("btnBatchAdd").addEventListener("click", async () => {
-    const payload = {
-      count: Math.round(clampVal($("batchCount").value, 1, 12)),
-      prefix: $("batchPrefix").value.trim() || "block",
-      color: $("batchColorHex").value.trim() || $("batchColor").value,
-      size_mm: [Number($("batchL").value), Number($("batchW").value), Number($("batchH").value)],
-      mode: $("batchMode").value,
-      replace: $("batchReplace").checked,
-      ...readRangeOpts(),
-    };
-    try {
-      const res = await postJson("/api/blocks/batch", payload);
-      if (res.scene_config) applySceneConfig(res.scene_config, false);
-      resetBlockForm();
-      showToast(t("toastBatchAdded", res.count ?? payload.count));
-    } catch (e) {
-      showToast(t("toastBatchFail", e.message));
-    }
-  });
-
-  $("btnBatchRed3Gray2").addEventListener("click", async () => {
-    const payload = {
-      groups: [
-        { count: 3, prefix: "red", color: "#d83428", size_mm: [48, 48, 48] },
-        { count: 2, prefix: "gray", color: "#686e78", size_mm: [48, 48, 48], roughness: 0.78 },
-      ],
-      mode: $("batchMode").value,
-      replace: $("batchReplace").checked,
-      ...readRangeOpts(),
-    };
-    try {
-      const res = await postJson("/api/blocks/batch", payload);
-      if (res.scene_config) applySceneConfig(res.scene_config, false);
-      resetBlockForm();
-      showToast(t("toastBatch3Red2Gray", res.count ?? 5));
-    } catch (e) {
-      showToast(t("toastBatchFail", e.message));
-    }
-  });
-
-  $("btnRandomizeBlocks").addEventListener("click", async () => {
-    try {
-      const res = await postJson("/api/blocks/randomize", readRangeOpts());
-      if (res.scene_config) applySceneConfig(res.scene_config, false);
-      resetBlockForm();
-      showToast(t("toastRandomized", res.count ?? currentBlocks.length));
-    } catch (e) {
-      showToast(t("toastRandomizeFail", e.message));
-    }
-  });
-
-  // --- Preset & Reset ---
-  $("btnLoadPreset").addEventListener("click", async () => {
-    try {
-      const res = await postJson("/api/scene/preset", { preset: $("presetSelect").value });
-      if (res.scene_config) applySceneConfig(res.scene_config, false);
-      resetBlockForm();
-      showToast(t("toastLoadedPreset", $("presetSelect").value));
-    } catch (e) {
-      showToast(t("toastPresetErr", e.message));
-    }
-  });
-
-  $("btnResetScene").addEventListener("click", async () => {
-    try {
-      const res = await postJson("/api/scene/reset", {});
-      if (res.scene_config) applySceneConfig(res.scene_config, false);
-      resetBlockForm();
-      showToast(t("toastSceneReset"));
-    } catch (e) {
-      showToast(t("toastResetErr", e.message));
-    }
-  });
-
-  // --- Camera pitch ---
-  $("pitchSlider").addEventListener("input", () => {
-    const v = Number($("pitchSlider").value);
-    $("pitchVal").textContent = `${v.toFixed(1)}°`;
-    pushSceneConfig({ camera_pitch_deg: v });
-  });
-
-  // --- Floor ---
-  document.querySelectorAll("#floorSwatches .swatch").forEach((sw) => {
-    sw.addEventListener("click", () => {
-      const c = sw.dataset.color;
-      $("floorColorPicker").value = c;
-      $("floorColorVal").textContent = c;
-      pushSceneConfig({ floor: { color: c } });
-    });
-  });
-  $("floorColorPicker").addEventListener("input", () => {
-    const c = $("floorColorPicker").value;
-    $("floorColorVal").textContent = c;
-    pushSceneConfig({ floor: { color: c } });
-  });
-  $("floorTextureSelect").addEventListener("change", () => {
-    pushSceneConfig({ floor: { texture: $("floorTextureSelect").value } });
-  });
-
-  // --- Lighting ---
-  document.querySelectorAll("#lightPresetBtns button").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      try {
-        const res = await postJson("/api/scene/config", {
-          lighting: { preset: btn.dataset.lightPreset },
-        });
-        if (res.scene_config) applySceneConfig(res.scene_config, false);
-      } catch (e) {
-        showToast(t("toastLightingErr", e.message));
-      }
-    });
-  });
-  $("castShadowToggle").addEventListener("change", () => {
-    pushSceneConfig({ lighting: { cast_shadow: $("castShadowToggle").checked } });
-  });
-  ["lightAz", "lightEl", "lightInt", "lightAmb"].forEach((id) => {
-    $(id).addEventListener("input", () => {
-      const az = Number($("lightAz").value);
-      const el = Number($("lightEl").value);
-      const inten = Number($("lightInt").value);
-      const amb = Number($("lightAmb").value);
-      $("lightAzVal").textContent = `${az.toFixed(0)}°`;
-      $("lightElVal").textContent = `${el.toFixed(0)}°`;
-      $("lightIntVal").textContent = inten.toFixed(2);
-      $("lightAmbVal").textContent = amb.toFixed(2);
-      pushSceneConfig({
-        lighting: {
-          azimuth_deg: az,
-          elevation_deg: el,
-          intensity: inten,
-          ambient: amb,
-        },
-      });
-    });
-  });
-
-  // --- Realism / Noise ---
-  $("strictSealToggle").addEventListener("change", () => {
-    pushSceneConfig({ noise: { strict_suction_seal: $("strictSealToggle").checked } });
-  });
-  $("armNoiseSlider").addEventListener("input", () => {
-    const v = Number($("armNoiseSlider").value);
-    $("armNoiseVal").textContent = `${v.toFixed(1)} mm`;
-    pushSceneConfig({ noise: { arm_noise_mm: v } });
-  });
-  $("chassisSlipSlider").addEventListener("input", () => {
-    const v = Number($("chassisSlipSlider").value);
-    $("chassisSlipVal").textContent = v.toFixed(2);
-    pushSceneConfig({ noise: { chassis_slip: v } });
-  });
-
-  // --- Quick tests & interactive arm pose controls ---
-  let armControlEditUntil = 0;
-  let lastOverlayState = null;
-
-  function clampVal(v, lo, hi) {
-    const n = Number(v);
-    if (!Number.isFinite(n)) return lo;
-    return Math.max(lo, Math.min(hi, n));
-  }
-
-  function setArmInputs(x, y, z) {
-    const cx = Math.round(clampVal(x, 180, 290));
-    const cy = Math.round(clampVal(y, -35, 35));
-    const cz = Math.round(clampVal(z, 6, 115));
-    $("quickX").value = cx; $("armSliderX").value = cx;
-    $("quickY").value = cy; $("armSliderY").value = cy;
-    $("quickZ").value = cz; $("armSliderZ").value = cz;
-  }
-
-  async function sendArmPose(x, y, z, toastKey = null) {
-    const cx = clampVal(x, 180, 290);
-    const cy = clampVal(y, -35, 35);
-    const cz = clampVal(z, 6, 115);
-    setArmInputs(cx, cy, cz);
-    armControlEditUntil = Date.now() + 900;
-    try {
-      await postJson("/api/arm_position", { x: cx, y: cy, z: cz, wait: false });
-      if (toastKey) showToast(t(toastKey));
-    } catch (e) {
-      showToast(t("toastArmErr", e.message));
-    }
-  }
-
-  const pushArmPose = throttle((x, y, z) => {
-    sendArmPose(x, y, z, null);
-  }, 65);
-
-  [
-    ["armSliderX", "quickX", 180, 290],
-    ["armSliderY", "quickY", -35, 35],
-    ["armSliderZ", "quickZ", 6, 115],
-  ].forEach(([sliderId, numId, lo, hi]) => {
-    $(sliderId).addEventListener("input", () => {
-      $(numId).value = $(sliderId).value;
-      armControlEditUntil = Date.now() + 900;
-      pushArmPose($("armSliderX").value, $("armSliderY").value, $("armSliderZ").value);
-    });
-    $(numId).addEventListener("input", () => {
-      const v = clampVal($(numId).value, lo, hi);
-      $(sliderId).value = Math.round(v);
-      armControlEditUntil = Date.now() + 900;
-    });
-    $(numId).addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        sendArmPose($("quickX").value, $("quickY").value, $("quickZ").value);
-      }
-    });
-  });
-
-  $("btnObserveHover").addEventListener("click", () => {
-    sendArmPose(250, 0, 62, "toastObserveHover");
-  });
-  $("btnMidProbe").addEventListener("click", () => {
-    sendArmPose(250, 0, 35, "toastMidProbe");
-  });
-  $("btnRetract").addEventListener("click", () => {
-    sendArmPose(250, 0, 110, "toastRetract");
-  });
-  $("btnPumpOn").addEventListener("click", async () => {
-    try {
-      await postJson("/api/pump", { on: true });
-      showToast(t("toastPumpOn"));
-    } catch (e) {
-      showToast(t("toastPumpErr", e.message));
-    }
-  });
-  $("btnPumpOff").addEventListener("click", async () => {
-    try {
-      await postJson("/api/pump", { on: false });
-      showToast(t("toastPumpOff"));
-    } catch (e) {
-      showToast(t("toastPumpErr", e.message));
-    }
-  });
-  $("btnQuickArm").addEventListener("click", () => {
-    sendArmPose($("quickX").value, $("quickY").value, $("quickZ").value);
-  });
-  document.querySelectorAll("[data-vel]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const [vx, wz] = btn.dataset.vel.split(",").map(Number);
-      try {
-        await postJson("/api/cmd_vel", { vx, wz, ttl_s: 0.45 });
-      } catch (e) {
-        showToast(t("toastCmdVelErr", e.message));
-      }
-    });
-  });
-
-  // --- First-person suction cup & perception overlay ---
-  function renderFirstOverlay(st) {
-    lastOverlayState = st || lastOverlayState;
-    const canvas = $("firstOverlay");
-    const badge = $("cupHudBadge");
-    if (!canvas || !badge) return;
-    const ctx = canvas.getContext("2d");
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    const obs = st?.cup_observation || null;
-    const pc = st?.perceive_cup || null;
-    const obsOk = Boolean(obs && obs.observable);
-    const cvOk = Boolean(pc && pc.status === "OK");
-    const isObservable = obsOk || cvOk;
-    const springMm = (obs && obs.spring_compression_mm != null) ? Number(obs.spring_compression_mm) : 0.0;
-    const overpress = Boolean(obs && obs.overpress);
-    const springTag = overpress
-      ? t("cupSpringOverpress", springMm.toFixed(1))
-      : t("cupSpringNormal", springMm.toFixed(1));
-
-    if (isObservable) {
-      const uv = (cvOk && Array.isArray(pc.mouth_px) && pc.mouth_px.length >= 2)
-        ? pc.mouth_px
-        : (Array.isArray(obs?.cup_uv_640) ? obs.cup_uv_640 : null);
-      const xyz = (obs && Array.isArray(obs.cup_cam_xyz_mm) && obs.cup_cam_xyz_mm.length >= 3)
-        ? obs.cup_cam_xyz_mm
-        : (Array.isArray(pc?.cam_xyz_mm) ? pc.cam_xyz_mm : null);
-      const uvTxt = uv ? `(${Number(uv[0]).toFixed(1)}, ${Number(uv[1]).toFixed(1)})` : "(--, --)";
-      const xyzTxt = xyz ? `(${Number(xyz[0]).toFixed(1)}, ${Number(xyz[1]).toFixed(1)}, ${Number(xyz[2]).toFixed(1)})` : "(--, --, --)";
-      badge.textContent = t("cupObsYes", uvTxt, xyzTxt, springTag);
-      badge.classList.remove("out");
-      badge.classList.toggle("overpress", overpress);
-    } else {
-      badge.textContent = t("cupObsOut", springTag);
-      badge.classList.toggle("overpress", overpress);
-      badge.classList.toggle("out", !overpress);
-    }
-
-    const showOverlay = $("toggleCupOverlay").checked;
-    canvas.style.display = showOverlay ? "block" : "none";
-    if (!showOverlay || !isObservable) return;
-
-    // 1. Magenta hex-nut bounding box from live perceive_cup
-    if (cvOk && Array.isArray(pc.nut_bbox_px) && pc.nut_bbox_px.length >= 4) {
-      const [nx, ny, nw, nh] = pc.nut_bbox_px.map(Number);
-      ctx.save();
-      ctx.strokeStyle = "#ff2cf0";
-      ctx.lineWidth = 2;
-      ctx.strokeRect(nx, ny, nw, nh);
-      ctx.fillStyle = "rgba(255, 44, 240, 0.85)";
-      ctx.font = "bold 11px ui-monospace, Consolas, monospace";
-      ctx.fillText(t("nutTag"), nx, Math.max(12, ny - 4));
-      ctx.restore();
-    }
-
-    // 2. Analytical cup_observation dashed ring (if available)
-    if (obsOk && Array.isArray(obs.cup_uv_640) && obs.cup_uv_640.length >= 2) {
-      const [ou, ov] = obs.cup_uv_640.map(Number);
-      ctx.save();
-      ctx.setLineDash([4, 3]);
-      ctx.strokeStyle = "rgba(56, 189, 248, 0.78)";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(ou, ov, 14, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // 3. Cyan cup mouth ring + crosshair (CV mouth_px preferred, else analytical cup_uv_640)
-    const mouth = (cvOk && Array.isArray(pc.mouth_px) && pc.mouth_px.length >= 2)
-      ? pc.mouth_px
-      : (obsOk && Array.isArray(obs.cup_uv_640) ? obs.cup_uv_640 : null);
-    if (mouth && mouth.length >= 2) {
-      const [cu, cv] = mouth.map(Number);
-      ctx.save();
-      ctx.strokeStyle = "#00f5ff";
-      ctx.fillStyle = "#00f5ff";
+    const cup = st.cup_observation || {};
+    if (cup.in_frame && Array.isArray(cup.cup_uv_640)) {
+      const cx = ox + cup.cup_uv_640[0] * scale;
+      const cy = oy + cup.cup_uv_640[1] * scale;
+      ctx.strokeStyle = "#22c55e";
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(cu, cv, 10, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 8, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(cu - 18, cv); ctx.lineTo(cu - 5, cv);
-      ctx.moveTo(cu + 5, cv); ctx.lineTo(cu + 18, cv);
-      ctx.moveTo(cu, cv - 18); ctx.lineTo(cu, cv - 5);
-      ctx.moveTo(cu, cv + 5); ctx.lineTo(cu, cv + 18);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(cu, cv, 2.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
     }
   }
 
-  $("toggleCupOverlay").addEventListener("change", () => {
-    renderFirstOverlay(lastOverlayState);
-  });
+  function renderState(st) {
+    lastState = st;
+    buildPresets(st);
+    syncFormsFromState(st);
+    renderBlocksList(st);
+    drawFpOverlay(st);
 
-  // --- Telemetry poll ---
-  function fmtArr(arr, digits = 1) {
-    if (!Array.isArray(arr) || arr.length < 3) return "--";
-    return `[${arr.slice(0, 3).map((v) => Number(v).toFixed(digits)).join(", ")}]`;
+    $("conn-dot").classList.remove("offline");
+    $("fps-pill").textContent = Number(st.fps || 0).toFixed(1) + " FPS";
+    const pitch = Number((st.scene_config && st.scene_config.camera_pitch_deg) || 30.0);
+    $("hud-pitch-val").textContent = pitch.toFixed(1) + "\u00b0";
+
+    // Orbit preset highlight
+    const curOrb = (st.camera_orbit && st.camera_orbit.preset) || "iso";
+    document.querySelectorAll("[data-orbit]").forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-orbit") === curOrb);
+    });
+    if (st.camera_orbit && typeof st.camera_orbit.follow_car === "boolean") {
+      $("chk-follow").checked = st.camera_orbit.follow_car;
+    }
+
+    // KPI 1: Episode & Score
+    const ev = st.eval || {};
+    const badge = $("kpi-badge");
+    badge.className = "badge";
+    if (ev.terminated) {
+      badge.classList.add("badge-fail");
+      badge.textContent = tr("statusFail") + ": " + (ev.failed_reason || "VETO") + " (0)";
+    } else if (ev.success) {
+      badge.classList.add("badge-pass");
+      badge.textContent = tr("statusPass");
+    } else {
+      badge.classList.add("badge-run");
+      badge.textContent = tr("statusRun");
+    }
+    $("kpi-spl").textContent = "SPL " + Number(ev.spl_score || 0).toFixed(2);
+    $("kpi-stage").textContent = "Stage " + (ev.diagnostic_stage_score || 0) + "%";
+    $("kpi-task-name").textContent = ev.task || (st.scene_config && st.scene_config.preset) || "--";
+
+    // KPI 2: Calls Budget
+    const calls = Number(ev.total_calls ?? st.total_calls ?? 0);
+    const maxCalls = Math.max(1, Number(ev.max_calls || 16));
+    const callPct = Math.min(100, Math.round((calls / maxCalls) * 100));
+    $("kpi-calls-val").textContent = calls + " / " + maxCalls;
+    $("kpi-calls-pct").textContent = callPct + "%";
+    const cBar = $("kpi-calls-bar");
+    cBar.style.width = callPct + "%";
+    cBar.className = "prog-fill" + (callPct >= 100 ? " danger" : callPct >= 75 ? " warn" : "");
+
+    // KPI 3: Wall Time
+    const wallS = Number(ev.wall_time_s ?? st.wall_time_s ?? 0);
+    const maxWall = Math.max(1, Number(ev.max_wall_s || 180));
+    const wallPct = Math.min(100, Math.round((wallS / maxWall) * 100));
+    $("kpi-wall-val").textContent = wallS.toFixed(1) + "s / " + Math.round(maxWall) + "s";
+    $("kpi-sim-time").textContent = "Sim " + Number(st.sim_time_s || 0).toFixed(1) + "s";
+    const wBar = $("kpi-wall-bar");
+    wBar.style.width = wallPct + "%";
+    wBar.className = "prog-fill" + (wallPct >= 100 ? " danger" : wallPct >= 75 ? " warn" : "");
+
+    // KPI 4: Arm & Pump
+    const arm = st.arm_cmd_xyz || [250, 0, 110];
+    $("kpi-arm-val").textContent = "X " + Math.round(arm[0]) + "  Y " + Math.round(arm[1]) + "  Z " + Math.round(arm[2]);
+    const pumpOn = Boolean(st.pump_on);
+    const pb = $("kpi-pump-badge");
+    pb.className = "badge " + (pumpOn ? "badge-on" : "badge-off");
+    pb.textContent = pumpOn ? "ON" : "OFF";
+    $("btn-pump-toggle").textContent = pumpOn ? tr("btnPumpOff") : tr("btnPumpOn");
+    $("kpi-attached").textContent = st.attached_block ? (tr("attachedPrefix") + st.attached_block) : tr("noObj");
+
+    // KPI 5: Ultrasonic & REC
+    $("kpi-us-val").textContent = Number(st.ultrasonic_m || 0).toFixed(2) + " m";
+    const rec = Boolean(st.recording);
+    $("kpi-rec-dot").className = "rec-dot" + (rec ? "" : " off");
+    $("kpi-rec-txt").textContent = rec ? tr("recOn") : tr("recOff");
+    const epDir = st.episode_dir || "";
+    const epShort = epDir ? epDir.split(/[\\/]/).pop() : "--";
+    $("kpi-ep-dir").textContent = epShort;
+    $("kpi-ep-dir").title = epDir;
+  }
+
+  // Live Image & State Loops
+  function startStreamLoop(imgEl, urlBase, intervalMs) {
+    let busy = false;
+    setInterval(() => {
+      if (busy || document.hidden) return;
+      busy = true;
+      const nextImg = new Image();
+      nextImg.onload = () => {
+        imgEl.src = nextImg.src;
+        busy = false;
+      };
+      nextImg.onerror = () => { busy = false; };
+      nextImg.src = urlBase + "?t=" + Date.now();
+    }, intervalMs);
   }
 
   async function pollState() {
     try {
-      const res = await fetch("/api/state", { cache: "no-store" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const st = await res.json();
-      lastState = st;
-      $("connDot").classList.add("online");
-
-      if (!presetsPopulated && Array.isArray(st.presets) && st.presets.length) {
-        presetsPopulated = true;
-        const sel = $("presetSelect");
-        const prev = sel.value;
-        sel.innerHTML = "";
-        st.presets.forEach((p) => {
-          const opt = document.createElement("option");
-          opt.value = p;
-          opt.textContent = p;
-          sel.appendChild(opt);
-        });
-        if (st.scene_config?.preset) sel.value = st.scene_config.preset;
-        else if (prev) sel.value = prev;
-      }
-
-      const fps = st.fps != null ? Number(st.fps).toFixed(1) : "--";
-      $("fpsBadge").textContent = t("fpsBadge", fps);
-      $("seqBadge").textContent = t("seqBadge", st.frame_seq ?? "--");
-
-      renderTelemetry(st);
-
-      if (Date.now() > armControlEditUntil && Array.isArray(st.arm_cmd_xyz) && st.arm_cmd_xyz.length >= 3) {
-        const armEls = ["quickX", "quickY", "quickZ", "armSliderX", "armSliderY", "armSliderZ"];
-        if (!armEls.some((id) => document.activeElement === $(id))) {
-          setArmInputs(st.arm_cmd_xyz[0], st.arm_cmd_xyz[1], st.arm_cmd_xyz[2]);
-        }
-      }
-
-      renderFirstOverlay(st);
-      if (st.camera_orbit) syncOrbitState(st.camera_orbit);
-      if (st.scene_config) applySceneConfig(st.scene_config, true);
+      const st = await apiGet("/api/state");
+      renderState(st);
     } catch (_) {
-      $("connDot").classList.remove("online");
-    } finally {
-      setTimeout(pollState, 180);
+      $("conn-dot").classList.add("offline");
     }
   }
 
-  $("langToggleBtn").addEventListener("click", () => {
-    setLanguage(currentLang === "en" ? "zh" : "en");
+  async function refreshJsonBox() {
+    try {
+      const cfg = await apiGet("/api/scene/export");
+      $("json-preview").value = JSON.stringify(cfg, null, 2);
+    } catch (e) {
+      showToast(tr("toastErr") + e.message);
+    }
+  }
+
+  async function importConfigObject(obj) {
+    try {
+      await apiPost("/api/scene/import", obj);
+      formSyncedKey = "";
+      await pollState();
+      await refreshJsonBox();
+      showToast(tr("toastImported"));
+    } catch (e) {
+      showToast(tr("toastErr") + e.message);
+    }
+  }
+
+  function handleFileImport(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || "{}"));
+        await importConfigObject(parsed);
+      } catch (e) {
+        showToast(tr("toastErr") + e.message);
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  // Event Bindings
+  $("btn-lang").onclick = () => {
+    lang = lang === "en" ? "zh" : "en";
+    try { localStorage.setItem("ros2car_sim_lang", lang); } catch (_) {}
+    applyI18n();
+  };
+
+  $("btn-reset").onclick = async () => {
+    try {
+      await apiPost("/api/eval/reset", {
+        task: $("preset-sel").value,
+        seed: parseInt($("seed-input").value || "42", 10),
+        tag: $("tag-input").value.trim()
+      });
+      formSyncedKey = "";
+      await pollState();
+      if (drawerOpen) await refreshJsonBox();
+      showToast(tr("toastReset"));
+    } catch (e) {
+      showToast(tr("toastErr") + e.message);
+    }
+  };
+
+  $("preset-sel").onchange = () => $("btn-reset").click();
+  $("btn-import").onclick = () => $("file-import").click();
+  $("file-import").onchange = (ev) => {
+    handleFileImport(ev.target.files && ev.target.files[0]);
+    ev.target.value = "";
+  };
+  $("btn-export").onclick = () => { window.location.href = "/api/scene/export"; };
+
+  function setDrawer(open) {
+    drawerOpen = open;
+    $("settings-drawer").classList.toggle("open", open);
+    $("drawer-backdrop").classList.toggle("open", open);
+    $("settings-drawer").setAttribute("aria-hidden", open ? "false" : "true");
+    $("btn-settings").classList.toggle("active", open);
+    if (open) refreshJsonBox();
+  }
+  $("btn-settings").onclick = () => setDrawer(!drawerOpen);
+  $("btn-drawer-close").onclick = () => setDrawer(false);
+  $("drawer-backdrop").onclick = () => setDrawer(false);
+
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.onclick = () => {
+      const target = btn.getAttribute("data-tab");
+      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.id === "pane-" + target));
+      if (target === "json") refreshJsonBox();
+    };
   });
 
-  applyLanguage();
-  startStreamLoop($("thirdImg"), "/api/view/third.jpg", 45);
-  startStreamLoop($("firstImg"), "/api/view/first.jpg", 45);
+  // Teleop collapse toggle
+  $("teleop-toggle").onclick = () => {
+    teleopOpen = !teleopOpen;
+    $("teleop-dock").classList.toggle("open", teleopOpen);
+    $("teleop-arrow-label").textContent = teleopOpen ? tr("teleopExpanded") : tr("teleopCollapsed");
+  };
+
+  // Manual Teleop controls
+  const sendVel = (vx, wz, ttl) => apiPost("/api/cmd_vel", { vx, wz, ttl_s: ttl }).catch((e) => showToast(tr("toastErr") + e.message));
+  $("jog-fwd").onclick = () => sendVel(0.18, 0.0, 0.35);
+  $("jog-back").onclick = () => sendVel(-0.18, 0.0, 0.35);
+  $("jog-left").onclick = () => sendVel(0.0, 0.9, 0.35);
+  $("jog-right").onclick = () => sendVel(0.0, -0.9, 0.35);
+  $("jog-stop").onclick = () => sendVel(0.0, 0.0, 0.1);
+
+  [["sl-arm-x", "val-arm-x"], ["sl-arm-y", "val-arm-y"], ["sl-arm-z", "val-arm-z"]].forEach(([sl, vl]) => {
+    $(sl).oninput = () => { $(vl).textContent = $(sl).value; };
+  });
+  $("btn-arm-send").onclick = () => apiPost("/api/arm_position", {
+    x: parseFloat($("sl-arm-x").value),
+    y: parseFloat($("sl-arm-y").value),
+    z: parseFloat($("sl-arm-z").value),
+    wait: false
+  }).catch((e) => showToast(tr("toastErr") + e.message));
+  $("btn-arm-retract").onclick = () => {
+    $("sl-arm-x").value = 250; $("val-arm-x").textContent = "250";
+    $("sl-arm-y").value = 0; $("val-arm-y").textContent = "0";
+    $("sl-arm-z").value = 110; $("val-arm-z").textContent = "110";
+    $("btn-arm-send").click();
+  };
+  $("btn-pump-toggle").onclick = () => apiPost("/api/pump", { on: !(lastState && lastState.pump_on) })
+    .catch((e) => showToast(tr("toastErr") + e.message));
+
+  // Orbit & First-person HUD controls
+  document.querySelectorAll("[data-orbit]").forEach((btn) => {
+    btn.onclick = () => apiPost("/api/camera/orbit", { preset: btn.getAttribute("data-orbit") }).catch(() => {});
+  });
+  $("chk-follow").onchange = () => apiPost("/api/camera/orbit", { follow_car: $("chk-follow").checked }).catch(() => {});
+  $("chk-overlay").onchange = () => drawFpOverlay(lastState);
+
+  const nudgePitch = (delta) => {
+    const cur = parseFloat($("sl-pitch").value || "30");
+    const next = Math.max(10, Math.min(55, cur + delta));
+    $("sl-pitch").value = next;
+    $("val-pitch").textContent = next.toFixed(1);
+    apiPost("/api/scene/config", { camera_pitch_deg: next }).catch(() => {});
+  };
+  $("btn-pitch-down").onclick = () => nudgePitch(-1.0);
+  $("btn-pitch-up").onclick = () => nudgePitch(1.0);
+
+  // 3D Mouse Orbit / Pan / Zoom
+  const tpCard = $("tp-card");
+  let dragMode = null;
+  let lastX = 0, lastY = 0;
+  tpCard.oncontextmenu = (e) => e.preventDefault();
+  tpCard.onmousedown = (e) => {
+    if (e.target.closest(".hud-chip")) return;
+    dragMode = e.button === 2 ? "pan" : "orbit";
+    lastX = e.clientX;
+    lastY = e.clientY;
+    tpCard.classList.add("dragging");
+  };
+  window.addEventListener("mouseup", () => {
+    dragMode = null;
+    tpCard.classList.remove("dragging");
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!dragMode) return;
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    if (dragMode === "orbit") {
+      apiPost("/api/camera/orbit", { d_azimuth: -dx * 0.45, d_elevation: -dy * 0.35 }).catch(() => {});
+    } else {
+      apiPost("/api/camera/orbit", { pan_dx: dx * 0.002, pan_dy: dy * 0.002 }).catch(() => {});
+    }
+  });
+  tpCard.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    apiPost("/api/camera/orbit", { d_distance: e.deltaY * 0.0008 }).catch(() => {});
+  }, { passive: false });
+
+  // Settings Drawer Actions
+  $("sl-pitch").oninput = () => { $("val-pitch").textContent = Number($("sl-pitch").value).toFixed(1); };
+  $("sl-pitch").onchange = () => apiPost("/api/scene/config", { camera_pitch_deg: parseFloat($("sl-pitch").value) }).catch(() => {});
+
+  $("btn-apply-scene").onclick = async () => {
+    try {
+      await apiPost("/api/scene/config", {
+        camera_pitch_deg: parseFloat($("sl-pitch").value),
+        floor: { texture: $("sel-floor-tex").value, color: $("inp-floor-color").value },
+        wall: { x_m: parseFloat($("inp-wall-x").value) },
+        car: { nut_style: $("sel-nut-style").value },
+        lighting: { preset: $("sel-light-preset").value, cast_shadow: $("sel-cast-shadow").value === "true" }
+      });
+      showToast(tr("toastApplied"));
+    } catch (e) {
+      showToast(tr("toastErr") + e.message);
+    }
+  };
+
+  $("btn-add-block").onclick = async () => {
+    try {
+      const sz = $("add-blk-size").value.split(",").map((s) => parseFloat(s.trim()));
+      const pos = $("add-blk-pos").value.split(",").map((s) => parseFloat(s.trim()));
+      const cur = ((lastState && lastState.scene_config && lastState.scene_config.blocks) || []).slice();
+      cur.push({
+        name: $("add-blk-name").value.trim() || ("block_" + (cur.length + 1)),
+        color: $("add-blk-color").value.trim() || "#e23c42",
+        size_mm: sz.length === 3 ? sz : [50, 50, 50],
+        pos_m: pos.length >= 2 ? pos.slice(0, 2) : [0.38, 0.0]
+      });
+      await apiPost("/api/scene/config", { blocks: cur });
+      showToast(tr("toastApplied"));
+    } catch (e) {
+      showToast(tr("toastErr") + e.message);
+    }
+  };
+
+  $("btn-randomize").onclick = async () => {
+    try {
+      await apiPost("/api/blocks/randomize", {});
+      showToast(tr("toastApplied"));
+    } catch (e) {
+      showToast(tr("toastErr") + e.message);
+    }
+  };
+
+  $("btn-batch-spawn").onclick = async () => {
+    try {
+      await apiPost("/api/blocks/batch", {
+        count: parseInt($("batch-count").value || "3", 10),
+        mode: $("batch-mode").value,
+        replace: false
+      });
+      showToast(tr("toastApplied"));
+    } catch (e) {
+      showToast(tr("toastErr") + e.message);
+    }
+  };
+
+  $("btn-apply-noise").onclick = async () => {
+    try {
+      await apiPost("/api/scene/config", {
+        noise: {
+          chassis_turn_asym: parseFloat($("nz-turn-asym").value),
+          chassis_slip: parseFloat($("nz-slip").value),
+          chassis_deadband_s: parseFloat($("nz-deadband").value),
+          chassis_yaw_drift: parseFloat($("nz-yaw-drift").value),
+          arm_z_drift_deg: parseFloat($("nz-z-drift").value),
+          arm_xy_jitter_mm: parseFloat($("nz-xy-jit").value),
+          arm_z_jitter_mm: parseFloat($("nz-z-jit").value),
+          cam_jitter_px: parseFloat($("nz-cam-jit").value),
+          cam_color_shift: parseFloat($("nz-color-shift").value),
+          overpress_reject_mm: parseFloat($("nz-overpress").value)
+        },
+        eval_rules: {
+          max_calls: parseInt($("ev-max-calls").value, 10),
+          max_wall_s: parseFloat($("ev-max-wall").value),
+          n_opt: parseInt($("ev-n-opt").value, 10),
+          strict_veto: $("ev-strict-veto").value === "true",
+          expose_vacuum_sensor: $("ev-vac-sensor").value === "true",
+          expose_tactile_stall: $("ev-tactile").value === "true"
+        }
+      });
+      showToast(tr("toastApplied"));
+    } catch (e) {
+      showToast(tr("toastErr") + e.message);
+    }
+  };
+
+  // Config JSON tab dropzone & buttons
+  const dz = $("json-dropzone");
+  dz.onclick = () => $("file-import").click();
+  dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("over"); };
+  dz.ondragleave = () => dz.classList.remove("over");
+  dz.ondrop = (e) => {
+    e.preventDefault();
+    dz.classList.remove("over");
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+      handleFileImport(e.dataTransfer.files[0]);
+    }
+  };
+  $("btn-json-refresh").onclick = refreshJsonBox;
+  $("btn-json-dl").onclick = () => { window.location.href = "/api/scene/export"; };
+  $("btn-json-apply").onclick = async () => {
+    try {
+      const parsed = JSON.parse($("json-preview").value || "{}");
+      await importConfigObject(parsed);
+    } catch (e) {
+      showToast(tr("toastErr") + e.message);
+    }
+  };
+
+  // Boot
+  applyI18n();
+  startStreamLoop($("tp-img"), "/api/view/third.jpg", 100);
+  startStreamLoop($("fp-img"), "/api/view/first.jpg", 90);
   pollState();
+  setInterval(pollState, 300);
 })();
 </script>
 </body>

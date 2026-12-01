@@ -1,6 +1,7 @@
-"""Procedural MuJoCo 4.0 MJCF builder for the Crobot suction car and configurable tabletop scenes."""
+"""Procedural MuJoCo 4.0 MJCF builder for the official CAD Crobot suction rover and configurable scenes."""
 from html import escape
 import math
+from pathlib import Path
 
 import mujoco
 import numpy as np
@@ -15,19 +16,63 @@ ARM_Y_SCALE = 0.00055     # 1 arm Y unit = 0.55 mm (+Y moves cup left in image)
 ARM_Z_REF = 4.0           # Z=4 sits cup mouth at z=0.0 m (desktop level)
 ARM_Z_SCALE = 0.0016      # 1 arm Z unit = 1.6 mm
 
-# 4-bar articulated arm dimensions (m) in car_base frame
-ARM_TURRET_X = -0.022
-ARM_TURRET_Z = 0.164
-ARM_SHOULDER_DZ = 0.042   # shoulder pivot z = 0.164 + 0.042 = 0.206 m
-ARM_L1 = 0.155
-ARM_L2 = 0.165
-WRIST_DROP_M = 0.068      # wrist pivot to cup_mouth bottom
+# Official Crobot XACRO arm kinematics (m) in car_base (base_footprint, tabletop z=0) frame:
+#   base_link      = (0, 0, 0.0405)
+#   arm_base_link  = (-0.0063708, 0, 0.1355)
+#   motor1_link    = (+0.0018694, 0, 0.1925)  [turret yaw origin]
+#   motor2_joint   = (+0.017404,  0, +0.040)  relative to motor1_link
+#   motor3_joint   = (+0.0090204, 0, +0.14772) relative to motor2_link -> L1 = 0.14800 m
+#   end_joint      = (+0.155,     0, -0.039676) relative to motor3_link -> L2 = 0.16000 m
+ARM_TURRET_X = 0.00187
+ARM_TURRET_Z = 0.1925
+ARM_SHOULDER_DX = 0.017404
+ARM_SHOULDER_DZ = 0.040
+ARM_L1 = math.hypot(0.0090204, 0.14772)      # 0.14800 m
+ARM_L2 = math.hypot(0.155, -0.039676)        # 0.16000 m
+ARM_M2_MESH_PITCH = math.atan2(0.14772, 0.0090204)   # +1.50980 rad aligns motor2_link along +X
+ARM_M3_MESH_PITCH = math.atan2(-0.039676, 0.155)     # -0.25061 rad aligns motor3_link along +X
+
+# End-effector offsets inside arm_ee (cup_mouth_site sits directly at (0, 0, -WRIST_DROP_M))
+WRIST_DROP_M = 0.068      # arm_ee origin to cup_mouth_site bottom
+WRIST_PIN_DX = -0.030     # end_link.STL (0,0,0) wrist pivot relative to suction cup center axis
+WRIST_PIN_DZ = 0.0085     # end_link.STL bottom flange (-0.0405) sits at z=-0.0320 above silver spring
 
 CAM_POS_LOCAL = (0.030, 0.0, 0.164)
 CAM_FOVY_DEG = 51.69      # Matches K_640 fy=495.424 px at 480px height
 US_BUMPER_LOCAL = (0.087, 0.0, 0.050)
 US_RAY_ORIGIN_X = 0.040   # Strictly inside chassis_main so ray never starts inside a wall
-MIN_TEX_SLOTS = 20        # Stable texture slot pool to reuse MjrContext with zero leak
+MIN_TEX_SLOTS = 24        # Stable texture slot pool to reuse MjrContext with zero leak
+
+MESH_DIR = Path(__file__).resolve().parent / "assets" / "meshes"
+CAD_MESH_FILES = (
+    ("mesh_base_link", "base_link.STL"),
+    ("mesh_left_wheel", "left_wheel_link.STL"),
+    ("mesh_right_wheel", "right_wheel_link.STL"),
+    ("mesh_back_wheel", "back_wheel_link.STL"),
+    ("mesh_laser", "laser_link.STL"),
+    ("mesh_ultrasonic", "ultrasonic_link.STL"),
+    ("mesh_camera", "camera_link.STL"),
+    ("mesh_arm_base", "arm_base_link.STL"),
+    ("mesh_motor1", "motor1_link.STL"),
+    ("mesh_motor2", "motor2_link.STL"),
+    ("mesh_motor3", "motor3_link.STL"),
+    ("mesh_end_link", "end_link.STL"),
+)
+_MESH_ASSETS_CACHE = None
+
+
+def load_mesh_assets():
+    """Load official Crobot STL meshes once from local ./assets/meshes/ for CWD-independent MuJoCo loading."""
+    global _MESH_ASSETS_CACHE
+    if _MESH_ASSETS_CACHE is None:
+        assets = {}
+        for _, fname in CAD_MESH_FILES:
+            fpath = MESH_DIR / fname
+            if not fpath.is_file():
+                raise FileNotFoundError(f"missing Crobot CAD mesh: {fpath}")
+            assets[fname] = fpath.read_bytes()
+        _MESH_ASSETS_CACHE = assets
+    return _MESH_ASSETS_CACHE
 
 
 def arm_cmd_to_local_m(arm_xyz):
@@ -60,27 +105,27 @@ def local_m_to_arm_cmd(pos_local_m):
 
 
 def arm_rz_to_sh_el(r_w, z_rel):
-    """Solve elbow-up 2-link IK `(q_sh, q_el)` for turret-frame wrist `(r_w, z_rel)`."""
-    dz_w = float(z_rel) - ARM_SHOULDER_DZ
-    r_val = float(r_w)
+    """Solve elbow-up 2-link IK `(q_sh, q_el)` connecting shoulder pivot to end_link wrist pin."""
+    dr = (float(r_w) + WRIST_PIN_DX) - ARM_SHOULDER_DX
+    dz_w = (float(z_rel) + WRIST_PIN_DZ) - ARM_SHOULDER_DZ
     d_min = abs(ARM_L1 - ARM_L2) + 0.002
     d_max = (ARM_L1 + ARM_L2) - 0.002
-    d = math.hypot(r_val, dz_w)
+    d = math.hypot(dr, dz_w)
     if d < d_min and d > 1e-9:
         s = d_min / d
-        r_val *= s
+        dr *= s
         dz_w *= s
         d = d_min
     elif d > d_max and d > 1e-9:
         s = d_max / d
-        r_val *= s
+        dr *= s
         dz_w *= s
         d = d_max
 
     cos_el = (d * d - ARM_L1 * ARM_L1 - ARM_L2 * ARM_L2) / (2.0 * ARM_L1 * ARM_L2)
     cos_el = max(-1.0, min(1.0, cos_el))
     q_el = math.acos(cos_el)  # >= 0 (elbow-up bends forearm downward)
-    phi = math.atan2(-dz_w, r_val)
+    phi = math.atan2(-dz_w, dr)
     alpha = math.atan2(ARM_L2 * math.sin(q_el), ARM_L1 + ARM_L2 * math.cos(q_el))
     q_sh = phi - alpha
     return (q_sh, q_el)
@@ -96,18 +141,23 @@ def arm_local_m_to_turret_rz(pos_local_m):
     r_w = math.hypot(dx_t, y_m)
     z_rel = (z_m + WRIST_DROP_M) - ARM_TURRET_Z
 
-    dz_w = z_rel - ARM_SHOULDER_DZ
+    dr = (r_w + WRIST_PIN_DX) - ARM_SHOULDER_DX
+    dz_w = (z_rel + WRIST_PIN_DZ) - ARM_SHOULDER_DZ
     d_min = abs(ARM_L1 - ARM_L2) + 0.002
     d_max = (ARM_L1 + ARM_L2) - 0.002
-    d = math.hypot(r_w, dz_w)
+    d = math.hypot(dr, dz_w)
     if d < d_min and d > 1e-9:
         s = d_min / d
-        r_w *= s
-        z_rel = ARM_SHOULDER_DZ + dz_w * s
+        dr *= s
+        dz_w *= s
+        r_w = ARM_SHOULDER_DX - WRIST_PIN_DX + dr
+        z_rel = ARM_SHOULDER_DZ - WRIST_PIN_DZ + dz_w
     elif d > d_max and d > 1e-9:
         s = d_max / d
-        r_w *= s
-        z_rel = ARM_SHOULDER_DZ + dz_w * s
+        dr *= s
+        dz_w *= s
+        r_w = ARM_SHOULDER_DX - WRIST_PIN_DX + dr
+        z_rel = ARM_SHOULDER_DZ - WRIST_PIN_DZ + dz_w
     return (q_yaw, r_w, z_rel)
 
 
@@ -163,7 +213,7 @@ def light_params_from_config(lighting):
         "diffuse": diffuse,
         "ambient": amb_rgb,
         "castshadow": bool(lighting.get("cast_shadow", True)),
-        "shadow_size": int(lighting.get("shadow_size", 4096)),
+        "shadow_size": int(lighting.get("shadow_size", 2048)),
     }
 
 
@@ -185,48 +235,10 @@ def _fmt(vals):
     return " ".join(f"{float(v):.5f}" for v in vals)
 
 
-def _standoff_and_screw_geoms():
-    """6 vertical brass hex standoffs + silver top-deck cap screws around the 3-tier acrylic decks."""
-    angles_deg = (34.0, -34.0, 114.0, -114.0, 148.0, -148.0)
-    r_stand = 0.088
-    cx = -0.015
-    lines = []
-    for idx, deg in enumerate(angles_deg):
-        rad = math.radians(deg)
-        sx = cx + r_stand * math.cos(rad)
-        sy = r_stand * math.sin(rad)
-        lines.append(
-            f'      <geom name="standoff_{idx}" type="cylinder" pos="{sx:.5f} {sy:.5f} 0.07400" '
-            f'size="0.00320 0.03800" material="mat_brass" group="3" contype="0" conaffinity="0"/>'
-        )
-        lines.append(
-            f'      <geom name="top_screw_{idx}" type="cylinder" pos="{sx:.5f} {sy:.5f} 0.11480" '
-            f'size="0.00290 0.00110" material="mat_silver" group="3" contype="0" conaffinity="0"/>'
-        )
-    return "\n".join(lines)
-
-
-def _wheel_detail_geoms(side_tag, y_pos):
-    """Wide-tread rubber wheel with multi-spoke inner hub and silver axle cap."""
-    sign = 1.0 if y_pos >= 0 else -1.0
-    y_hub = y_pos + sign * 0.0132
-    y_cap = y_pos + sign * 0.0145
-    lines = [
-        f'      <geom name="wheel_{side_tag}" type="cylinder" pos="-0.01500 {y_pos:.5f} 0.03200" '
-        f'euler="1.5708 0 0" size="0.03200 0.01400" material="mat_tire" group="3" contype="0" conaffinity="0"/>',
-        f'      <geom name="wheel_{side_tag}_rim" type="cylinder" pos="-0.01500 {y_hub:.5f} 0.03200" '
-        f'euler="1.5708 0 0" size="0.02250 0.00120" material="mat_wheel_rim" group="3" contype="0" conaffinity="0"/>',
-        f'      <geom name="wheel_{side_tag}_axle" type="cylinder" pos="-0.01500 {y_cap:.5f} 0.03200" '
-        f'euler="1.5708 0 0" size="0.00620 0.00150" material="mat_silver" group="3" contype="0" conaffinity="0"/>',
-    ]
-    for s_idx in range(6):
-        ang = s_idx * (math.pi / 6.0)
-        lines.append(
-            f'      <geom name="wheel_{side_tag}_spoke_{s_idx}" type="box" pos="-0.01500 {y_cap:.5f} 0.03200" '
-            f'euler="0 {ang:.5f} 0" size="0.02100 0.00080 0.00160" material="mat_anodized" '
-            f'group="3" contype="0" conaffinity="0"/>'
-        )
-    return "\n".join(lines)
+def _cad_mesh_assets_xml():
+    return "\n".join(
+        f'    <mesh name="{mname}" file="{fname}"/>' for mname, fname in CAD_MESH_FILES
+    )
 
 
 def _spring_coil_geoms():
@@ -245,12 +257,14 @@ def _spring_coil_geoms():
 
 
 def _target_zone_geoms(targets):
-    """Build MJCF assets and worldbody geoms for colored target mats and shallow bowls/trays."""
+    """Build MJCF assets, worldbody geoms (static mats or movable rigid-body bowls), and init qpos."""
     assets = []
     bodies = []
+    target_qpos_parts = []
     for idx, t in enumerate(targets or []):
-        tname = escape(t["name"])
         kind = str(t.get("kind", "mat"))
+        movable = bool(t.get("movable", kind == "bowl"))
+        mass = max(0.08, float(t.get("mass", 0.32)))
         px, py = t["pos_m"]
         L_mm, W_mm, H_mm = t["size_mm"]
         hx, hy, hh = L_mm / 2000.0, W_mm / 2000.0, H_mm / 2000.0
@@ -265,25 +279,35 @@ def _target_zone_geoms(targets):
             f'    <material name="{mat_rim}" rgba="{_fmt(rim_rgb)} 1.0" specular="0.10" shininess="0.18" reflectance="0.0"/>'
         )
         if kind == "bowl":
-            base_h = 0.0025
+            base_h = 0.0030
             rim_h = max(0.006, hh * 2.0)
             rim_hz = 0.5 * rim_h
             rim_cz = base_h + rim_hz
             wt = min(wall_m, 0.25 * min(hx, hy))
+            m_base = round(mass * 0.56, 4)
+            m_wall = round(mass * 0.11, 4)
+            joint_xml = f'\n      <freejoint name="j_target_{idx}"/>' if movable else ""
+            bz = 0.0
+            fric = "1.10 0.008 0.0005" if movable else "0.95 0.005 0.0001"
             bodies.append(
-                f'''    <body name="target_{idx}" pos="{px:.5f} {py:.5f} 0.00000" euler="0 0 {yaw_r:.5f}">
+                f'''    <body name="target_{idx}" pos="{px:.5f} {py:.5f} {bz:.5f}" euler="0 0 {yaw_r:.5f}">{joint_xml}
       <geom name="target_{idx}_base" type="box" pos="0 0 {0.5 * base_h:.5f}" size="{hx:.5f} {hy:.5f} {0.5 * base_h:.5f}"
-            material="{mat_base}" friction="0.95 0.005 0.0001" contype="1" conaffinity="1"/>
+            material="{mat_base}" mass="{m_base:.4f}" friction="{fric}" condim="4" contype="1" conaffinity="1"/>
       <geom name="target_{idx}_wall_px" type="box" pos="{hx - 0.5 * wt:.5f} 0 {rim_cz:.5f}" size="{0.5 * wt:.5f} {hy:.5f} {rim_hz:.5f}"
-            material="{mat_rim}" friction="0.85 0.005 0.0001" contype="1" conaffinity="1"/>
+            material="{mat_rim}" mass="{m_wall:.4f}" friction="0.85 0.005 0.0001" condim="4" contype="1" conaffinity="1"/>
       <geom name="target_{idx}_wall_nx" type="box" pos="{-(hx - 0.5 * wt):.5f} 0 {rim_cz:.5f}" size="{0.5 * wt:.5f} {hy:.5f} {rim_hz:.5f}"
-            material="{mat_rim}" friction="0.85 0.005 0.0001" contype="1" conaffinity="1"/>
+            material="{mat_rim}" mass="{m_wall:.4f}" friction="0.85 0.005 0.0001" condim="4" contype="1" conaffinity="1"/>
       <geom name="target_{idx}_wall_py" type="box" pos="0 {hy - 0.5 * wt:.5f} {rim_cz:.5f}" size="{max(0.004, hx - wt):.5f} {0.5 * wt:.5f} {rim_hz:.5f}"
-            material="{mat_rim}" friction="0.85 0.005 0.0001" contype="1" conaffinity="1"/>
+            material="{mat_rim}" mass="{m_wall:.4f}" friction="0.85 0.005 0.0001" condim="4" contype="1" conaffinity="1"/>
       <geom name="target_{idx}_wall_ny" type="box" pos="0 {-(hy - 0.5 * wt):.5f} {rim_cz:.5f}" size="{max(0.004, hx - wt):.5f} {0.5 * wt:.5f} {rim_hz:.5f}"
-            material="{mat_rim}" friction="0.85 0.005 0.0001" contype="1" conaffinity="1"/>
+            material="{mat_rim}" mass="{m_wall:.4f}" friction="0.85 0.005 0.0001" condim="4" contype="1" conaffinity="1"/>
     </body>'''
             )
+            if movable:
+                half_yaw = 0.5 * yaw_r
+                target_qpos_parts.append(
+                    f"{px:.5f} {py:.5f} {bz:.5f} {math.cos(half_yaw):.6f} 0.0 0.0 {math.sin(half_yaw):.6f}"
+                )
         else:
             mat_hz = max(0.0008, min(0.002, hh))
             bodies.append(
@@ -292,13 +316,12 @@ def _target_zone_geoms(targets):
             material="{mat_base}" contype="0" conaffinity="0"/>
     </body>'''
             )
-    return "\n".join(assets), "\n".join(bodies)
+    return "\n".join(assets), "\n".join(bodies), target_qpos_parts
 
 
 def _hex_nut_geoms(nut_style="matte_cyl"):
     """Build either legacy matte dark cylinder nut or realistic specular metallic 6-faceted hex nut."""
     if str(nut_style or "matte_cyl") == "metallic_hex":
-        # Exact regular hexagon of circumradius 6.20 mm (across-flats 10.74 mm, diameter 12.4 mm)
         lines = [
             '            <geom name="hex_nut" type="box" pos="0 0.00025 -0.05150" euler="0 0 0.00000" '
             'size="0.00537 0.00310 0.00300" material="mat_nut_metal" mass="0.010" contype="4" conaffinity="1"/>',
@@ -362,31 +385,8 @@ def _lights_xml(lp, fill_diffuse, soft_shadow=False, metallic_nut=False):
     return "\n".join(lines)
 
 
-def _air_tube_arc_geoms():
-    """Curved translucent white silicone air tube from rear of C3 box up toward the arm."""
-    pts = [
-        (-0.080, 0.004, 0.136),
-        (-0.104, 0.004, 0.142),
-        (-0.122, 0.004, 0.158),
-        (-0.128, 0.004, 0.180),
-        (-0.120, 0.004, 0.204),
-        (-0.102, 0.004, 0.222),
-        (-0.075, 0.004, 0.230),
-        (-0.044, 0.004, 0.226),
-    ]
-    lines = []
-    for i in range(len(pts) - 1):
-        p0 = pts[i]
-        p1 = pts[i + 1]
-        lines.append(
-            f'      <geom name="rear_tube_{i}" type="capsule" fromto="{_fmt(p0)} {_fmt(p1)}" '
-            f'size="0.00260" material="mat_tube" group="3" contype="0" conaffinity="0"/>'
-        )
-    return "\n".join(lines)
-
-
 def build_mjcf(cfg=None):
-    """Generate complete MuJoCo 4.0 MJCF XML string from a normalized scene config."""
+    """Generate complete MuJoCo 4.0 MJCF XML string with official CAD Crobot STL meshes."""
     c = normalize_scene_config(cfg)
     pitch = float(c["camera_pitch_deg"])
     th = math.radians(pitch)
@@ -433,6 +433,7 @@ def build_mjcf(cfg=None):
     q_sh, q_el = arm_rz_to_sh_el(r_w, z_rel)
     lights_xml = _lights_xml(lp, fill_diffuse, soft_shadow=soft_shadow, metallic_nut=(nut_style == "metallic_hex"))
     hex_nut_xml = _hex_nut_geoms(nut_style)
+    cad_meshes_xml = _cad_mesh_assets_xml()
 
     block_assets = []
     block_bodies = []
@@ -481,15 +482,13 @@ def build_mjcf(cfg=None):
         block_assets.append(
             f'    <texture name="pad_tex_{pad_i}" type="2d" builtin="flat" rgb1="0.5 0.5 0.5" width="4" height="4"/>'
         )
-    target_assets_xml, target_bodies_xml = _target_zone_geoms(c.get("targets") or [])
+    target_assets_xml, target_bodies_xml, target_qpos_parts = _target_zone_geoms(c.get("targets") or [])
 
     blocks_asset_xml = "\n".join(block_assets) + ("\n" + target_assets_xml if target_assets_xml else "")
     blocks_body_xml = "\n".join(block_bodies) + ("\n" + target_bodies_xml if target_bodies_xml else "")
     welds_xml = "\n".join(weld_lines)
-    standoff_xml = _standoff_and_screw_geoms()
-    wheels_xml = _wheel_detail_geoms("l", 0.098) + "\n" + _wheel_detail_geoms("r", -0.098)
     spring_xml = _spring_coil_geoms()
-    rear_tube_xml = _air_tube_arc_geoms()
+    extra_qpos_parts = block_qpos_parts + target_qpos_parts
 
     xml = f'''<mujoco model="crobot_suction_sim">
   <compiler angle="radian" coordinate="local" inertiafromgeom="true"/>
@@ -503,6 +502,7 @@ def build_mjcf(cfg=None):
   </visual>
 
   <asset>
+{cad_meshes_xml}
     <texture name="sky_tex" type="skybox" builtin="gradient" rgb1="0.88 0.90 0.93" rgb2="0.82 0.85 0.89" width="64" height="64"/>
     {floor_tex_xml}
     <material name="mat_floor" texture="floor_tex" texrepeat="{tex_repeat}" specular="{fl_spec:.3f}" shininess="{fl_shin:.3f}" reflectance="{fl_refl:.3f}"/>
@@ -510,41 +510,36 @@ def build_mjcf(cfg=None):
     <material name="mat_wall" rgba="{_fmt(wall_rgb)} 1.0" specular="0.02" shininess="0.05" reflectance="0.0"/>
     <material name="mat_desk_edge" rgba="0.72 0.72 0.73 1.0" specular="0.05" shininess="0.10" reflectance="0.0"/>
 
-    <material name="mat_acrylic" rgba="0.06 0.06 0.07 1.0" specular="0.55" shininess="0.75" reflectance="0.04"/>
-    <material name="mat_matte_black" rgba="0.09 0.09 0.10 1.0" specular="0.22" shininess="0.30"/>
-    <material name="mat_anodized" rgba="0.07 0.07 0.085 1.0" specular="0.30" shininess="0.40"/>
+    <!-- Official Crobot hardware palette -->
+    <material name="mat_cad_black" rgba="0.1098 0.1216 0.1412 1.0" specular="0.28" shininess="0.38" reflectance="0.02"/>
+    <material name="mat_cad_arm" rgba="0.1098 0.1216 0.1412 1.0" specular="0.32" shininess="0.42" reflectance="0.02"/>
+    <material name="mat_wood_top" rgba="0.8471 0.7451 0.5725 1.0" specular="0.18" shininess="0.25" reflectance="0.01"/>
+    <material name="mat_servo_teal" rgba="0.1137 0.5412 0.6000 1.0" specular="0.46" shininess="0.58"/>
+    <material name="mat_tire" rgba="0.075 0.078 0.088 1.0" specular="0.10" shininess="0.18"/>
+    <material name="mat_lidar" rgba="0.085 0.092 0.105 1.0" specular="0.42" shininess="0.55"/>
+    <material name="mat_us_body" rgba="0.12 0.42 0.68 1.0" specular="0.38" shininess="0.48"/>
+    <material name="mat_cam_body" rgba="0.14 0.15 0.17 1.0" specular="0.32" shininess="0.42"/>
+    <material name="mat_silver" rgba="0.78 0.80 0.83 1.0" specular="0.68" shininess="0.72"/>
+    <material name="mat_shaft" rgba="0.24 0.25 0.28 1.0" specular="0.35" shininess="0.45"/>
     <material name="mat_brass" rgba="0.78 0.62 0.28 1.0" specular="0.65" shininess="0.65"/>
-    <material name="mat_silver" rgba="0.76 0.78 0.80 1.0" specular="0.60" shininess="0.65"/>
-    <material name="mat_silver_bright" rgba="0.84 0.86 0.89 1.0" specular="0.75" shininess="0.75"/>
-    <material name="mat_shaft" rgba="0.24 0.24 0.26 1.0" specular="0.35" shininess="0.45"/>
-    <material name="mat_tire" rgba="0.07 0.07 0.08 1.0" specular="0.08" shininess="0.15"/>
-    <material name="mat_wheel_rim" rgba="0.14 0.14 0.16 1.0" specular="0.20" shininess="0.30"/>
-
-    <material name="mat_pcb" rgba="0.08 0.42 0.20 1.0" specular="0.30" shininess="0.40"/>
-    <material name="mat_blue_batt" rgba="0.10 0.34 0.76 1.0" specular="0.25" shininess="0.35"/>
-    <material name="mat_blue_servo" rgba="0.08 0.36 0.68 1.0" specular="0.45" shininess="0.55"/>
-    <material name="mat_blue_led" rgba="0.16 0.56 1.00 1.0" emission="0.35" specular="0.50" shininess="0.70"/>
-    <material name="mat_label" rgba="0.93 0.93 0.91 1.0" specular="0.05" shininess="0.10"/>
     <material name="mat_tube" rgba="0.90 0.92 0.94 0.72" specular="0.22" shininess="0.30"/>
-    <material name="mat_collar_red" rgba="0.42 0.14 0.14 1.0" specular="0.20" shininess="0.25"/>
+    <material name="mat_led_blue" rgba="0.14 0.58 1.00 1.0" emission="0.65" specular="0.50" shininess="0.70"/>
+    <material name="mat_led_red" rgba="0.96 0.20 0.18 1.0" emission="0.65" specular="0.50" shininess="0.70"/>
+    <material name="mat_led_green" rgba="0.16 0.90 0.36 1.0" emission="0.65" specular="0.50" shininess="0.70"/>
     <material name="mat_lens_glass" rgba="0.05 0.08 0.14 1.0" specular="0.80" shininess="0.90"/>
-
-    <material name="mat_wire_red" rgba="0.72 0.16 0.14 1.0" specular="0.20"/>
-    <material name="mat_wire_grn" rgba="0.14 0.54 0.22 1.0" specular="0.20"/>
-    <material name="mat_wire_yel" rgba="0.82 0.68 0.16 1.0" specular="0.20"/>
 
     <material name="mat_nut" rgba="0.10 0.10 0.12 1.0" specular="0.32" shininess="0.45"/>
     <material name="mat_nut_metal" rgba="0.14 0.145 0.16 1.0" specular="0.82" shininess="0.84" reflectance="0.10"/>
     <material name="mat_nut_glint" rgba="0.46 0.48 0.52 1.0" specular="0.92" shininess="0.92" reflectance="0.18"/>
-    <material name="mat_cup" rgba="0.88 0.90 0.93 1.0" emission="0.44" specular="0.22" shininess="0.30"/>
-    <material name="mat_cup_rim" rgba="0.74 0.78 0.84 1.0" emission="0.46" specular="0.26" shininess="0.35"/>
+    <material name="mat_cup" rgba="0.92 0.94 0.96 0.88" emission="0.42" specular="0.24" shininess="0.32"/>
+    <material name="mat_cup_rim" rgba="0.78 0.82 0.87 0.92" emission="0.44" specular="0.28" shininess="0.36"/>
 {blocks_asset_xml}
   </asset>
 
   <worldbody>
 {lights_xml}
 
-    <!-- Finite matte tabletop slab (top surface z=0.0) + outer lower room floor + subtle matte rear wall -->
+    <!-- Finite matte tabletop slab (top surface z=0.0) + outer lower room floor + rear wall -->
     <geom name="tabletop" type="box" pos="0.0 0.0 -0.020" size="1.40 1.20 0.020" material="mat_floor"
           friction="0.85 0.005 0.0001" contype="1" conaffinity="1"/>
     <geom name="tabletop_trim" type="box" pos="0.0 0.0 -0.046" size="1.402 1.202 0.006" material="mat_desk_edge"
@@ -559,147 +554,87 @@ def build_mjcf(cfg=None):
       <joint name="car_y" type="slide" axis="0 1 0" damping="18"/>
       <joint name="car_yaw" type="hinge" axis="0 0 1" damping="4"/>
 
-      <!-- Clean collider for chassis-to-block physics (group 3 kept out of robot_cam view) -->
+      <!-- Clean primitive collider for fast chassis physics (group 3 hidden from robot_cam) -->
       <geom name="chassis_main" type="cylinder" pos="-0.015 0.0 0.068" size="0.102 0.048"
-            rgba="0 0 0 0" mass="2.1" group="3" contype="1" conaffinity="1"/>
+            rgba="0 0 0 0" mass="2.5" group="3" contype="1" conaffinity="1"/>
 
-      <!-- 3 circular black acrylic deck plates -->
-      <geom name="deck_bot" type="cylinder" pos="-0.015 0.0 0.036" size="0.105 0.002"
-            material="mat_acrylic" mass="0.15" group="3" contype="0" conaffinity="0"/>
-      <geom name="deck_mid" type="cylinder" pos="-0.015 0.0 0.074" size="0.105 0.002"
-            material="mat_acrylic" mass="0.15" group="3" contype="0" conaffinity="0"/>
-      <geom name="deck_top" type="cylinder" pos="-0.015 0.0 0.112" size="0.105 0.002"
-            material="mat_acrylic" mass="0.15" group="3" contype="0" conaffinity="0"/>
+      <!-- Official CAD Crobot chassis, wheels, lidar, ultrasonic, arm base (pure visual, group 3) -->
+      <geom name="cad_base_link" type="mesh" mesh="mesh_base_link" pos="0.00000 0.00000 0.01550"
+            material="mat_cad_black" group="3" contype="0" conaffinity="0"/>
+      <geom name="cad_left_wheel" type="mesh" mesh="mesh_left_wheel" pos="0.03618 0.08600 0.03250"
+            material="mat_tire" group="3" contype="0" conaffinity="0"/>
+      <geom name="cad_right_wheel" type="mesh" mesh="mesh_right_wheel" pos="0.03618 -0.08600 0.03250"
+            material="mat_tire" group="3" contype="0" conaffinity="0"/>
+      <geom name="cad_back_wheel" type="mesh" mesh="mesh_back_wheel" pos="-0.07883 0.00000 0.00750"
+            material="mat_tire" group="3" contype="0" conaffinity="0"/>
+      <geom name="back_caster_fork" type="cylinder" pos="-0.07883 0.00000 0.01200"
+            size="0.00650 0.00550" material="mat_silver" group="3" contype="0" conaffinity="0"/>
+      <geom name="wheel_hub_l" type="cylinder" pos="0.03618 0.09720 0.03250" euler="1.5708 0 0"
+            size="0.00950 0.00120" material="mat_silver" group="3" contype="0" conaffinity="0"/>
+      <geom name="wheel_hub_r" type="cylinder" pos="0.03618 -0.09720 0.03250" euler="1.5708 0 0"
+            size="0.00950 0.00120" material="mat_silver" group="3" contype="0" conaffinity="0"/>
 
-      <!-- 6 vertical brass hex standoffs & silver top-deck cap screws -->
-{standoff_xml}
-
-      <!-- Internal deck hardware (controller PCB, power bank, battery pack, LED button, wire bundles) -->
-      <geom name="ctrl_pcb" type="box" pos="-0.015 0.002 0.080" size="0.046 0.038 0.002"
-            material="mat_pcb" group="3" contype="0" conaffinity="0"/>
-      <geom name="pcb_ic" type="box" pos="-0.005 0.004 0.0835" size="0.012 0.012 0.002"
-            material="mat_matte_black" group="3" contype="0" conaffinity="0"/>
-      <geom name="pcb_hdr" type="box" pos="-0.042 0.018 0.085" size="0.006 0.016 0.004"
-            material="mat_matte_black" group="3" contype="0" conaffinity="0"/>
-      <geom name="power_bank" type="cylinder" pos="-0.018 -0.056 0.055" euler="0 1.5708 0" size="0.011 0.046"
+      <!-- Iconic light-wood / warm-beige top deck decorative plate (#d8be92) + power & status LEDs -->
+      <geom name="wood_top_plate" type="cylinder" pos="0.00200 0.00000 0.13620" size="0.09200 0.00120"
+            material="mat_wood_top" group="3" contype="0" conaffinity="0"/>
+      <geom name="power_led_blue" type="cylinder" pos="0.01200 -0.07400 0.13860" size="0.00520 0.00180"
+            material="mat_led_blue" group="3" contype="0" conaffinity="0"/>
+      <geom name="power_led_ring" type="cylinder" pos="0.01200 -0.07400 0.13760" size="0.00680 0.00100"
             material="mat_silver" group="3" contype="0" conaffinity="0"/>
-      <geom name="power_bank_cap" type="box" pos="0.030 -0.056 0.055" size="0.004 0.009 0.007"
-            material="mat_matte_black" group="3" contype="0" conaffinity="0"/>
-      <geom name="battery_pack" type="box" pos="-0.022 0.012 0.052" size="0.036 0.026 0.013"
-            material="mat_blue_batt" group="3" contype="0" conaffinity="0"/>
-      <geom name="blue_led_btn" type="cylinder" pos="0.018 -0.068 0.1165" size="0.0065 0.003"
-            material="mat_blue_led" group="3" contype="0" conaffinity="0"/>
-      <geom name="blue_led_collar" type="cylinder" pos="0.018 -0.068 0.106" size="0.005 0.006"
-            material="mat_blue_servo" group="3" contype="0" conaffinity="0"/>
-      <geom name="wire_bundle_1" type="capsule" fromto="-0.045 0.022 0.085 -0.075 0.032 0.108" size="0.0024"
-            material="mat_wire_grn" group="3" contype="0" conaffinity="0"/>
-      <geom name="wire_bundle_2" type="capsule" fromto="-0.045 0.016 0.085 -0.078 0.026 0.110" size="0.0022"
-            material="mat_wire_red" group="3" contype="0" conaffinity="0"/>
-      <geom name="wire_bundle_3" type="capsule" fromto="-0.072 -0.032 0.084 -0.076 -0.022 0.125" size="0.0022"
-            material="mat_wire_yel" group="3" contype="0" conaffinity="0"/>
+      <geom name="front_led_red" type="cylinder" pos="0.08200 0.02200 0.13820" size="0.00320 0.00140"
+            material="mat_led_red" group="3" contype="0" conaffinity="0"/>
+      <geom name="front_led_green" type="cylinder" pos="0.08200 -0.02200 0.13820" size="0.00320 0.00140"
+            material="mat_led_green" group="3" contype="0" conaffinity="0"/>
 
-      <!-- Wide-tread drive wheels & front/rear support casters -->
-{wheels_xml}
-      <geom name="caster_front" type="cylinder" pos="0.068 0.0 0.014" euler="1.5708 0 0" size="0.014 0.006"
-            material="mat_matte_black" group="3" contype="0" conaffinity="0"/>
-      <geom name="caster_front_mount" type="box" pos="0.068 0.0 0.026" size="0.008 0.008 0.008"
-            material="mat_silver" group="3" contype="0" conaffinity="0"/>
-      <geom name="caster_rear" type="cylinder" pos="-0.095 0.0 0.014" euler="1.5708 0 0" size="0.014 0.006"
-            material="mat_matte_black" group="3" contype="0" conaffinity="0"/>
-      <geom name="caster_rear_mount" type="box" pos="-0.095 0.0 0.026" size="0.008 0.008 0.008"
-            material="mat_silver" group="3" contype="0" conaffinity="0"/>
+      <!-- Official CAD Lidar, Ultrasonic, and Arm Base Pedestal -->
+      <geom name="cad_laser" type="mesh" mesh="mesh_laser" pos="0.03000 0.00000 0.12550"
+            material="mat_lidar" group="3" contype="0" conaffinity="0"/>
+      <geom name="cad_ultrasonic" type="mesh" mesh="mesh_ultrasonic" pos="0.10915 -0.02000 0.04075"
+            material="mat_us_body" group="3" contype="0" conaffinity="0"/>
+      <geom name="us_transducer_l" type="cylinder" pos="0.10980 0.01150 0.04075" euler="0 1.5708 0"
+            size="0.00680 0.00200" material="mat_silver" group="3" contype="0" conaffinity="0"/>
+      <geom name="us_transducer_r" type="cylinder" pos="0.10980 -0.01150 0.04075" euler="0 1.5708 0"
+            size="0.00680 0.00200" material="mat_silver" group="3" contype="0" conaffinity="0"/>
+      <geom name="cad_arm_base" type="mesh" mesh="mesh_arm_base" pos="-0.00637 0.00000 0.13550"
+            material="mat_cad_black" group="3" contype="0" conaffinity="0"/>
 
-      <!-- C3 electronics/pump box on rear-center top deck + white side label + waist turntable platter -->
-      <geom name="c3_pump_box" type="box" pos="-0.032 0.0 0.136" size="0.048 0.052 0.022"
-            material="mat_matte_black" mass="0.22" group="3" contype="0" conaffinity="0"/>
-      <geom name="c3_label_l" type="box" pos="-0.032 0.0525 0.136" size="0.016 0.0006 0.009"
-            material="mat_label" group="3" contype="0" conaffinity="0"/>
-      <geom name="c3_label_r" type="box" pos="-0.032 -0.0525 0.136" size="0.016 0.0006 0.009"
-            material="mat_label" group="3" contype="0" conaffinity="0"/>
-      <geom name="turntable_platter" type="cylinder" pos="-0.022 0.0 0.161" size="0.040 0.004"
-            material="mat_matte_black" group="3" contype="0" conaffinity="0"/>
-{rear_tube_xml}
-
-      <!-- Ultrasonic twin-cylinder module on front deck (below robot_cam FOV) -->
-      <geom name="us_pcb" type="box" pos="0.086 0.0 0.054" size="0.003 0.023 0.011"
-            material="mat_blue_servo" group="3" contype="0" conaffinity="0"/>
-      <geom name="us_cyl_l" type="cylinder" pos="0.092 0.012 0.054" euler="0 1.5708 0" size="0.0075 0.005"
-            material="mat_silver" group="3" contype="0" conaffinity="0"/>
-      <geom name="us_cyl_r" type="cylinder" pos="0.092 -0.012 0.054" euler="0 1.5708 0" size="0.0075 0.005"
-            material="mat_silver" group="3" contype="0" conaffinity="0"/>
-
-      <!-- L-shaped front camera bracket + dynamically pitched square camera housing & lens -->
-      <geom name="cam_bracket_foot" type="box" pos="0.028 0.0 0.1155" size="0.012 0.020 0.002"
-            material="mat_anodized" group="3" contype="0" conaffinity="0"/>
-      <geom name="cam_bracket_l" type="box" pos="0.022 0.018 0.133" size="0.006 0.002 0.017"
-            material="mat_anodized" group="3" contype="0" conaffinity="0"/>
-      <geom name="cam_bracket_r" type="box" pos="0.022 -0.018 0.133" size="0.006 0.002 0.017"
-            material="mat_anodized" group="3" contype="0" conaffinity="0"/>
+      <!-- Dynamically pitched Official CAD Camera Head (group 3 hidden from robot_cam) -->
       <body name="cam_head" pos="{_fmt(CAM_POS_LOCAL)}" euler="0 {th:.5f} 0">
-        <geom name="cam_housing" type="box" pos="-0.004 0.0 0.0" size="0.007 0.017 0.017"
-              material="mat_matte_black" group="3" contype="0" conaffinity="0"/>
-        <geom name="cam_lens_barrel" type="cylinder" pos="0.005 0.0 0.0" euler="0 1.5708 0" size="0.0085 0.004"
-              material="mat_anodized" group="3" contype="0" conaffinity="0"/>
-        <geom name="cam_lens_ring" type="cylinder" pos="0.009 0.0 0.0" euler="0 1.5708 0" size="0.0072 0.001"
-              material="mat_silver" group="3" contype="0" conaffinity="0"/>
-        <geom name="cam_lens_glass" type="cylinder" pos="0.0098 0.0 0.0" euler="0 1.5708 0" size="0.0048 0.0005"
-              material="mat_lens_glass" group="3" contype="0" conaffinity="0"/>
+        <geom name="cad_camera" type="mesh" mesh="mesh_camera" pos="0.00400 0.00000 0.00000"
+              material="mat_cam_body" group="3" contype="0" conaffinity="0"/>
+        <geom name="cam_lens_glass" type="cylinder" pos="0.00520 0.00000 0.00000" euler="0 1.5708 0"
+              size="0.00520 0.00080" material="mat_lens_glass" group="3" contype="0" conaffinity="0"/>
       </body>
       <camera name="robot_cam" pos="{_fmt(CAM_POS_LOCAL)}" xyaxes="{_fmt(cam_xyaxes)}" fovy="{CAM_FOVY_DEG:.4f}"/>
 
-      <!-- Articulated Waist-Yaw + 4-Bar Style Parallel Arm + Real End-Effector -->
-      <body name="arm_turret" pos="{ARM_TURRET_X:.5f} 0 {ARM_TURRET_Z:.5f}" gravcomp="1">
+      <!-- Articulated Waist-Yaw + Official CAD 4-Bar Linkage + Real Spring/Hex-Nut/Bellows End-Effector -->
+      <body name="arm_turret" pos="{ARM_TURRET_X:.5f} 0.00000 {ARM_TURRET_Z:.5f}" gravcomp="1">
         <joint name="arm_yaw" type="hinge" axis="0 0 1" range="-1.57 1.57" damping="1.8"/>
 
-        <!-- Black U-shaped shoulder plates + cross spacers -->
-        <geom name="turret_base" type="cylinder" pos="0 0 0.004" size="0.036 0.004"
-              material="mat_anodized" mass="0.04" contype="0" conaffinity="0"/>
-        <geom name="turret_plate_l" type="box" pos="0.004 0.027 0.029" size="0.030 0.0025 0.025"
-              material="mat_anodized" mass="0.03" contype="0" conaffinity="0"/>
-        <geom name="turret_plate_r" type="box" pos="0.004 -0.027 0.029" size="0.030 0.0025 0.025"
-              material="mat_anodized" mass="0.03" contype="0" conaffinity="0"/>
-        <geom name="turret_spacer" type="cylinder" pos="-0.020 0 0.025" euler="1.5708 0 0" size="0.0035 0.027"
-              material="mat_brass" contype="0" conaffinity="0"/>
-        <!-- Blue 25kg servo box + mounting screws + servo wire -->
-        <geom name="servo_sh_box" type="box" pos="0.008 0.038 0.034" size="0.020 0.010 0.014"
-              material="mat_blue_servo" mass="0.04" contype="0" conaffinity="0"/>
-        <geom name="servo_sh_cap" type="box" pos="-0.003 0.038 0.034" size="0.010 0.0105 0.0142"
-              material="mat_matte_black" contype="0" conaffinity="0"/>
-        <geom name="servo_screw_1" type="cylinder" pos="0.022 0.0485 0.042" euler="1.5708 0 0" size="0.0018 0.001"
-              material="mat_silver" contype="0" conaffinity="0"/>
-        <geom name="servo_screw_2" type="cylinder" pos="0.022 0.0485 0.026" euler="1.5708 0 0" size="0.0018 0.001"
-              material="mat_silver" contype="0" conaffinity="0"/>
-        <geom name="servo_wire_a" type="capsule" fromto="-0.010 0.038 0.024 -0.024 0.034 0.006" size="0.0016"
-              material="mat_wire_red" contype="0" conaffinity="0"/>
-        <geom name="servo_wire_b" type="capsule" fromto="-0.010 0.036 0.024 -0.026 0.030 0.006" size="0.0016"
-              material="mat_wire_yel" contype="0" conaffinity="0"/>
+        <!-- Official CAD waist turret + teal shoulder servo accents (group 3 hidden from robot_cam) -->
+        <geom name="cad_motor1" type="mesh" mesh="mesh_motor1" pos="0.00000 0.00000 0.00000"
+              material="mat_cad_arm" group="3" contype="0" conaffinity="0"/>
+        <geom name="servo_accent_l" type="box" pos="0.01740 0.03650 0.03950" size="0.01450 0.00650 0.01250"
+              material="mat_servo_teal" group="3" contype="0" conaffinity="0"/>
+        <geom name="servo_accent_r" type="box" pos="0.01740 -0.03650 0.03950" size="0.01450 0.00650 0.01250"
+              material="mat_servo_teal" group="3" contype="0" conaffinity="0"/>
+        <geom name="sh_axle_bolt" type="cylinder" pos="0.01740 0.00000 0.04000" euler="1.5708 0 0"
+              size="0.00420 0.04500" material="mat_silver" group="3" contype="0" conaffinity="0"/>
 
-        <!-- Structurally vertical wrist + spring/nut/bellows cup assembly driven in (r, z) under turret -->
+        <!-- Structurally vertical wrist + spring/hex-nut/bellows suction cup driven in (r, z) under turret -->
         <body name="arm_ee" pos="0 0 0" gravcomp="1">
-          <joint name="arm_r" type="slide" axis="1 0 0" range="0.04 0.34" damping="12.0"/>
+          <joint name="arm_r" type="slide" axis="1 0 0" range="0.025 0.34" damping="12.0"/>
           <joint name="arm_z" type="slide" axis="0 0 1" range="-0.16 0.15" damping="12.0"/>
 
-          <!-- Slim dual-rail black anodized wrist bracket + central dark clevis (z_from_cup = 0.0365 .. 0.072) -->
-          <geom name="wrist_rail_l" type="box" pos="0 0.0108 -0.0138" size="0.0105 0.0024 0.0178"
-                material="mat_anodized" mass="0.02" contype="0" conaffinity="0"/>
-          <geom name="wrist_rail_r" type="box" pos="0 -0.0108 -0.0138" size="0.0105 0.0024 0.0178"
-                material="mat_anodized" mass="0.02" contype="0" conaffinity="0"/>
-          <geom name="wrist_clevis" type="box" pos="-0.001 0 -0.0138" size="0.0070 0.0098 0.0175"
-                material="mat_anodized" mass="0.02" contype="4" conaffinity="1"/>
-          <geom name="wrist_bolt_l" type="cylinder" pos="0 0.0148 -0.0235" euler="1.5708 0 0" size="0.0034 0.0020"
+          <!-- Official CAD end_link visual aligned so its (0,0,0) wrist pin meets forearm tip and flange sits at z=-0.0320 -->
+          <geom name="cad_end_link" type="mesh" mesh="mesh_end_link" pos="{WRIST_PIN_DX:.5f} 0.00000 {WRIST_PIN_DZ:.5f}"
+                material="mat_cad_arm" contype="0" conaffinity="0"/>
+          <geom name="wrist_clevis" type="box" pos="-0.002 0 -0.0138" size="0.0070 0.0098 0.0175"
+                rgba="0 0 0 0" mass="0.02" contype="4" conaffinity="1"/>
+          <geom name="wrist_pin_bolt" type="cylinder" pos="{WRIST_PIN_DX:.5f} 0.00000 {WRIST_PIN_DZ:.5f}" euler="1.5708 0 0"
+                size="0.00360 0.01650" material="mat_silver" contype="0" conaffinity="0"/>
+          <geom name="ee_fitting" type="cylinder" pos="0.00000 0.00000 -0.02750" size="0.00420 0.00420"
                 material="mat_silver" contype="0" conaffinity="0"/>
-          <geom name="wrist_bolt_r" type="cylinder" pos="0 -0.0148 -0.0235" euler="1.5708 0 0" size="0.0034 0.0020"
-                material="mat_silver" contype="0" conaffinity="0"/>
-          <geom name="wrist_brass_block" type="box" pos="-0.0080 0 -0.0235" size="0.0016 0.0062 0.0022"
-                material="mat_brass" contype="0" conaffinity="0"/>
-
-          <!-- Center pneumatic fitting + subtle maroon collar + translucent tube -->
-          <geom name="ee_fitting" type="cylinder" pos="-0.005 0 -0.0125" size="0.0042 0.0042"
-                material="mat_silver" contype="0" conaffinity="0"/>
-          <geom name="ee_red_collar" type="cylinder" pos="-0.005 0 -0.0075" size="0.0038 0.0010"
-                material="mat_collar_red" contype="0" conaffinity="0"/>
-          <geom name="ee_tube" type="cylinder" pos="-0.005 0 0.0035" size="0.0026 0.0100"
-                material="mat_tube" contype="0" conaffinity="0"/>
 
           <!-- Silver exposed coil spring (z_from_cup = 0.020 .. 0.035 -> z_local = -0.048 .. -0.033) -->
 {spring_xml}
@@ -710,66 +645,34 @@ def build_mjcf(cfg=None):
 
 {hex_nut_xml}
 
-            <!-- Stepped cool translucent silicone bellows cup + subtle contour rim rings -->
+            <!-- Translucent white dual-bellows silicone suction cup flush with cup_mouth_site at z=-0.0680 -->
             <geom name="cup_neck" type="cylinder" pos="0 0 -0.05680" size="0.00650 0.00230"
                   material="mat_cup" mass="0.01" contype="4" conaffinity="1"/>
             <geom name="cup_bellows" type="cylinder" pos="0 0 -0.06130" size="0.00900 0.00230"
                   material="mat_cup" mass="0.01" contype="4" conaffinity="1"/>
-            <geom name="cup_bellows_rim" type="cylinder" pos="0 0 -0.06130" size="0.00920 0.00055"
+            <geom name="cup_bellows_rim" type="cylinder" pos="0 0 -0.06130" size="0.00940 0.00055"
                   material="mat_cup_rim" mass="0.001" contype="0" conaffinity="0"/>
             <geom name="cup_mouth" type="cylinder" pos="0 0 -0.06575" size="0.01100 0.00225"
                   material="mat_cup" mass="0.02" friction="0.02 0.001 0.0001" condim="4"
                   contype="4" conaffinity="1" solimp="0.95 0.99 0.001" solref="0.01 1"/>
-            <geom name="cup_mouth_rim" type="cylinder" pos="0 0 -0.06720" size="0.01120 0.00055"
+            <geom name="cup_mouth_rim" type="cylinder" pos="0 0 -0.06720" size="0.01140 0.00055"
                   material="mat_cup_rim" mass="0.001" contype="0" conaffinity="0"/>
             <site name="cup_mouth_site" pos="0 0 -0.06800" size="0.002" rgba="0 0 0 0"/>
           </body>
         </body>
 
-        <!-- Visual 4-bar linkage struts synced to arm_ee wrist pin via exact analytical IK -->
-        <body name="arm_upper" pos="0 0 {ARM_SHOULDER_DZ:.5f}" gravcomp="1">
-          <joint name="arm_sh" type="hinge" axis="0 1 0" range="-2.45 0.85" damping="1.0"/>
+        <!-- Official CAD 4-bar upper & forearm visual links synced via exact analytical IK -->
+        <body name="arm_upper" pos="{ARM_SHOULDER_DX:.5f} 0.00000 {ARM_SHOULDER_DZ:.5f}" gravcomp="1">
+          <joint name="arm_sh" type="hinge" axis="0 1 0" range="-2.80 1.20" damping="1.0"/>
+          <geom name="cad_motor2" type="mesh" mesh="mesh_motor2" pos="0.00000 0.00000 0.00000"
+                euler="0 {ARM_M2_MESH_PITCH:.5f} 0" material="mat_cad_arm" mass="0.001" contype="0" conaffinity="0"/>
+          <geom name="el_axle_bolt" type="cylinder" pos="{ARM_L1:.5f} 0.00000 0.00000" euler="1.5708 0 0"
+                size="0.00380 0.02800" material="mat_silver" contype="0" conaffinity="0"/>
 
-          <!-- Twin parallel black anodized upper struts + upper parallel link bar + silver pivot bolts -->
-          <geom name="upper_strut_l" type="box" pos="0.0775 0.022 0" size="0.082 0.0025 0.010"
-                material="mat_anodized" mass="0.001" contype="0" conaffinity="0"/>
-          <geom name="upper_strut_r" type="box" pos="0.0775 -0.022 0" size="0.082 0.0025 0.010"
-                material="mat_anodized" mass="0.001" contype="0" conaffinity="0"/>
-          <geom name="upper_link_l" type="box" pos="0.0775 0.017 0.024" size="0.078 0.0022 0.0042"
-                material="mat_anodized" mass="0.001" contype="0" conaffinity="0"/>
-          <geom name="upper_link_r" type="box" pos="0.0775 -0.017 0.024" size="0.078 0.0022 0.0042"
-                material="mat_anodized" mass="0.001" contype="0" conaffinity="0"/>
-          <geom name="upper_spacer_1" type="cylinder" pos="0.055 0 0" euler="1.5708 0 0" size="0.0025 0.022"
-                material="mat_silver" contype="0" conaffinity="0"/>
-          <geom name="upper_spacer_2" type="cylinder" pos="0.110 0 0" euler="1.5708 0 0" size="0.0025 0.022"
-                material="mat_silver" contype="0" conaffinity="0"/>
-          <geom name="sh_pivot_bolt_l" type="cylinder" pos="0 0.029 0" euler="1.5708 0 0" size="0.0042 0.003"
-                material="mat_silver" contype="0" conaffinity="0"/>
-          <geom name="sh_pivot_bolt_r" type="cylinder" pos="0 -0.029 0" euler="1.5708 0 0" size="0.0042 0.003"
-                material="mat_silver" contype="0" conaffinity="0"/>
-          <geom name="el_pivot_bolt_l" type="cylinder" pos="{ARM_L1:.5f} 0.027 0" euler="1.5708 0 0" size="0.0042 0.003"
-                material="mat_silver" contype="0" conaffinity="0"/>
-          <geom name="el_pivot_bolt_r" type="cylinder" pos="{ARM_L1:.5f} -0.027 0" euler="1.5708 0 0" size="0.0042 0.003"
-                material="mat_silver" contype="0" conaffinity="0"/>
-
-          <body name="arm_forearm" pos="{ARM_L1:.5f} 0 0" gravcomp="1">
-            <joint name="arm_el" type="hinge" axis="0 1 0" range="0.10 2.85" damping="1.0"/>
-
-            <!-- Twin parallel black forearm bars + parallel linkage rod + air tube -->
-            <geom name="forearm_bar_l" type="box" pos="0.0825 0.017 0" size="0.087 0.0025 0.0085"
-                  material="mat_anodized" mass="0.001" contype="0" conaffinity="0"/>
-            <geom name="forearm_bar_r" type="box" pos="0.0825 -0.017 0" size="0.087 0.0025 0.0085"
-                  material="mat_anodized" mass="0.001" contype="0" conaffinity="0"/>
-            <geom name="forearm_link_l" type="box" pos="0.0825 0.012 0.019" size="0.082 0.0020 0.0038"
-                  material="mat_anodized" mass="0.001" contype="0" conaffinity="0"/>
-            <geom name="forearm_link_r" type="box" pos="0.0825 -0.012 0.019" size="0.082 0.0020 0.0038"
-                  material="mat_anodized" mass="0.001" contype="0" conaffinity="0"/>
-            <geom name="forearm_bolt_1" type="cylinder" pos="0.055 0 0" euler="1.5708 0 0" size="0.0024 0.020"
-                  material="mat_silver" contype="0" conaffinity="0"/>
-            <geom name="forearm_bolt_2" type="cylinder" pos="0.115 0 0" euler="1.5708 0 0" size="0.0024 0.020"
-                  material="mat_silver" contype="0" conaffinity="0"/>
-            <geom name="forearm_air_tube" type="capsule" fromto="0.010 0 -0.012 0.155 0 -0.012" size="0.0024"
-                  material="mat_tube" contype="0" conaffinity="0"/>
+          <body name="arm_forearm" pos="{ARM_L1:.5f} 0.00000 0.00000" gravcomp="1">
+            <joint name="arm_el" type="hinge" axis="0 1 0" range="0.05 3.00" damping="1.0"/>
+            <geom name="cad_motor3" type="mesh" mesh="mesh_motor3" pos="0.00000 0.00000 0.00000"
+                  euler="0 {ARM_M3_MESH_PITCH:.5f} 0" material="mat_cad_arm" mass="0.001" contype="0" conaffinity="0"/>
           </body>
         </body>
       </body>
@@ -787,12 +690,12 @@ def build_mjcf(cfg=None):
     <position name="act_car_y" joint="car_y" kp="450" kv="45" ctrlrange="-3.0 3.0"/>
     <position name="act_car_yaw" joint="car_yaw" kp="180" kv="22" ctrlrange="-100 100"/>
     <position name="act_arm_yaw" joint="arm_yaw" kp="120" kv="8.0" ctrlrange="-1.57 1.57" forcerange="-3.0 3.0"/>
-    <position name="act_arm_r" joint="arm_r" kp="900" kv="45.0" ctrlrange="0.04 0.34" forcerange="-8.0 8.0"/>
+    <position name="act_arm_r" joint="arm_r" kp="900" kv="45.0" ctrlrange="0.025 0.34" forcerange="-8.0 8.0"/>
     <position name="act_arm_z" joint="arm_z" kp="900" kv="45.0" ctrlrange="-0.16 0.15" forcerange="-2.2 2.2"/>
   </actuator>
 
   <keyframe>
-    <key name="init" qpos="{car_x:.5f} {car_y:.5f} {car_yaw_rad:.5f} {q_yaw:.6f} {r_w:.6f} {z_rel:.6f} 0.00000 {q_sh:.6f} {q_el:.6f}{' ' + ' '.join(block_qpos_parts) if block_qpos_parts else ''}"/>
+    <key name="init" qpos="{car_x:.5f} {car_y:.5f} {car_yaw_rad:.5f} {q_yaw:.6f} {r_w:.6f} {z_rel:.6f} 0.00000 {q_sh:.6f} {q_el:.6f}{' ' + ' '.join(extra_qpos_parts) if extra_qpos_parts else ''}"/>
   </keyframe>
 </mujoco>'''
     return xml

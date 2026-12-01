@@ -19,7 +19,7 @@ from sim_engine import SimEngine, configure_mujoco_gl  # noqa: E402
 
 configure_mujoco_gl()
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 WEB_UI_PATH = HERE / "web_ui.html"
 
 
@@ -62,9 +62,9 @@ class SimRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):
             pass
 
-    def _send_json(self, status, payload):
+    def _send_json(self, status, payload, extra_headers=None):
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self._send_bytes(status, raw, "application/json; charset=utf-8")
+        self._send_bytes(status, raw, "application/json; charset=utf-8", extra_headers=extra_headers)
 
     def _read_json_body(self):
         try:
@@ -112,13 +112,31 @@ class SimRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/agent/observation":
-                obs = engine.get_agent_observation()
+                obs = engine.get_agent_observation(count_call=True)
+                if isinstance(obs, dict) and obs.get("_http_status") == 409:
+                    resp = {k: v for k, v in obs.items() if k != "_http_status"}
+                    self._send_json(409, resp)
+                    return
                 self._send_json(200, obs if isinstance(obs, dict) else {})
                 return
 
             if path == "/api/eval/status":
                 ev = engine.get_eval_status()
                 self._send_json(200, ev if isinstance(ev, dict) else {})
+                return
+
+            if path == "/api/scene/export":
+                cfg = engine.export_scene_config()
+                task_slug = str(cfg.get("task") or cfg.get("preset") or "scene").replace('"', "")
+                seed_val = cfg.get("seed", 2026)
+                fname = f"{task_slug}_seed{seed_val}.json"
+                raw = json.dumps(cfg, indent=2, ensure_ascii=False).encode("utf-8")
+                self._send_bytes(
+                    200,
+                    raw,
+                    "application/json; charset=utf-8",
+                    extra_headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+                )
                 return
 
             if path == "/api/frame.yuy2":
@@ -182,6 +200,9 @@ class SimRequestHandler(BaseHTTPRequestHandler):
                 wz = float(body.get("wz", 0.0))
                 ttl_s = float(body.get("ttl_s", 0.45))
                 res = engine.set_cmd_vel(vx, wz, ttl_s=ttl_s)
+                if isinstance(res, dict) and res.get("_http_status") == 409:
+                    self._send_json(409, {k: v for k, v in res.items() if k != "_http_status"})
+                    return
                 out = {"ok": True, "vx": vx, "wz": wz, "ttl_s": ttl_s}
                 if isinstance(res, dict):
                     out.update(res)
@@ -198,6 +219,9 @@ class SimRequestHandler(BaseHTTPRequestHandler):
                 wait = bool(body.get("wait", False))
                 timeout_s = float(body.get("timeout_s", 4.0))
                 res = engine.set_arm_position(x, y, z, wait=wait, timeout_s=timeout_s)
+                if isinstance(res, dict) and res.get("_http_status") == 409:
+                    self._send_json(409, {k: v for k, v in res.items() if k != "_http_status"})
+                    return
                 out = {"ok": True, "x": x, "y": y, "z": z, "wait": wait}
                 if isinstance(res, dict):
                     out.update(res)
@@ -209,10 +233,29 @@ class SimRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/pump":
                 on = bool(body.get("on", False))
                 res = engine.set_pump(on)
+                if isinstance(res, dict) and res.get("_http_status") == 409:
+                    self._send_json(409, {k: v for k, v in res.items() if k != "_http_status"})
+                    return
                 out = {"ok": True, "pump_on": on}
                 if isinstance(res, dict):
                     out.update(res)
                 self._send_json(200, out)
+                return
+
+            if path == "/api/scene/import":
+                state = engine.import_scene_config(body, base_dir=HERE)
+                cfg = state.get("scene_config", state) if isinstance(state, dict) else {}
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "task": cfg.get("task", cfg.get("preset")),
+                        "seed": state.get("seed"),
+                        "tag": state.get("tag", ""),
+                        "episode_dir": state.get("episode_dir"),
+                        "scene_config": cfg,
+                    },
+                )
                 return
 
             if path == "/api/scene/config":
@@ -245,9 +288,27 @@ class SimRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/eval/reset":
                 task = body.get("task") or body.get("preset") or body.get("name")
                 seed = body.get("seed")
+                tag = body.get("tag")
                 expose_vac = body.get("expose_vacuum_sensor")
-                ev = engine.eval_reset(task=task, seed=seed, expose_vacuum_sensor=expose_vac)
-                self._send_json(200, {"ok": True, "task": ev.get("task"), "seed": ev.get("seed"), "eval": ev})
+                expose_tactile = body.get("expose_tactile_stall")
+                ev = engine.eval_reset(
+                    task=task,
+                    seed=seed,
+                    tag=tag,
+                    expose_vacuum_sensor=expose_vac,
+                    expose_tactile_stall=expose_tactile,
+                )
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "task": ev.get("task"),
+                        "seed": ev.get("seed"),
+                        "tag": ev.get("tag", ""),
+                        "episode_dir": ev.get("episode_dir"),
+                        "eval": ev,
+                    },
+                )
                 return
 
             if path == "/api/blocks/batch":
@@ -300,20 +361,28 @@ def start_server(
     port=8765,
     preset="yellow_green_cubes",
     pitch_deg=None,
+    config_path=None,
     seed=2026,
+    tag="",
     headless=False,
     expose_vacuum_sensor=False,
+    expose_tactile_stall=False,
     enable_perceive_overlay=False,
+    record_dir=None,
     run_engine_in_background=True,
 ):
     """Create SimEngine + SimHTTPServer; HTTP serves in background thread."""
     engine = SimEngine(
         preset=preset,
         pitch_deg=pitch_deg,
+        config_path=config_path,
         seed=seed,
+        tag=tag,
         headless=headless,
         expose_vacuum_sensor=expose_vacuum_sensor,
+        expose_tactile_stall=expose_tactile_stall,
         enable_perceive_overlay=enable_perceive_overlay,
+        record_dir=record_dir,
     )
     if run_engine_in_background:
         engine.start()
@@ -330,21 +399,27 @@ def start_server(
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Crobot MuJoCo 4.0 Simulation & Benchmark Server")
+    parser = argparse.ArgumentParser(description="Crobot MuJoCo 4.0 Simulation & Benchmark Server (v2)")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
-    parser.add_argument("--preset", default="red3_gray2", help="Initial scene preset")
-    parser.add_argument("--task", default=None, help="Alias for --preset (e.g. bench_l1_arm_pick .. bench_l5_stack_blocks)")
+    parser.add_argument("--preset", default="bench_l1_arm_pick", help="Initial scene preset")
+    parser.add_argument("--task", default=None, help="Alias for --preset (e.g. bench_l1_arm_pick .. bench_l6_dual_sort)")
+    parser.add_argument("--config", default=None, help="Load complete declarative JSON/YAML scene config file")
     parser.add_argument("--seed", type=int, default=2026, help="Deterministic RNG seed (default: 2026)")
+    parser.add_argument("--tag", default="", help="Run tag for episode recording directory")
     parser.add_argument("--pitch", type=float, default=None, help="Initial camera pitch in degrees")
     parser.add_argument("--headless", action="store_true", help="Headless mode (no browser, skip 3rd-person view)")
     parser.add_argument("--no-browser", action="store_true", help="Do not open Web UI in browser")
+    parser.add_argument("--record-dir", default=str(HERE / "episodes"), help="Directory for automatic episode recording (default: ./episodes)")
+    parser.add_argument("--no-record", action="store_true", help="Disable automatic episode trajectory recording")
     parser.add_argument("--expose-vacuum-sensor", action="store_true", help="Include vacuum_sealed in /api/agent/observation")
+    parser.add_argument("--expose-tactile-stall", action="store_true", help="Expose block-contact tactile stall & encoder feedback (default: False)")
     parser.add_argument("--enable-perceive-overlay", action="store_true", help="Enable optional live perceive_cup telemetry")
     args = parser.parse_args(argv)
 
     chosen_preset = args.task if args.task else args.preset
     headless = bool(args.headless)
+    record_dir = None if args.no_record else args.record_dir
 
     # HTTP server runs in background thread; MuJoCo + OpenGL run on MAIN thread (macOS/Linux/Windows safe)
     httpd, engine = start_server(
@@ -352,10 +427,14 @@ def main(argv=None):
         port=args.port,
         preset=chosen_preset,
         pitch_deg=args.pitch,
+        config_path=args.config,
         seed=args.seed,
+        tag=args.tag,
         headless=headless,
         expose_vacuum_sensor=args.expose_vacuum_sensor,
+        expose_tactile_stall=args.expose_tactile_stall,
         enable_perceive_overlay=args.enable_perceive_overlay,
+        record_dir=record_dir,
         run_engine_in_background=False,
     )
     actual_port = httpd.server_address[1]
@@ -372,9 +451,10 @@ def main(argv=None):
     def _post_ready():
         try:
             engine.wait_ready(timeout=20.0)
+            h = engine.get_health()
             print(
                 f"[ros2car_sim] Web UI & API listening on {url} "
-                f"(preset={chosen_preset}, seed={args.seed}, headless={headless})",
+                f"(task={h.get('task')}, seed={h.get('seed')}, headless={headless}, recording={h.get('recording')})",
                 flush=True,
             )
             if not headless and not args.no_browser:

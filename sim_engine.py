@@ -36,6 +36,7 @@ configure_mujoco_gl()
 
 import mujoco  # noqa: E402
 
+from episode_recorder import EpisodeRecorder  # noqa: E402
 from model_builder import (  # noqa: E402
     ARM_X_BASE_M,
     ARM_X_REF,
@@ -53,13 +54,16 @@ from model_builder import (  # noqa: E402
     build_mjcf,
     cam_head_quat_for_pitch,
     camera_quat_for_pitch,
+    load_mesh_assets,
     local_m_to_arm_cmd,
 )
 from scene_presets import (  # noqa: E402
     BENCHMARK_TASKS,
+    DEFAULT_EVAL_RULES,
     PRESETS,
     generate_batch_blocks,
     get_preset,
+    load_config_file,
     normalize_scene_config,
     randomize_blocks_in_range,
 )
@@ -70,11 +74,11 @@ TP_WIDTH = 800
 TP_HEIGHT = 600
 
 ORBIT_PRESETS = {
-    "iso": {"azimuth": 132.0, "elevation": -24.0, "distance": 0.84, "lookat": [0.18, 0.0, 0.09]},
-    "side": {"azimuth": 90.0, "elevation": -16.0, "distance": 0.85, "lookat": [0.12, 0.0, 0.11]},
+    "iso": {"azimuth": 132.0, "elevation": -22.0, "distance": 0.92, "lookat": [0.16, 0.0, 0.14]},
+    "side": {"azimuth": 90.0, "elevation": -14.0, "distance": 0.92, "lookat": [0.12, 0.0, 0.15]},
     "top": {"azimuth": 90.0, "elevation": -86.0, "distance": 1.05, "lookat": [0.18, 0.0, 0.02]},
-    "front": {"azimuth": 180.0, "elevation": -20.0, "distance": 0.85, "lookat": [0.12, 0.0, 0.11]},
-    "close": {"azimuth": 128.0, "elevation": -18.0, "distance": 0.56, "lookat": [0.06, 0.0, 0.12]},
+    "front": {"azimuth": 180.0, "elevation": -18.0, "distance": 0.92, "lookat": [0.12, 0.0, 0.15]},
+    "close": {"azimuth": 128.0, "elevation": -16.0, "distance": 0.64, "lookat": [0.06, 0.0, 0.16]},
 }
 
 _US_RAY_ANGLES_RAD = tuple(math.radians(deg) for deg in (-6.0, -3.0, 0.0, 3.0, 6.0))
@@ -166,8 +170,11 @@ def _resolve_sim_ids(model):
             raise RuntimeError(f"missing MuJoCo actuator '{name}'")
         act_ids[name] = aid
 
-    first_blk_jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, "j_block_0")
-    n_robot_qpos = int(model.jnt_qposadr[first_blk_jid]) if first_blk_jid >= 0 else int(model.nq)
+    n_robot_qpos = int(model.nq)
+    for jname in ("j_block_0", "j_target_0"):
+        jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, jname)
+        if jid >= 0:
+            n_robot_qpos = min(n_robot_qpos, int(model.jnt_qposadr[jid]))
 
     arm_collider_gids = set()
     for gname in ("cup_mouth", "cup_bellows", "cup_neck", "hex_nut", "wrist_clevis"):
@@ -326,7 +333,7 @@ def _apply_matte_texture_grain(model, cfg):
 
 
 class _PersistentOffscreenRenderer:
-    """Single-GLContext / reusable-MjrContext renderer eliminating OpenGL leak on preset swaps."""
+    """Single-GLContext / reusable-MjrContext renderer supporting static CAD STL meshes with zero leak."""
 
     def __init__(self, max_width=TP_WIDTH, max_height=TP_HEIGHT):
         self.max_width = int(max_width)
@@ -335,6 +342,7 @@ class _PersistentOffscreenRenderer:
         self._mjr = None
         self._shadow_size = None
         self._ntex_cap = 0
+        self._mesh_sig = None
         self._scene = None
         self._fp_buf = np.empty((FP_HEIGHT, FP_WIDTH, 3), dtype=np.uint8)
         self._tp_buf = np.empty((TP_HEIGHT, TP_WIDTH, 3), dtype=np.uint8)
@@ -347,11 +355,12 @@ class _PersistentOffscreenRenderer:
         self._gl.make_current()
 
         shadow_sz = int(model.vis.quality.shadowsize)
+        mesh_sig = (int(model.nmesh), int(model.nmeshvert), int(model.nmeshface))
         can_reuse = (
             self._mjr is not None
             and shadow_sz == self._shadow_size
             and int(model.ntex) <= self._ntex_cap
-            and int(model.nmesh) == 0
+            and mesh_sig == self._mesh_sig
             and int(model.nskin) == 0
         )
         if can_reuse:
@@ -367,8 +376,9 @@ class _PersistentOffscreenRenderer:
             self._mjr = mujoco.MjrContext(model, mujoco.mjtFontScale.mjFONTSCALE_150)
             self._shadow_size = shadow_sz
             self._ntex_cap = int(self._mjr.ntexture)
+            self._mesh_sig = mesh_sig
 
-        self._scene = mujoco.MjvScene(model, maxgeom=1200)
+        self._scene = mujoco.MjvScene(model, maxgeom=1600)
         self._fp_cam.type = mujoco.mjtCamera.mjCAMERA_FIXED
         self._fp_cam.fixedcamid = int(cam_id)
 
@@ -412,6 +422,7 @@ class _PersistentOffscreenRenderer:
             self._gl = None
         self._shadow_size = None
         self._ntex_cap = 0
+        self._mesh_sig = None
 
 
 class SimEngine:
@@ -422,20 +433,49 @@ class SimEngine:
         preset="yellow_green_cubes",
         pitch_deg=None,
         config=None,
+        config_path=None,
         seed=2026,
+        tag="",
         headless=False,
         expose_vacuum_sensor=False,
+        expose_tactile_stall=False,
         enable_perceive_overlay=False,
+        record_dir=None,
     ):
-        self._seed = int(seed if seed is not None else 2026)
         self._headless = bool(headless)
-        self._expose_vacuum_sensor = bool(expose_vacuum_sensor)
         self._enable_perceive_overlay = bool(enable_perceive_overlay)
+        self._recorder = EpisodeRecorder(record_dir)
 
-        base_cfg = get_preset(preset, seed=self._seed)
-        cfg = normalize_scene_config(config, base=base_cfg) if config else base_cfg
+        if config_path:
+            loaded = load_config_file(config_path, base_dir=Path(__file__).resolve().parent)
+            if seed is not None and seed != 2026:
+                loaded["seed"] = int(seed)
+            cfg = normalize_scene_config(config, base=loaded) if config else loaded
+        elif config is not None:
+            if isinstance(config, dict) and (config.get("preset") in PRESETS or config.get("task") in PRESETS):
+                cfg = normalize_scene_config(config, base=None)
+            else:
+                base_cfg = get_preset(preset, seed=seed)
+                cfg = normalize_scene_config(config, base=base_cfg)
+        else:
+            cfg = get_preset(preset, seed=seed)
+
+        self._seed = int(cfg.get("seed", seed if seed is not None else 2026))
+        cfg["seed"] = self._seed
+        self._tag = str(tag if tag else cfg.get("tag", "")).strip()
+        cfg["tag"] = self._tag
+
         if pitch_deg is not None:
             cfg = normalize_scene_config({"camera_pitch_deg": pitch_deg}, base=cfg)
+
+        er = cfg.setdefault("eval_rules", copy.deepcopy(DEFAULT_EVAL_RULES))
+        if expose_vacuum_sensor:
+            er["expose_vacuum_sensor"] = True
+        if expose_tactile_stall:
+            er["expose_tactile_stall"] = True
+        self._expose_vacuum_sensor = bool(er.get("expose_vacuum_sensor", False))
+        self._expose_tactile_stall = bool(er.get("expose_tactile_stall", False))
+
         self._base_scene_config = copy.deepcopy(cfg)
         self._scene_config = copy.deepcopy(cfg)
 
@@ -459,6 +499,15 @@ class SimEngine:
         self._state = {}
         self._agent_obs = {}
         self._eval_status = {}
+
+        # Episode accounting & strict termination lock (guarded by self._lock)
+        self._ep_observe_count = 0
+        self._ep_action_count = 0
+        self._ep_wall_start_t = time.monotonic()
+        self._ep_wall_end_t = None
+        self._ep_terminated = False
+        self._ep_failed_reason = None
+        self._ep_success = False
 
         # Orbit camera state (guarded by thread / self._lock for snapshots)
         self._orbit = {
@@ -523,8 +572,12 @@ class SimEngine:
                 "frame_seq": int(self._frame_seq),
                 "fps": float(self._state.get("fps", 0.0)),
                 "preset": self._scene_config.get("preset", "custom"),
+                "task": self._scene_config.get("task", self._scene_config.get("preset", "custom")),
                 "seed": int(self._seed),
+                "tag": self._tag,
                 "headless": bool(self._headless),
+                "recording": bool(self._recorder.enabled),
+                "episode_dir": self._recorder.episode_dir,
                 "error": self._error,
             }
 
@@ -532,18 +585,177 @@ class SimEngine:
         with self._lock:
             return copy.deepcopy(self._state)
 
-    def get_agent_observation(self):
-        """Anti-cheat observation for evaluated agents (never leaks block coords or ground-truth odom)."""
+    def _current_wall_time_locked(self):
+        end_t = self._ep_wall_end_t if self._ep_wall_end_t is not None else time.monotonic()
+        return max(0.0, float(end_t - self._ep_wall_start_t))
+
+    def _lock_veto_locked(self, reason):
+        if self._ep_terminated or self._ep_success:
+            return
+        self._ep_terminated = True
+        self._ep_failed_reason = str(reason)
+        self._ep_wall_end_t = time.monotonic()
+        if isinstance(self._eval_status, dict):
+            self._eval_status["terminated"] = True
+            self._eval_status["failed_reason"] = str(reason)
+            self._eval_status["success"] = False
+            self._eval_status["strict_score"] = 0
+            self._eval_status["spl_score"] = 0.0
+            self._eval_status["wall_time_s"] = round(self._current_wall_time_locked(), 3)
+            if isinstance(self._eval_status.get("stage_detail"), dict):
+                self._eval_status["stage_detail"]["reason"] = str(reason)
+
+    def _gate_agent_call(self, kind):
+        """Enforce strict_veto termination, max_calls budget, and max_wall_s timeout.
+
+        Returns `(allowed: bool, rejected_dict_or_None)`.
+        """
+        flush_eval = None
+        flush_cfg = None
+        with self._lock:
+            er = self._scene_config.get("eval_rules") or DEFAULT_EVAL_RULES
+            strict_veto = bool(er.get("strict_veto", False))
+            max_calls = int(er.get("max_calls", 64))
+            max_wall_s = float(er.get("max_wall_s", 600.0))
+
+            if self._ep_terminated and not self._ep_success:
+                return False, {
+                    "ok": False,
+                    "terminated": True,
+                    "failed_reason": self._ep_failed_reason,
+                    "strict_score": 0,
+                    "spl_score": 0.0,
+                    "_http_status": 409,
+                }
+
+            if strict_veto and not self._ep_success:
+                wall_now = self._current_wall_time_locked()
+                if wall_now > max_wall_s:
+                    self._lock_veto_locked("TIMEOUT")
+                    flush_eval = copy.deepcopy(self._eval_status)
+                    flush_cfg = copy.deepcopy(self._scene_config)
+                elif (self._ep_observe_count + self._ep_action_count) >= max_calls:
+                    self._lock_veto_locked("BUDGET_EXCEEDED")
+                    flush_eval = copy.deepcopy(self._eval_status)
+                    flush_cfg = copy.deepcopy(self._scene_config)
+
+            if flush_eval is not None:
+                reason = self._ep_failed_reason
+            else:
+                if kind == "observe":
+                    self._ep_observe_count += 1
+                else:
+                    self._ep_action_count += 1
+                total = self._ep_observe_count + self._ep_action_count
+                if isinstance(self._eval_status, dict):
+                    self._eval_status["observe_count"] = int(self._ep_observe_count)
+                    self._eval_status["action_count"] = int(self._ep_action_count)
+                    self._eval_status["total_calls"] = int(total)
+                if isinstance(self._agent_obs, dict):
+                    self._agent_obs["action_count"] = int(self._ep_action_count)
+                    self._agent_obs["total_calls"] = int(total)
+                return True, None
+
+        self._recorder.update_final_eval(flush_eval, config_snapshot=flush_cfg)
+        self._cmd_queue.put(("sync_veto", reason, None))
+        return False, {
+            "ok": False,
+            "terminated": True,
+            "failed_reason": reason,
+            "strict_score": 0,
+            "spl_score": 0.0,
+            "_http_status": 409,
+        }
+
+    def _record_agent_step(self, endpoint, req_data, before_png=None, after_png=None):
+        if not self._recorder.enabled:
+            return
+        with self._lock:
+            wall_s = self._current_wall_time_locked()
+            sim_s = float(self._eval_status.get("sim_time_s", 0.0))
+            obs = copy.deepcopy(self._agent_obs)
+            if not self._expose_vacuum_sensor:
+                obs.pop("vacuum_sealed", None)
+            ev = copy.deepcopy(self._eval_status)
+            term = bool(self._ep_terminated)
+            reason = self._ep_failed_reason
+            cfg_snap = copy.deepcopy(self._scene_config)
+        self._recorder.record_step(
+            wall_time_s=wall_s,
+            sim_time_s=sim_s,
+            endpoint=endpoint,
+            request_data=req_data,
+            agent_obs=obs,
+            eval_status=ev,
+            terminated=term,
+            failed_reason=reason,
+            config_snapshot=cfg_snap,
+            before_png=before_png,
+            after_png=after_png,
+        )
+
+    def get_agent_observation(self, count_call=True):
+        """Anti-cheat observation for evaluated agents (never leaks block coords, odom, or block tactile stall)."""
+        if count_call:
+            allowed, rejected = self._gate_agent_call("observe")
+            if not allowed:
+                return rejected
         with self._lock:
             obs = copy.deepcopy(self._agent_obs)
             if not self._expose_vacuum_sensor:
                 obs.pop("vacuum_sealed", None)
-            return obs
+        if count_call:
+            self._record_agent_step("GET /api/agent/observation", {}, before_png=None, after_png=None)
+        return obs
 
     def get_eval_status(self):
-        """Judge-only benchmark status with milestones, success verdict, and full ground-truth state."""
+        """Judge-only benchmark status with strict_score, spl_score, veto state, and full ground-truth state."""
+        flush_eval = None
+        flush_cfg = None
         with self._lock:
-            return copy.deepcopy(self._eval_status)
+            er = self._scene_config.get("eval_rules") or DEFAULT_EVAL_RULES
+            if (
+                bool(er.get("strict_veto", False))
+                and not self._ep_terminated
+                and not self._ep_success
+                and self._current_wall_time_locked() > float(er.get("max_wall_s", 600.0))
+            ):
+                self._lock_veto_locked("TIMEOUT")
+                flush_eval = copy.deepcopy(self._eval_status)
+                flush_cfg = copy.deepcopy(self._scene_config)
+            ev = copy.deepcopy(self._eval_status)
+            if isinstance(ev, dict):
+                ev["wall_time_s"] = round(self._current_wall_time_locked(), 3)
+                ev["observe_count"] = int(self._ep_observe_count)
+                ev["action_count"] = int(self._ep_action_count)
+                ev["total_calls"] = int(self._ep_observe_count + self._ep_action_count)
+                ev["episode_dir"] = self._recorder.episode_dir
+        if flush_eval is not None:
+            self._recorder.update_final_eval(flush_eval, config_snapshot=flush_cfg)
+            self._cmd_queue.put(("sync_veto", "TIMEOUT", None))
+        return ev
+
+    def export_scene_config(self):
+        """Export complete declarative scene + noise + eval_rules JSON config snapshot."""
+        with self._lock:
+            cfg = copy.deepcopy(self._scene_config)
+            cfg["seed"] = int(self._seed)
+            cfg["tag"] = self._tag
+            cfg["task"] = str(cfg.get("task") or cfg.get("preset") or "custom")
+            er = cfg.setdefault("eval_rules", copy.deepcopy(DEFAULT_EVAL_RULES))
+            er["expose_vacuum_sensor"] = bool(self._expose_vacuum_sensor)
+            er["expose_tactile_stall"] = bool(self._expose_tactile_stall)
+            return cfg
+
+    def import_scene_config(self, config_or_path, base_dir=None):
+        """Atomically validate, load, and rebuild from a declarative config dict or file path."""
+        evt = threading.Event()
+        res_box = {}
+        self._cmd_queue.put(("import_config", (copy.deepcopy(config_or_path), base_dir, res_box), evt))
+        evt.wait(timeout=10.0)
+        if "error" in res_box:
+            raise ValueError(res_box["error"])
+        return self.get_state()
 
     def get_frame_yuy2(self):
         with self._lock:
@@ -567,59 +779,108 @@ class SimEngine:
         vx_c = _clamp(vx, -0.8, 0.8)
         wz_c = _clamp(wz, -3.5, 3.5)
         ttl_c = _clamp(ttl_s, 0.01, 5.0)
-        self._cmd_queue.put(("cmd_vel", (vx_c, wz_c, ttl_c), None))
+        is_nonzero = abs(vx_c) > 1e-6 or abs(wz_c) > 1e-6
+        if is_nonzero:
+            allowed, rejected = self._gate_agent_call("cmd_vel")
+            if not allowed:
+                return rejected
+        before_png = self.get_frame_png() if (is_nonzero and self._recorder.enabled) else None
+        evt = threading.Event() if (is_nonzero and self._recorder.enabled) else None
+        self._cmd_queue.put(("cmd_vel", (vx_c, wz_c, ttl_c), evt))
+        if evt is not None:
+            evt.wait(timeout=0.5)
+            after_png = self.get_frame_png()
+            self._record_agent_step(
+                "POST /api/cmd_vel",
+                {"vx": round(vx_c, 4), "wz": round(wz_c, 4), "ttl_s": round(ttl_c, 3)},
+                before_png=before_png,
+                after_png=after_png,
+            )
         return {"ok": True, "vx": round(vx_c, 4), "wz": round(wz_c, 4), "ttl_s": round(ttl_c, 3)}
 
     def set_arm_position(self, x, y, z, wait=False, timeout_s=4.0):
+        allowed, rejected = self._gate_agent_call("arm_position")
+        if not allowed:
+            return rejected
         tx = _clamp(x, 100.0, 300.0)
         ty = _clamp(y, -40.0, 40.0)
         tz = _clamp(z, 0.0, 140.0)
+        before_png = self.get_frame_png() if self._recorder.enabled else None
         evt = threading.Event() if wait else None
         res_box = {}
         self._cmd_queue.put(("arm_pos", (tx, ty, tz, res_box), evt))
+        cmd_list = [round(tx, 2), round(ty, 2), round(tz, 2)]
         if wait and evt is not None:
             completed = evt.wait(timeout=max(0.1, float(timeout_s)))
             with self._lock:
-                actual = list(self._state.get("arm_actual_xyz", [tx, ty, tz]))
+                true_actual = list(self._state.get("arm_actual_xyz", cmd_list))
+                expose_tactile = bool(self._expose_tactile_stall)
             if not completed:
-                return {
+                out = {
                     "ok": True,
                     "arrived": False,
                     "stalled": True,
                     "stall_reason": "timeout",
-                    "arm_cmd_xyz": [round(tx, 2), round(ty, 2), round(tz, 2)],
-                    "arm_actual_xyz": actual,
+                    "arm_cmd_xyz": cmd_list,
+                    "arm_actual_xyz": true_actual if expose_tactile else cmd_list,
                 }
-            arrived = bool(res_box.get("arrived", True))
-            stalled = bool(res_box.get("stalled", not arrived))
-            stall_reason = res_box.get("stall_reason")
-            out = {
-                "ok": True,
-                "arrived": arrived,
-                "stalled": stalled,
-                "stall_reason": stall_reason,
-                "arm_cmd_xyz": [round(tx, 2), round(ty, 2), round(tz, 2)],
-                "arm_actual_xyz": actual,
-            }
+            else:
+                arrived = bool(res_box.get("arrived", True))
+                stalled = bool(res_box.get("stalled", not arrived))
+                stall_reason = res_box.get("stall_reason")
+                out = {
+                    "ok": True,
+                    "arrived": arrived,
+                    "stalled": stalled,
+                    "stall_reason": stall_reason,
+                    "arm_cmd_xyz": cmd_list,
+                    "arm_actual_xyz": true_actual if expose_tactile else cmd_list,
+                }
+            after_png = self.get_frame_png() if self._recorder.enabled else None
+            self._record_agent_step(
+                "POST /api/arm_position",
+                {"x": cmd_list[0], "y": cmd_list[1], "z": cmd_list[2], "wait": True},
+                before_png=before_png,
+                after_png=after_png,
+            )
             return out
+        after_png = self.get_frame_png() if self._recorder.enabled else None
+        self._record_agent_step(
+            "POST /api/arm_position",
+            {"x": cmd_list[0], "y": cmd_list[1], "z": cmd_list[2], "wait": False},
+            before_png=before_png,
+            after_png=after_png,
+        )
         return {
             "ok": True,
             "arrived": False,
             "stalled": False,
             "stall_reason": None,
-            "arm_cmd_xyz": [round(tx, 2), round(ty, 2), round(tz, 2)],
+            "arm_cmd_xyz": cmd_list,
         }
 
     def set_pump(self, on):
+        allowed, rejected = self._gate_agent_call("pump")
+        if not allowed:
+            return rejected
+        before_png = self.get_frame_png() if self._recorder.enabled else None
         evt = threading.Event()
         self._cmd_queue.put(("pump", bool(on), evt))
         evt.wait(timeout=1.5)
         with self._lock:
-            return {
+            out = {
                 "ok": True,
                 "pump_on": bool(self._state.get("pump_on", False)),
                 "attached_block": self._state.get("attached_block"),
             }
+        after_png = self.get_frame_png() if self._recorder.enabled else None
+        self._record_agent_step(
+            "POST /api/pump",
+            {"on": bool(on)},
+            before_png=before_png,
+            after_png=after_png,
+        )
+        return out
 
     def update_scene_config(self, partial_cfg):
         evt = threading.Event()
@@ -650,10 +911,12 @@ class SimEngine:
             raise ValueError(res_box["error"])
         return self.get_state()
 
-    def eval_reset(self, task=None, seed=None, expose_vacuum_sensor=None):
+    def eval_reset(self, task=None, seed=None, tag=None, expose_vacuum_sensor=None, expose_tactile_stall=None):
         evt = threading.Event()
         res_box = {}
-        self._cmd_queue.put(("eval_reset", (task, seed, expose_vacuum_sensor, res_box), evt))
+        self._cmd_queue.put(
+            ("eval_reset", (task, seed, tag, expose_vacuum_sensor, expose_tactile_stall, res_box), evt)
+        )
         evt.wait(timeout=8.0)
         if "error" in res_box:
             raise ValueError(res_box["error"])
@@ -698,6 +961,7 @@ class SimEngine:
         try:
             self._init_context(ctx, self._scene_config, reset_pose=True, reset_episode=True)
             self._render_and_publish(ctx, fps=20.0, force_perceive=True)
+            self._start_episode_recording_from_ctx(ctx)
             with self._lock:
                 self._running = True
             self._ready_evt.set()
@@ -730,6 +994,13 @@ class SimEngine:
                     fps_ema = 0.8 * fps_ema + 0.2 * min(60.0, inst_fps)
                     last_render_t = now
                     self._render_and_publish(ctx, fps=fps_ema, force_perceive=force_render)
+                    if ctx.pop("_pending_start_recording", False):
+                        self._start_episode_recording_from_ctx(ctx)
+                    if ctx.pop("_pending_flush_final_eval", False):
+                        with self._lock:
+                            fev = copy.deepcopy(self._eval_status)
+                            fcfg = copy.deepcopy(self._scene_config)
+                        self._recorder.update_final_eval(fev, config_snapshot=fcfg)
                     for evt in post_render_evts:
                         evt.set()
                     for evt, res_box, status_info in ctx.pop("arm_ready_evts", []):
@@ -762,8 +1033,32 @@ class SimEngine:
         p_cup = data.site_xpos[ctx["cup_site_id"]]
         return R_car.T @ (p_cup - p_car)
 
+    def _start_episode_recording_from_ctx(self, ctx):
+        if not self._recorder.enabled:
+            return
+        with self._lock:
+            init_png = self._frame_png
+            ev = copy.deepcopy(self._eval_status)
+            cfg_snap = copy.deepcopy(self._scene_config)
+            seed = int(self._seed)
+            tag = self._tag
+        task = str(cfg_snap.get("task") or cfg_snap.get("preset") or "custom")
+        ep_dir = self._recorder.start_episode(
+            task=task,
+            seed=seed,
+            tag=tag,
+            init_png=init_png,
+            eval_status=ev,
+            config_snapshot=cfg_snap,
+        )
+        with self._lock:
+            if isinstance(self._eval_status, dict):
+                self._eval_status["episode_dir"] = ep_dir
+            if isinstance(self._state, dict):
+                self._state["episode_dir"] = ep_dir
+
     def _init_eval_tracker(self, cfg):
-        preset = str(cfg.get("preset") or "custom")
+        preset = str(cfg.get("task") or cfg.get("preset") or "custom")
         blocks = cfg.get("blocks") or []
         targets = cfg.get("targets") or []
         target_block = "red_block" if any(b["name"] == "red_block" for b in blocks) else (
@@ -771,6 +1066,13 @@ class SimEngine:
         )
         base_block = "yellow_block" if any(b["name"] == "yellow_block" for b in blocks) else None
         target_zone = targets[0]["name"] if targets else None
+        block_track = {}
+        for b in blocks:
+            block_track[b["name"]] = {
+                "ever_lifted_35mm": False,
+                "was_attached_high": False,
+                "release_settle_t": 0.0,
+            }
         return {
             "task": preset,
             "target_block": target_block,
@@ -782,11 +1084,20 @@ class SimEngine:
             "hold_time_s": 0.0,
             "settle_time_s": 0.0,
             "placed_or_stacked": False,
+            "l6_red_placed": False,
+            "l6_yellow_placed": False,
+            "l6_red_settle_s": 0.0,
+            "l6_yellow_settle_s": 0.0,
             "success": False,
+            "terminated": False,
+            "failed_reason": None,
+            "strict_score": 0,
+            "spl_score": 0.0,
             "stage_score": 0,
             "reason": "in_progress",
             "oob_blocks": set(),
             "in_collision_prev": False,
+            "block_track": block_track,
         }
 
     def _init_context(self, ctx, cfg, reset_pose=True, prev_car_pose=None, prev_arm_m=None, reset_episode=True):
@@ -802,7 +1113,7 @@ class SimEngine:
             ctx.pop(k, None)
 
         xml = build_mjcf(cfg)
-        model = mujoco.MjModel.from_xml_string(xml)
+        model = mujoco.MjModel.from_xml_string(xml, assets=load_mesh_assets())
         data = mujoco.MjData(model)
         mujoco.mj_resetDataKeyframe(model, data, 0)
         data.time = 0.0
@@ -835,12 +1146,14 @@ class SimEngine:
             if geom_id >= 0:
                 block_gids.add(int(geom_id))
             L_mm, W_mm, H_mm = b["size_mm"]
+            p_init = data.xpos[body_id]
             blocks.append({
                 "idx": idx,
                 "name": b["name"],
                 "color": b["color"],
                 "size_mm": list(b["size_mm"]),
                 "size_m": (L_mm / 1000.0, W_mm / 1000.0, H_mm / 1000.0),
+                "init_pos_m": [float(p_init[0]), float(p_init[1])],
                 "body_id": body_id,
                 "geom_id": int(geom_id),
                 "eq_id": eq_id,
@@ -850,17 +1163,44 @@ class SimEngine:
         targets = []
         for idx, t in enumerate(cfg.get("targets") or []):
             L_mm, W_mm, H_mm = t["size_mm"]
+            body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, f"target_{idx}")
+            jnt_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, f"j_target_{idx}")
+            p_init = data.xpos[body_id] if body_id >= 0 else [t["pos_m"][0], t["pos_m"][1], 0.0]
             targets.append({
                 "idx": idx,
                 "name": t["name"],
                 "kind": t["kind"],
-                "pos_m": list(t["pos_m"]),
+                "movable": bool(t.get("movable", t["kind"] == "bowl")),
+                "mass": float(t.get("mass", 0.32)),
+                "pos_m": [float(p_init[0]), float(p_init[1])],
+                "init_pos_m": [float(p_init[0]), float(p_init[1])],
                 "size_mm": list(t["size_mm"]),
                 "size_m": (L_mm / 1000.0, W_mm / 1000.0, H_mm / 1000.0),
                 "wall_m": float(t.get("wall_mm", 6.0)) / 1000.0,
                 "yaw_deg": float(t.get("yaw_deg", 0.0)),
+                "init_yaw_deg": float(t.get("yaw_deg", 0.0)),
                 "color": t["color"],
+                "body_id": int(body_id),
+                "jnt_id": int(jnt_id),
+                "disp_mm": 0.0,
+                "tilt_deg": 0.0,
             })
+
+        # Episode-fixed deterministic camera realism & chassis turn-asymmetry sign
+        noise_cfg = cfg.get("noise") or {}
+        color_shift = float(noise_cfg.get("cam_color_shift", 0.0))
+        if color_shift > 0.0:
+            bright = float(self._rng.uniform(-0.7 * color_shift, 0.7 * color_shift))
+            temp = float(self._rng.uniform(-0.6 * color_shift, 0.6 * color_shift))
+            ep_rgb_gain = np.array([1.0 + bright + temp, 1.0 + bright, 1.0 + bright - temp], dtype=np.float32)
+        else:
+            ep_rgb_gain = None
+        sensor_sigma = float(noise_cfg.get("cam_sensor_noise", 0.0))
+        if sensor_sigma > 0.0:
+            ep_static_grain = self._rng.normal(0.0, sensor_sigma, size=(FP_HEIGHT, FP_WIDTH, 3)).astype(np.float32)
+        else:
+            ep_static_grain = None
+        turn_asym_sign = 1.0 if float(self._rng.random()) < 0.5 else -1.0
 
         mjv_cam = mujoco.MjvCamera()
         mujoco.mjv_defaultFreeCamera(model, mjv_cam)
@@ -876,6 +1216,21 @@ class SimEngine:
         else:
             arm_init_m = np.array(prev_arm_m, dtype=np.float64)
             arm_init_cmd = local_m_to_arm_cmd(arm_init_m)
+
+        if reset_episode:
+            now_wall = time.monotonic()
+            with self._lock:
+                self._ep_observe_count = 0
+                self._ep_action_count = 0
+                self._ep_wall_start_t = now_wall
+                self._ep_wall_end_t = None
+                self._ep_terminated = False
+                self._ep_failed_reason = None
+                self._ep_success = False
+
+        er = cfg.get("eval_rules") or DEFAULT_EVAL_RULES
+        self._expose_vacuum_sensor = bool(er.get("expose_vacuum_sensor", self._expose_vacuum_sensor))
+        self._expose_tactile_stall = bool(er.get("expose_tactile_stall", self._expose_tactile_stall))
 
         ctx.clear()
         ctx.update({
@@ -898,6 +1253,10 @@ class SimEngine:
             "blocks": blocks,
             "block_gids": block_gids,
             "targets": targets,
+            "ep_rgb_gain": ep_rgb_gain,
+            "ep_static_grain": ep_static_grain,
+            "turn_asym_sign": turn_asym_sign,
+            "last_overpress_kick_t": -1.0,
             "car_target": np.array(data.qpos[ids["car_qpos"]], dtype=np.float64),
             "arm_cmd_xyz": [float(v) for v in arm_init_cmd],
             "arm_eff_cmd_xyz": [float(v) for v in arm_init_cmd],
@@ -908,6 +1267,7 @@ class SimEngine:
             "arm_slew_done_sim_t": float(data.time),
             "arm_stalled": False,
             "arm_stall_reason": None,
+            "arm_hard_stalled": False,
             "pump_on": False,
             "attached_idx": None,
             "attached_block": None,
@@ -945,7 +1305,23 @@ class SimEngine:
                 break
 
             try:
-                if kind == "cmd_vel":
+                if kind == "sync_veto":
+                    reason = str(payload)
+                    ev = ctx["eval"]
+                    if not ev["terminated"] and not ev["success"]:
+                        ev["terminated"] = True
+                        ev["failed_reason"] = reason
+                        ev["reason"] = reason
+                        ev["strict_score"] = 0
+                        ev["spl_score"] = 0.0
+                    ctx["vel_active"] = False
+                    self._cmd_vx = 0.0
+                    self._cmd_wz = 0.0
+                    ctx["car_target"][:] = ctx["data"].qpos[ctx["ids"]["car_qpos"]]
+                    ctx["_pending_flush_final_eval"] = True
+                    force_render = True
+
+                elif kind == "cmd_vel":
                     vx, wz, ttl_s = payload
                     was_active = bool(ctx["vel_active"])
                     sim_now = float(ctx["data"].time)
@@ -963,6 +1339,9 @@ class SimEngine:
                         ctx["cmd_vel_end_sim_t"] = sim_now
                         ctx["vel_settle_end_sim_t"] = sim_now
                         ctx["car_target"][:] = ctx["data"].qpos[ctx["ids"]["car_qpos"]]
+                    if evt is not None:
+                        force_render = True
+                        post_render_evts.append(evt)
 
                 elif kind == "arm_pos":
                     tx, ty, tz, res_box = payload
@@ -1032,21 +1411,67 @@ class SimEngine:
                     if evt is not None:
                         post_render_evts.append(evt)
 
-                elif kind == "eval_reset":
-                    task, seed, expose_vac, res_box = payload
+                elif kind == "import_config":
+                    cfg_or_path, base_dir, res_box = payload
                     try:
-                        if expose_vac is not None:
-                            self._expose_vacuum_sensor = bool(expose_vac)
-                        if seed is not None:
-                            self._seed = int(seed)
+                        if isinstance(cfg_or_path, (str, Path)):
+                            new_cfg = load_config_file(cfg_or_path, base_dir=base_dir or Path(__file__).resolve().parent)
+                        elif isinstance(cfg_or_path, dict):
+                            if "path" in cfg_or_path and not isinstance(cfg_or_path.get("config"), dict):
+                                new_cfg = load_config_file(
+                                    cfg_or_path["path"], base_dir=base_dir or Path(__file__).resolve().parent
+                                )
+                            else:
+                                raw_obj = cfg_or_path.get("config") if isinstance(cfg_or_path.get("config"), dict) else cfg_or_path
+                                new_cfg = normalize_scene_config(raw_obj, base=None)
+                        else:
+                            raise ValueError("import_config requires a JSON object or file path")
+                        self._seed = int(new_cfg.get("seed", self._seed))
+                        self._tag = str(new_cfg.get("tag", "")).strip()
+                        new_cfg["seed"] = self._seed
+                        new_cfg["tag"] = self._tag
+                        er = new_cfg.setdefault("eval_rules", copy.deepcopy(DEFAULT_EVAL_RULES))
+                        self._expose_vacuum_sensor = bool(er.get("expose_vacuum_sensor", False))
+                        self._expose_tactile_stall = bool(er.get("expose_tactile_stall", False))
                         self._rng = np.random.default_rng(self._seed)
-                        target_preset = str(task).strip() if task else str(self._base_scene_config.get("preset") or "bench_l1_arm_pick")
-                        if target_preset not in PRESETS:
-                            raise ValueError(f"unknown task/preset '{target_preset}'; expected one of {list(PRESETS.keys())}")
-                        new_cfg = get_preset(target_preset, seed=self._seed)
                         self._base_scene_config = copy.deepcopy(new_cfg)
                         self._scene_config = copy.deepcopy(new_cfg)
                         self._init_context(ctx, new_cfg, reset_pose=True, reset_episode=True)
+                        ctx["_pending_start_recording"] = True
+                        force_render = True
+                    except Exception as exc:
+                        res_box["error"] = str(exc)
+                    if evt is not None:
+                        post_render_evts.append(evt)
+
+                elif kind == "eval_reset":
+                    task, seed, tag, expose_vac, expose_tactile, res_box = payload
+                    try:
+                        if seed is not None:
+                            self._seed = int(seed)
+                        if tag is not None:
+                            self._tag = str(tag).strip()[:64]
+                        self._rng = np.random.default_rng(self._seed)
+                        target_preset = str(task).strip() if task else str(self._base_scene_config.get("task") or self._base_scene_config.get("preset") or "bench_l1_arm_pick")
+                        if target_preset in PRESETS:
+                            new_cfg = get_preset(target_preset, seed=self._seed)
+                        elif target_preset == str(self._base_scene_config.get("task") or self._base_scene_config.get("preset")):
+                            new_cfg = copy.deepcopy(self._base_scene_config)
+                        else:
+                            raise ValueError(f"unknown task/preset '{target_preset}'; expected one of {list(PRESETS.keys())}")
+                        new_cfg["seed"] = int(self._seed)
+                        new_cfg["tag"] = self._tag
+                        er = new_cfg.setdefault("eval_rules", copy.deepcopy(DEFAULT_EVAL_RULES))
+                        if expose_vac is not None:
+                            er["expose_vacuum_sensor"] = bool(expose_vac)
+                        if expose_tactile is not None:
+                            er["expose_tactile_stall"] = bool(expose_tactile)
+                        self._expose_vacuum_sensor = bool(er.get("expose_vacuum_sensor", False))
+                        self._expose_tactile_stall = bool(er.get("expose_tactile_stall", False))
+                        self._base_scene_config = copy.deepcopy(new_cfg)
+                        self._scene_config = copy.deepcopy(new_cfg)
+                        self._init_context(ctx, new_cfg, reset_pose=True, reset_episode=True)
+                        ctx["_pending_start_recording"] = True
                         force_render = True
                     except Exception as exc:
                         res_box["error"] = str(exc)
@@ -1141,11 +1566,21 @@ class SimEngine:
                     eff[i] = float(prev_eff[i])
         ctx["arm_eff_cmd_xyz"] = list(eff)
 
-        # 3. Servo placement noise (real-car 3~5 mm spread when enabled)
+        # 3. Servo placement noise (supports both legacy arm_noise_mm and explicit XY/Z jitter)
+        xy_jit = float(noise_cfg.get("arm_xy_jitter_mm", 0.0))
+        z_jit = float(noise_cfg.get("arm_z_jitter_mm", 0.0))
         if noise_mm > 0.0:
             eff[0] += float(self._rng.normal(0.0, noise_mm * 0.72))
             eff[1] += float(self._rng.normal(0.0, (noise_mm * 0.72) / (ARM_Y_SCALE * 1000.0)))
             eff[2] += float(self._rng.normal(0.0, (noise_mm * 0.55) / (ARM_Z_SCALE * 1000.0)))
+        if xy_jit > 0.0:
+            dx_mm = _clamp(float(self._rng.normal(0.0, 0.55 * xy_jit)), -xy_jit, xy_jit)
+            dy_mm = _clamp(float(self._rng.normal(0.0, 0.55 * xy_jit)), -xy_jit, xy_jit)
+            eff[0] += dx_mm
+            eff[1] += dy_mm / (ARM_Y_SCALE * 1000.0)
+        if z_jit > 0.0:
+            dz_mm = _clamp(float(self._rng.normal(0.0, 0.55 * z_jit)), -z_jit, z_jit)
+            eff[2] += dz_mm / (ARM_Z_SCALE * 1000.0)
         eff[0] = _clamp(eff[0], 100.0, 300.0)
         eff[1] = _clamp(eff[1], -40.0, 40.0)
         eff[2] = _clamp(eff[2], 0.0, 140.0)
@@ -1160,20 +1595,23 @@ class SimEngine:
             return False
 
         self._scene_config = copy.deepcopy(new_cfg)
+        er = new_cfg.get("eval_rules") or DEFAULT_EVAL_RULES
+        self._expose_vacuum_sensor = bool(er.get("expose_vacuum_sensor", self._expose_vacuum_sensor))
+        self._expose_tactile_stall = bool(er.get("expose_tactile_stall", self._expose_tactile_stall))
         changed_keys = {
-            k for k in ("camera_pitch_deg", "floor", "wall", "lighting", "car", "blocks", "targets", "noise", "preset")
+            k for k in ("camera_pitch_deg", "floor", "wall", "lighting", "car", "blocks", "targets", "noise", "eval_rules", "preset", "task")
             if new_cfg.get(k) != old_cfg.get(k)
         }
         if not changed_keys:
             return False
 
-        # Fast path 1: noise only
-        if changed_keys <= {"noise"}:
+        # Fast path 1: noise / eval_rules only
+        if changed_keys <= {"noise", "eval_rules"}:
             ctx["cfg"] = copy.deepcopy(new_cfg)
             return True
 
-        # Fast path 2: camera_pitch_deg (and optionally noise) in-place
-        if changed_keys <= {"camera_pitch_deg", "noise"}:
+        # Fast path 2: camera_pitch_deg (and optionally noise/eval_rules) in-place
+        if changed_keys <= {"camera_pitch_deg", "noise", "eval_rules"}:
             ctx["cfg"] = copy.deepcopy(new_cfg)
             model = ctx["model"]
             data = ctx["data"]
@@ -1270,51 +1708,312 @@ class SimEngine:
                 car_hit_wall = True
         return arm_hit_chassis, arm_hit_wall, arm_hit_table, arm_hit_block, car_hit_wall
 
+    def _target_live_pose(self, ctx, t):
+        """Return live (pos_m[3], R[3,3], yaw_deg, disp_m, tilt_deg) for a static or movable target."""
+        data = ctx["data"]
+        bid = int(t.get("body_id", -1))
+        if bid >= 0:
+            p = data.xpos[bid]
+            R = data.xmat[bid].reshape(3, 3)
+            q = data.xquat[bid]
+            yaw_deg = _quat_to_yaw_deg(q)
+            disp_m = math.hypot(float(p[0]) - t["init_pos_m"][0], float(p[1]) - t["init_pos_m"][1])
+            tilt_deg = math.degrees(math.acos(_clamp(float(R[2, 2]), -1.0, 1.0)))
+            return (float(p[0]), float(p[1]), float(p[2])), R, yaw_deg, disp_m, tilt_deg
+        px, py = t["pos_m"]
+        yaw_deg = float(t.get("yaw_deg", 0.0))
+        return (float(px), float(py), 0.0), np.eye(3, dtype=np.float64), yaw_deg, 0.0, 0.0
+
+    def _point_in_target_zone(self, ctx, p_world, t, extra_margin=0.0):
+        """Check whether world XY of `p_world` lies inside target `t` (using live bowl pose)."""
+        (zx, zy, _), _, z_yaw_deg, _, _ = self._target_live_pose(ctx, t)
+        z_yaw = math.radians(z_yaw_deg)
+        cz, sz = math.cos(-z_yaw), math.sin(-z_yaw)
+        dx, dy = float(p_world[0]) - zx, float(p_world[1]) - zy
+        lx = cz * dx - sz * dy
+        ly = sz * dx + cz * dy
+        zL, zW, _ = t["size_m"]
+        wall_m = t["wall_m"] if t["kind"] == "bowl" else 0.0
+        half_x = max(0.01, 0.5 * zL - wall_m + extra_margin)
+        half_y = max(0.01, 0.5 * zW - wall_m + extra_margin)
+        return (abs(lx) <= half_x) and (abs(ly) <= half_y)
+
+    def _trigger_veto(self, ctx, reason):
+        ev = ctx["eval"]
+        er = ctx["cfg"].get("eval_rules") or DEFAULT_EVAL_RULES
+        if not bool(er.get("strict_veto", False)):
+            return False
+        if ev["terminated"] or ev["success"]:
+            return False
+        ev["terminated"] = True
+        ev["failed_reason"] = str(reason)
+        ev["success"] = False
+        ev["strict_score"] = 0
+        ev["spl_score"] = 0.0
+        ev["reason"] = str(reason)
+        ctx["vel_active"] = False
+        self._cmd_vx = 0.0
+        self._cmd_wz = 0.0
+        ctx["car_target"][:] = ctx["data"].qpos[ctx["ids"]["car_qpos"]]
+        with self._lock:
+            self._lock_veto_locked(str(reason))
+        ctx["_pending_flush_final_eval"] = True
+        return True
+
+    def _mark_success(self, ctx, reason):
+        ev = ctx["eval"]
+        if ev["terminated"] or ev["success"]:
+            return
+        er = ctx["cfg"].get("eval_rules") or DEFAULT_EVAL_RULES
+        n_opt = max(1, int(er.get("n_opt", 20)))
+        with self._lock:
+            total_calls = max(1, int(self._ep_observe_count + self._ep_action_count))
+            self._ep_success = True
+            self._ep_wall_end_t = time.monotonic()
+        spl = round(min(1.0, float(n_opt) / float(max(n_opt, total_calls))), 4)
+        ev["placed_or_stacked"] = True
+        ev["success"] = True
+        ev["strict_score"] = 100
+        ev["spl_score"] = spl
+        ev["stage_score"] = 100
+        ev["reason"] = str(reason)
+        ctx["_pending_flush_final_eval"] = True
+
     def _update_eval_metrics(self, ctx, dt, abnormal_collision):
-        """Continuously update benchmark stage milestones, OOB, and collision counters."""
+        """Continuously update L1-L6 milestones, movable container state, and strict veto enforcement."""
         data = ctx["data"]
         ev = ctx["eval"]
+        er = ctx["cfg"].get("eval_rules") or DEFAULT_EVAL_RULES
+        strict_veto = bool(er.get("strict_veto", False))
 
         if abnormal_collision and not ev["in_collision_prev"]:
             ctx["collision_count"] += 1
         ev["in_collision_prev"] = bool(abnormal_collision)
 
-        # Out-of-bounds tracking
+        # Update movable target live metrics + CONTAINER_DISTURBED check
+        targets_by_name = {t["name"]: t for t in ctx["targets"]}
+        for t in ctx["targets"]:
+            pos_t, _, yaw_t, disp_m, tilt_deg = self._target_live_pose(ctx, t)
+            t["pos_m"] = [round(pos_t[0], 5), round(pos_t[1], 5)]
+            t["yaw_deg"] = round(yaw_t, 2)
+            t["disp_mm"] = round(disp_m * 1000.0, 2)
+            t["tilt_deg"] = round(tilt_deg, 2)
+            if t.get("movable") and (disp_m > 0.035 or tilt_deg > 18.0):
+                self._trigger_veto(ctx, "CONTAINER_DISTURBED")
+
+        # Out-of-bounds tracking + OUT_OF_BOUNDS veto
         for b in ctx["blocks"]:
             pos = data.xpos[b["body_id"]]
             if float(pos[2]) < -0.02 or abs(float(pos[0])) > 1.35 or abs(float(pos[1])) > 1.15:
                 if b["name"] not in ev["oob_blocks"]:
                     ev["oob_blocks"].add(b["name"])
                     ctx["oob_count"] += 1
+                self._trigger_veto(ctx, "OUT_OF_BOUNDS")
+
+        # HARD_CRASH & TIMEOUT vetoes
+        if ctx["collision_count"] >= 2:
+            self._trigger_veto(ctx, "HARD_CRASH")
+        if strict_veto and not ev["terminated"] and not ev["success"]:
+            with self._lock:
+                wall_s = self._current_wall_time_locked()
+            if wall_s > float(er.get("max_wall_s", 600.0)):
+                self._trigger_veto(ctx, "TIMEOUT")
 
         task = ev["task"]
         blocks_by_name = {b["name"]: b for b in ctx["blocks"]}
-        t_blk = blocks_by_name.get(ev["target_block"])
-        if t_blk is None:
+        if not blocks_by_name:
             return
 
-        bid = t_blk["body_id"]
-        p_blk = data.xpos[bid]
-        R_blk = data.xmat[bid].reshape(3, 3)
-        t_axis, t_sign, t_hh, t_hu, t_hv, t_align, t_u, t_v, t_world_hz = block_upward_face(R_blk, t_blk["size_m"])
-        bottom_z = float(p_blk[2]) - t_world_hz
+        # Precompute per-block kinematics & check WRONG_OBJECT_GRASPED / BASE_BLOCK_KNOCKED / MID_AIR_DROP / MISSED_RELEASE
+        blk_info = {}
+        for b in ctx["blocks"]:
+            bid = b["body_id"]
+            p_b = data.xpos[bid]
+            R_b = data.xmat[bid].reshape(3, 3)
+            axis_i, sign_i, hh_i, hu_i, hv_i, align_i, u_i, v_i, whz_i = block_upward_face(R_b, b["size_m"])
+            bot_z = float(p_b[2]) - whz_i
+            dof = b["dof_adr"]
+            spd = float(np.linalg.norm(data.qvel[dof : dof + 3])) if dof >= 0 else 0.0
+            blk_info[b["name"]] = (b, p_b, R_b, axis_i, sign_i, hh_i, hu_i, hv_i, align_i, u_i, v_i, whz_i, bot_z, spd)
 
-        # Stage 1 (25): target block inside car-local reachable zone
+        if strict_veto and not ev["terminated"] and not ev["success"]:
+            # 1. Distractor grasp check (WRONG_OBJECT_GRASPED)
+            if task == "bench_l3_color_place":
+                allowed_grasp = {"red_block"}
+            elif task == "bench_l4_search_noisy":
+                allowed_grasp = {"red_block"}
+            elif task == "bench_l6_dual_sort":
+                allowed_grasp = {"red_block", "yellow_block"}
+            else:
+                allowed_grasp = None
+            if allowed_grasp is not None:
+                for bname, info in blk_info.items():
+                    if bname not in allowed_grasp and info[12] >= 0.025:
+                        self._trigger_veto(ctx, "WRONG_OBJECT_GRASPED")
+                        break
+
+            # 2. L5 base block stability check (BASE_BLOCK_KNOCKED)
+            if task == "bench_l5_stack_blocks" and "yellow_block" in blk_info and not ev["terminated"]:
+                yb, yp, yR, *_ = blk_info["yellow_block"]
+                y_disp = math.hypot(float(yp[0]) - yb["init_pos_m"][0], float(yp[1]) - yb["init_pos_m"][1])
+                y_tilt = math.degrees(math.acos(_clamp(float(yR[2, 2]), -1.0, 1.0)))
+                if y_disp > 0.040 or y_tilt > 18.0:
+                    self._trigger_veto(ctx, "BASE_BLOCK_KNOCKED")
+
+            # 3. Per-block MID_AIR_DROP and MISSED_RELEASE checks
+            if not ev["terminated"]:
+                for bname, info in blk_info.items():
+                    b, p_b, R_b, _, _, _, _, _, align_i, _, _, _, bot_z, spd = info
+                    tr = ev["block_track"].setdefault(
+                        bname, {"ever_lifted_35mm": False, "was_attached_high": False, "release_settle_t": 0.0}
+                    )
+                    if bot_z >= 0.035:
+                        tr["ever_lifted_35mm"] = True
+                        if ctx["attached_block"] == bname:
+                            tr["was_attached_high"] = True
+
+                    # Check whether block XY is over its valid drop / stacking surface
+                    over_drop = False
+                    if task == "bench_l3_color_place" and bname == "red_block" and "green_bowl" in targets_by_name:
+                        over_drop = self._point_in_target_zone(ctx, p_b, targets_by_name["green_bowl"], extra_margin=0.012)
+                    elif task == "bench_l6_dual_sort":
+                        if bname == "red_block" and "green_bowl" in targets_by_name:
+                            over_drop = self._point_in_target_zone(ctx, p_b, targets_by_name["green_bowl"], extra_margin=0.012)
+                        elif bname == "yellow_block" and "blue_bowl" in targets_by_name:
+                            over_drop = self._point_in_target_zone(ctx, p_b, targets_by_name["blue_bowl"], extra_margin=0.012)
+                    elif task == "bench_l5_stack_blocks" and bname == "red_block" and "yellow_block" in blk_info:
+                        _, yp, _, _, _, _, y_hu, y_hv, *_ = blk_info["yellow_block"]
+                        over_drop = math.hypot(float(p_b[0]) - float(yp[0]), float(p_b[1]) - float(yp[1])) <= min(y_hu, y_hv) + 0.015
+
+                    if tr["was_attached_high"] and ctx["attached_block"] != bname:
+                        if bot_z >= 0.035 and not over_drop:
+                            self._trigger_veto(ctx, "MID_AIR_DROP")
+                            break
+                        if bot_z < 0.035:
+                            tr["was_attached_high"] = False
+
+                    # MISSED_RELEASE on placement / stacking tasks
+                    if task in ("bench_l3_color_place", "bench_l5_stack_blocks", "bench_l6_dual_sort"):
+                        is_goal_block = (
+                            (task == "bench_l3_color_place" and bname == "red_block")
+                            or (task == "bench_l5_stack_blocks" and bname == "red_block")
+                            or (task == "bench_l6_dual_sort" and bname in ("red_block", "yellow_block"))
+                        )
+                        if is_goal_block and tr["ever_lifted_35mm"] and (not ctx["pump_on"]) and (ctx["attached_block"] is None):
+                            in_goal = False
+                            if task == "bench_l3_color_place" and "green_bowl" in targets_by_name:
+                                in_goal = self._point_in_target_zone(ctx, p_b, targets_by_name["green_bowl"])
+                            elif task == "bench_l6_dual_sort":
+                                req_bowl = "green_bowl" if bname == "red_block" else "blue_bowl"
+                                if req_bowl in targets_by_name:
+                                    in_goal = self._point_in_target_zone(ctx, p_b, targets_by_name[req_bowl])
+                            elif task == "bench_l5_stack_blocks" and "yellow_block" in blk_info:
+                                _, yp, _, _, _, _, y_hu, y_hv, _, _, _, y_whz, _, _ = blk_info["yellow_block"]
+                                base_top_z = float(yp[2]) + y_whz
+                                h_off = math.hypot(float(p_b[0]) - float(yp[0]), float(p_b[1]) - float(yp[1]))
+                                in_goal = (abs(bot_z - base_top_z) <= 0.010) and (h_off <= min(y_hu, y_hv) + 0.005)
+                            if (not in_goal) and bot_z <= 0.025 and spd < 0.020:
+                                tr["release_settle_t"] += dt
+                                if tr["release_settle_t"] >= 0.25:
+                                    self._trigger_veto(ctx, "MISSED_RELEASE")
+                                    break
+                            else:
+                                tr["release_settle_t"] = 0.0
+
+        if ev["terminated"]:
+            return
+
+        # Task-specific milestone & success grading
         p_car = data.xpos[ctx["car_base_id"]]
         R_car = data.xmat[ctx["car_base_id"]].reshape(3, 3)
+        p_cup = data.site_xpos[ctx["cup_site_id"]]
+
+        if task == "bench_l6_dual_sort":
+            # Dual sort: red_block -> green_bowl, yellow_block -> blue_bowl, blue_block distractor
+            for cname in ("red_block", "yellow_block"):
+                if cname not in blk_info:
+                    continue
+                b, p_b, R_b, t_ax, t_sg, t_hh, t_hu, t_hv, t_al, t_u, t_v, _, bot_z, _ = blk_info[cname]
+                b_in_car = R_car.T @ (p_b - p_car)
+                if 0.11 <= float(b_in_car[0]) <= 0.255 and abs(float(b_in_car[1])) <= 0.055:
+                    ev["reached_approach"] = True
+                loc_cup = R_b.T @ (p_cup - p_b)
+                dz_cup = t_sg * float(loc_cup[t_ax]) - t_hh
+                cov = compute_cup_top_coverage(float(loc_cup[t_u]), float(loc_cup[t_v]), t_hu, t_hv)
+                if ctx["attached_block"] == cname or (t_al >= 0.96 and cov >= 0.80 and -0.005 <= dz_cup <= 0.004):
+                    ev["cup_aligned_contact"] = True
+                if bot_z >= 0.040:
+                    ev["lifted_40mm"] = True
+
+            released = (not ctx["pump_on"]) and (ctx["attached_block"] is None)
+
+            def _check_bowl_pair(bname, tname, settle_key):
+                if bname not in blk_info or tname not in targets_by_name:
+                    return False
+                _, p_b, _, _, _, _, _, _, align_i, _, _, _, bot_z, spd = blk_info[bname]
+                t_zone = targets_by_name[tname]
+                in_z = self._point_in_target_zone(ctx, p_b, t_zone)
+                other_in = False
+                for obname, oinfo in blk_info.items():
+                    if obname == bname:
+                        continue
+                    if self._point_in_target_zone(ctx, oinfo[1], t_zone, extra_margin=t_zone["wall_m"]):
+                        other_in = True
+                        break
+                ok_now = in_z and (align_i >= 0.94) and (bot_z <= 0.015) and released and (spd < 0.015) and (not other_in)
+                if ok_now:
+                    ev[settle_key] += dt
+                    return ev[settle_key] >= 0.3
+                if not ev["success"]:
+                    ev[settle_key] = 0.0
+                return False
+
+            red_ok = _check_bowl_pair("red_block", "green_bowl", "l6_red_settle_s")
+            yel_ok = _check_bowl_pair("yellow_block", "blue_bowl", "l6_yellow_settle_s")
+            if red_ok:
+                ev["l6_red_placed"] = True
+            if yel_ok:
+                ev["l6_yellow_placed"] = True
+            if red_ok and yel_ok:
+                self._mark_success(ctx, "dual_sorted_in_bowls")
+
+            score = 0
+            if ev["reached_approach"]:
+                score = 25
+            if ev["lifted_40mm"] or ev["cup_aligned_contact"]:
+                score = 50
+            if ev["l6_red_placed"] or ev["l6_yellow_placed"]:
+                score = 75
+            if ev["success"]:
+                score = 100
+            ev["stage_score"] = max(ev["stage_score"], score)
+            if not ev["success"]:
+                if ev["l6_red_placed"] or ev["l6_yellow_placed"]:
+                    ev["reason"] = "first_block_sorted"
+                elif ev["lifted_40mm"]:
+                    ev["reason"] = "lifted_40mm"
+                elif ev["reached_approach"]:
+                    ev["reason"] = "approached_reachable_zone"
+                else:
+                    ev["reason"] = "in_progress"
+            return
+
+        # L1 - L5 & custom tasks
+        t_name = ev["target_block"]
+        if t_name not in blk_info:
+            return
+        t_blk, p_blk, R_blk, t_axis, t_sign, t_hh, t_hu, t_hv, t_align, t_u, t_v, t_world_hz, bottom_z, blk_speed = blk_info[t_name]
+
         blk_in_car = R_car.T @ (p_blk - p_car)
         if 0.11 <= float(blk_in_car[0]) <= 0.255 and abs(float(blk_in_car[1])) <= 0.055:
             ev["reached_approach"] = True
 
-        # Stage 2 (50): cup aligned & touching any upward flat face of target block (or attached)
-        p_cup = data.site_xpos[ctx["cup_site_id"]]
         loc_cup = R_blk.T @ (p_cup - p_blk)
         dz_cup = t_sign * float(loc_cup[t_axis]) - t_hh
         cov = compute_cup_top_coverage(float(loc_cup[t_u]), float(loc_cup[t_v]), t_hu, t_hv)
         if ctx["attached_block"] == t_blk["name"] or (t_align >= 0.96 and cov >= 0.80 and -0.005 <= dz_cup <= 0.004):
             ev["cup_aligned_contact"] = True
 
-        # Stage 3 (75): target block lifted >= 40 mm off tabletop
         if bottom_z >= 0.040:
             ev["lifted_40mm"] = True
             ev["hold_time_s"] += dt
@@ -1322,62 +2021,38 @@ class SimEngine:
             if not ev["success"]:
                 ev["hold_time_s"] = 0.0
 
-        # Stage 4 (100): task-specific strict success geometry
-        dof = t_blk["dof_adr"]
-        blk_speed = float(np.linalg.norm(data.qvel[dof : dof + 3])) if dof >= 0 else 0.0
         upright = t_align >= 0.94
 
         if task in ("bench_l1_arm_pick", "bench_l2_approach_pick", "bench_l4_search_noisy"):
             if bottom_z >= 0.040 and ev["hold_time_s"] >= 0.5:
-                ev["placed_or_stacked"] = True
-                ev["success"] = True
-                ev["reason"] = "lifted_and_held_40mm"
+                self._mark_success(ctx, "lifted_and_held_40mm")
 
         elif task == "bench_l3_color_place":
-            t_zone = next((t for t in ctx["targets"] if t["name"] == ev["target_zone"]), None)
+            t_zone = targets_by_name.get(ev["target_zone"])
             if t_zone is not None:
-                zx, zy = t_zone["pos_m"]
-                z_yaw = math.radians(t_zone["yaw_deg"])
-                cz, sz = math.cos(-z_yaw), math.sin(-z_yaw)
-                dx, dy = float(p_blk[0]) - zx, float(p_blk[1]) - zy
-                lx = cz * dx - sz * dy
-                ly = sz * dx + cz * dy
-                zL, zW, _ = t_zone["size_m"]
-                margin = t_zone["wall_m"] if t_zone["kind"] == "bowl" else 0.0
-                inside_zone = (abs(lx) <= max(0.01, 0.5 * zL - margin)) and (abs(ly) <= max(0.01, 0.5 * zW - margin))
+                inside_zone = self._point_in_target_zone(ctx, p_blk, t_zone)
                 other_inside = False
-                for ob in ctx["blocks"]:
-                    if ob["name"] == t_blk["name"]:
+                for obname, oinfo in blk_info.items():
+                    if obname == t_blk["name"]:
                         continue
-                    op = data.xpos[ob["body_id"]]
-                    odx, ody = float(op[0]) - zx, float(op[1]) - zy
-                    olx = cz * odx - sz * ody
-                    oly = sz * odx + cz * ody
-                    if abs(olx) <= 0.5 * zL and abs(oly) <= 0.5 * zW:
+                    if self._point_in_target_zone(ctx, oinfo[1], t_zone, extra_margin=t_zone["wall_m"]):
                         other_inside = True
                         break
                 released = (not ctx["pump_on"]) and (ctx["attached_block"] is None)
                 if inside_zone and upright and bottom_z <= 0.015 and released and blk_speed < 0.015 and not other_inside:
                     ev["settle_time_s"] += dt
                     if ev["settle_time_s"] >= 0.3:
-                        ev["placed_or_stacked"] = True
-                        ev["success"] = True
-                        ev["reason"] = "placed_in_target_zone"
+                        self._mark_success(ctx, "placed_in_target_zone")
                 else:
                     if not ev["success"]:
                         ev["settle_time_s"] = 0.0
 
         elif task == "bench_l5_stack_blocks":
-            b_blk = blocks_by_name.get(ev["base_block"])
-            if b_blk is not None:
-                p_base = data.xpos[b_blk["body_id"]]
-                R_base = data.xmat[b_blk["body_id"]].reshape(3, 3)
-                _, _, _, b_hu, b_hv, b_align, _, _, b_world_hz = block_upward_face(R_base, b_blk["size_m"])
-                base_bottom_z = float(p_base[2]) - b_world_hz
+            b_name = ev["base_block"]
+            if b_name in blk_info:
+                _, p_base, _, _, _, _, b_hu, b_hv, b_align, _, _, b_world_hz, base_bottom_z, base_speed = blk_info[b_name]
                 base_top_z = float(p_base[2]) + b_world_hz
                 base_upright = b_align >= 0.95
-                bdof = b_blk["dof_adr"]
-                base_speed = float(np.linalg.norm(data.qvel[bdof : bdof + 3])) if bdof >= 0 else 0.0
                 horiz_off = float(np.hypot(float(p_blk[0]) - float(p_base[0]), float(p_blk[1]) - float(p_base[1])))
                 released = (not ctx["pump_on"]) and (ctx["attached_block"] is None)
                 stacked_geom = (
@@ -1393,17 +2068,13 @@ class SimEngine:
                 if stacked_geom:
                     ev["settle_time_s"] += dt
                     if ev["settle_time_s"] >= 0.5:
-                        ev["placed_or_stacked"] = True
-                        ev["success"] = True
-                        ev["reason"] = "stacked_stably"
+                        self._mark_success(ctx, "stacked_stably")
                 else:
                     if not ev["success"]:
                         ev["settle_time_s"] = 0.0
         else:
             if bottom_z >= 0.040 and ev["hold_time_s"] >= 0.5:
-                ev["placed_or_stacked"] = True
-                ev["success"] = True
-                ev["reason"] = "lifted_and_held_40mm"
+                self._mark_success(ctx, "lifted_and_held_40mm")
 
         score = 0
         if ev["reached_approach"]:
@@ -1443,12 +2114,17 @@ class SimEngine:
                 slip = float(noise_cfg.get("chassis_slip", 0.0))
                 deadband_s = float(noise_cfg.get("chassis_deadband_s", 0.0))
                 yaw_drift = float(noise_cfg.get("chassis_yaw_drift", 0.0))
+                turn_asym = float(noise_cfg.get("chassis_turn_asym", 1.0))
                 vx = self._cmd_vx
                 wz = self._cmd_wz
                 if deadband_s > 0.0 and (sim_now - float(ctx.get("vel_start_sim_t", 0.0))) < deadband_s:
                     vx = 0.0
                     wz = 0.0
                 else:
+                    if turn_asym > 1.001 and abs(wz) > 1e-6:
+                        asym_s = math.sqrt(turn_asym)
+                        sign = float(ctx.get("turn_asym_sign", 1.0))
+                        wz *= asym_s if (wz * sign > 0.0) else (1.0 / asym_s)
                     if slip > 0.0:
                         vx *= max(0.2, 1.0 - 0.5 * slip + float(self._rng.normal(0.0, 0.25 * slip)))
                         wz *= max(0.2, 1.0 - 0.35 * slip + float(self._rng.normal(0.0, 0.25 * slip)))
@@ -1551,19 +2227,36 @@ class SimEngine:
             stalled_on_contact = (qvel_norm < 0.022) and (settled_after >= 0.28)
 
             if converged or block_press_ok or stalled_on_contact:
-                if converged or block_press_ok:
+                hard_hit = arm_hit_chassis or arm_hit_wall
+                if hard_hit:
+                    reason = "contact_stall"
+                    status_info = {"arrived": False, "stalled": True, "stall_reason": reason}
+                    ctx["arm_stalled"] = True
+                    ctx["arm_hard_stalled"] = True
+                    ctx["arm_stall_reason"] = reason
+                elif converged or block_press_ok:
                     status_info = {"arrived": True, "stalled": False, "stall_reason": None}
                     ctx["arm_stalled"] = False
+                    ctx["arm_hard_stalled"] = False
                     ctx["arm_stall_reason"] = None
                 else:
-                    if arm_hit_chassis or arm_hit_wall or pos_err >= 0.006:
-                        reason = "contact_stall"
-                        status_info = {"arrived": False, "stalled": True, "stall_reason": reason}
-                        ctx["arm_stalled"] = True
-                        ctx["arm_stall_reason"] = reason
+                    if pos_err >= 0.006:
+                        if self._expose_tactile_stall:
+                            reason = "contact_stall"
+                            status_info = {"arrived": False, "stalled": True, "stall_reason": reason}
+                            ctx["arm_stalled"] = True
+                            ctx["arm_hard_stalled"] = False
+                            ctx["arm_stall_reason"] = reason
+                        else:
+                            # Open-loop servo: touching/stopping on a block does NOT grant free tactile stall feedback
+                            status_info = {"arrived": True, "stalled": False, "stall_reason": None}
+                            ctx["arm_stalled"] = False
+                            ctx["arm_hard_stalled"] = False
+                            ctx["arm_stall_reason"] = None
                     else:
                         status_info = {"arrived": True, "stalled": False, "stall_reason": None}
                         ctx["arm_stalled"] = False
+                        ctx["arm_hard_stalled"] = False
                         ctx["arm_stall_reason"] = None
                 waiters = ctx["arm_waiters"]
                 ctx["arm_waiters"] = []
@@ -1586,18 +2279,47 @@ class SimEngine:
         noise_cfg = ctx["cfg"].get("noise") or {}
         strict = bool(noise_cfg.get("strict_suction_seal", True))
         min_cov = float(noise_cfg.get("suction_min_coverage", 0.92)) if strict else 0.50
+        overpress_limit_m = float(noise_cfg.get("overpress_reject_mm", 6.0)) / 1000.0
+        cup_goal_z = float(ctx["arm_goal_m"][2])
+        sim_now = float(data.time)
 
         best = None
         for b in ctx["blocks"]:
             b_id = b["body_id"]
             p2 = data.xpos[b_id]
             R2 = data.xmat[b_id].reshape(3, 3)
-            axis_idx, sign, half_h, half_u, half_v, align, u_idx, v_idx, _ = block_upward_face(R2, b["size_m"])
+            axis_idx, sign, half_h, half_u, half_v, align, u_idx, v_idx, world_hz = block_upward_face(R2, b["size_m"])
             if align < 0.96:
                 continue
             local = R2.T @ (cup_world - p2)
             lu, lv = float(local[u_idx]), float(local[v_idx])
             dz = sign * float(local[axis_idx]) - half_h
+            # Overpress side-slip / tipping penalty: blind-slamming > 6 mm below block top rejects seal & kicks block
+            block_top_z = float(p2[2]) + world_hz
+            overpress_m = block_top_z - cup_goal_z
+            if (
+                overpress_limit_m > 0.0
+                and overpress_m > overpress_limit_m
+                and dz <= 0.0025
+                and math.hypot(lu, lv) <= max(half_u, half_v) + 0.012
+            ):
+                dof = b["dof_adr"]
+                if dof >= 0 and (sim_now - float(ctx.get("last_overpress_kick_t", -1.0))) >= 0.12:
+                    ctx["last_overpress_kick_t"] = sim_now
+                    dx_w = float(p2[0] - cup_world[0])
+                    dy_w = float(p2[1] - cup_world[1])
+                    norm_xy = math.hypot(dx_w, dy_w)
+                    if norm_xy < 1e-4:
+                        ang = float(self._rng.uniform(0.0, 2.0 * math.pi))
+                        ux, uy = math.cos(ang), math.sin(ang)
+                    else:
+                        ux, uy = dx_w / norm_xy, dy_w / norm_xy
+                    kick_v = min(0.28, 0.14 + 6.0 * (overpress_m - overpress_limit_m))
+                    data.qvel[dof + 0] += ux * kick_v
+                    data.qvel[dof + 1] += uy * kick_v
+                    data.qvel[dof + 3] += -uy * 2.2
+                    data.qvel[dof + 4] += ux * 2.2
+                continue
             # Tightened physical contact envelope: rejects mid-air hover (> +1.0 mm)
             if not (-0.0045 <= dz <= 0.0010):
                 continue
@@ -1751,25 +2473,42 @@ class SimEngine:
         return out
 
     def _apply_camera_realism(self, ctx, rgb_fp):
-        """Apply optional camera micro-jitter, subtle sensor grain, and auto-exposure flicker via Pillow+NumPy."""
+        """Apply episode-fixed color/grain realism with ZERO per-frame jitter when stationary."""
         noise_cfg = ctx["cfg"].get("noise") or {}
         jitter_px = float(noise_cfg.get("cam_jitter_px", 0.0))
-        if jitter_px <= 0.0:
-            return rgb_fp
-        dx = float(self._rng.normal(0.0, 0.45 * jitter_px))
-        dy = float(self._rng.normal(0.0, 0.45 * jitter_px))
-        ang = float(self._rng.normal(0.0, 0.14 * jitter_px))
-        pil_img = PILImage.fromarray(rgb_fp, mode="RGB").rotate(
-            ang,
-            resample=PILImage.Resampling.BILINEAR,
-            translate=(dx, dy),
+        ep_gain = ctx.get("ep_rgb_gain")
+        ep_grain = ctx.get("ep_static_grain")
+
+        # Only vibrate when cam_jitter_px > 0 AND chassis is actively moving
+        data = ctx["data"]
+        car_dof = ctx["ids"]["car_dof"]
+        car_moving = bool(
+            ctx.get("vel_active")
+            or abs(float(data.qvel[car_dof[0]])) > 0.01
+            or abs(float(data.qvel[car_dof[1]])) > 0.01
+            or abs(float(data.qvel[car_dof[2]])) > 0.02
         )
-        out = np.asarray(pil_img, dtype=np.float32)
-        cup_z_m = float(self._cup_local_m(ctx)[2])
-        descent_dim = max(0.0, min(0.08, (0.095 - cup_z_m) * 1.1)) if cup_z_m < 0.095 else 0.0
-        ae_gain = 1.0 + float(self._rng.normal(0.0, 0.015)) - descent_dim
-        sensor_noise = self._rng.normal(0.0, 1.8, size=out.shape).astype(np.float32)
-        return np.clip(out * ae_gain + sensor_noise, 0.0, 255.0).astype(np.uint8)
+        img = rgb_fp
+        if jitter_px > 0.0 and car_moving:
+            dx = float(self._rng.normal(0.0, 0.45 * jitter_px))
+            dy = float(self._rng.normal(0.0, 0.45 * jitter_px))
+            ang = float(self._rng.normal(0.0, 0.14 * jitter_px))
+            pil_img = PILImage.fromarray(img, mode="RGB").rotate(
+                ang,
+                resample=PILImage.Resampling.BILINEAR,
+                translate=(dx, dy),
+            )
+            img = np.asarray(pil_img, dtype=np.uint8)
+
+        if ep_gain is None and ep_grain is None:
+            return img
+
+        out = img.astype(np.float32)
+        if ep_gain is not None:
+            out = out * ep_gain[None, None, :]
+        if ep_grain is not None:
+            out = out + ep_grain
+        return np.clip(out, 0.0, 255.0).astype(np.uint8)
 
     def _render_and_publish(self, ctx, fps, force_perceive=False):
         model = ctx["model"]
@@ -1836,9 +2575,13 @@ class SimEngine:
             {
                 "name": t["name"],
                 "kind": t["kind"],
+                "movable": bool(t.get("movable", False)),
                 "pos_m": list(t["pos_m"]),
+                "init_pos_m": list(t.get("init_pos_m", t["pos_m"])),
                 "size_mm": list(t["size_mm"]),
-                "yaw_deg": t["yaw_deg"],
+                "yaw_deg": float(t["yaw_deg"]),
+                "disp_mm": float(t.get("disp_mm", 0.0)),
+                "tilt_deg": float(t.get("tilt_deg", 0.0)),
                 "color": t["color"],
             }
             for t in ctx.get("targets") or []
@@ -1851,10 +2594,23 @@ class SimEngine:
             "yaw_deg": round(math.degrees(car_yaw), 2),
         }
 
+        er = ctx["cfg"].get("eval_rules") or DEFAULT_EVAL_RULES
+        with self._lock:
+            ep_obs_cnt = int(self._ep_observe_count)
+            ep_act_cnt = int(self._ep_action_count)
+            ep_wall_s = round(self._current_wall_time_locked(), 3)
+            ep_term = bool(self._ep_terminated or ctx["eval"]["terminated"])
+            ep_fail = self._ep_failed_reason or ctx["eval"]["failed_reason"]
+            ep_dir = self._recorder.episode_dir
+        ep_total_calls = ep_obs_cnt + ep_act_cnt
+
+        arm_cmd_snap = [round(float(v), 2) for v in ctx["arm_cmd_xyz"]]
+        arm_actual_snap = [round(float(v), 2) for v in arm_actual]
+
         state_snap = {
             "odom": odom_snap,
-            "arm_cmd_xyz": [round(float(v), 2) for v in ctx["arm_cmd_xyz"]],
-            "arm_actual_xyz": [round(float(v), 2) for v in arm_actual],
+            "arm_cmd_xyz": arm_cmd_snap,
+            "arm_actual_xyz": arm_actual_snap,
             "arm_moving": arm_moving,
             "stalled": bool(ctx.get("arm_stalled", False)),
             "stall_reason": ctx.get("arm_stall_reason"),
@@ -1862,10 +2618,16 @@ class SimEngine:
             "attached_block": ctx["attached_block"],
             "ultrasonic_m": us_m,
             "sim_time_s": sim_time_s,
-            "action_count": int(ctx.get("action_count", 0)),
+            "wall_time_s": ep_wall_s,
+            "action_count": ep_act_cnt,
+            "observe_count": ep_obs_cnt,
+            "total_calls": ep_total_calls,
             "collision_count": int(ctx.get("collision_count", 0)),
             "oob_count": int(ctx.get("oob_count", 0)),
             "seed": int(self._seed),
+            "tag": self._tag,
+            "recording": bool(self._recorder.enabled),
+            "episode_dir": ep_dir,
             "cup_observation": cup_obs,
             "perceive_cup": perceive_cup,
             "blocks": blocks_state,
@@ -1877,29 +2639,50 @@ class SimEngine:
             "benchmark_tasks": list(BENCHMARK_TASKS),
         }
 
+        obs_stalled = bool(ctx.get("arm_stalled", False)) if self._expose_tactile_stall else bool(ctx.get("arm_hard_stalled", False))
+        obs_stall_reason = ctx.get("arm_stall_reason") if obs_stalled else None
         agent_obs = {
-            "arm_actual_xyz": [round(float(v), 2) for v in arm_actual],
+            "arm_cmd_xyz": arm_cmd_snap,
+            "arm_actual_xyz": arm_actual_snap if self._expose_tactile_stall else arm_cmd_snap,
             "pump_on": bool(ctx["pump_on"]),
             "ultrasonic_m": us_m,
             "sim_time_s": sim_time_s,
-            "action_count": int(ctx.get("action_count", 0)),
-            "stalled": bool(ctx.get("arm_stalled", False)),
-            "stall_reason": ctx.get("arm_stall_reason"),
+            "action_count": ep_act_cnt,
+            "total_calls": ep_total_calls,
+            "stalled": obs_stalled,
+            "stall_reason": obs_stall_reason,
         }
         if self._expose_vacuum_sensor:
             agent_obs["vacuum_sealed"] = bool(ctx["attached_block"] is not None)
 
         ev = ctx["eval"]
+        strict_score = 100 if (ev["success"] and not ep_term) else 0
+        spl_score = float(ev["spl_score"]) if (ev["success"] and not ep_term) else 0.0
         eval_snap = {
             "task": ev["task"],
             "preset": ctx["cfg"].get("preset", "custom"),
             "seed": int(self._seed),
+            "tag": self._tag,
+            "terminated": ep_term,
+            "failed_reason": ep_fail,
+            "success": bool(ev["success"] and not ep_term),
+            "strict_score": int(strict_score),
+            "spl_score": round(spl_score, 4),
+            "diagnostic_stage_score": int(ev["stage_score"]),
+            "stage_score": int(ev["stage_score"]),
+            "total_calls": int(ep_total_calls),
+            "observe_count": int(ep_obs_cnt),
+            "action_count": int(ep_act_cnt),
+            "max_calls": int(er.get("max_calls", 64)),
+            "wall_time_s": ep_wall_s,
+            "max_wall_s": float(er.get("max_wall_s", 600.0)),
+            "n_opt": int(er.get("n_opt", 20)),
             "sim_time_s": sim_time_s,
-            "action_count": int(ctx.get("action_count", 0)),
             "collision_count": int(ctx.get("collision_count", 0)),
             "oob_count": int(ctx.get("oob_count", 0)),
-            "success": bool(ev["success"]),
-            "stage_score": int(ev["stage_score"]),
+            "episode_dir": ep_dir,
+            "recording": bool(self._recorder.enabled),
+            "eval_rules": copy.deepcopy(er),
             "stage_detail": {
                 "reached_approach": bool(ev["reached_approach"]),
                 "cup_aligned_contact": bool(ev["cup_aligned_contact"]),
@@ -1907,7 +2690,9 @@ class SimEngine:
                 "hold_time_s": round(float(ev["hold_time_s"]), 3),
                 "settle_time_s": round(float(ev["settle_time_s"]), 3),
                 "placed_or_stacked": bool(ev["placed_or_stacked"]),
-                "reason": ev["reason"],
+                "l6_red_placed": bool(ev.get("l6_red_placed", False)),
+                "l6_yellow_placed": bool(ev.get("l6_yellow_placed", False)),
+                "reason": ep_fail if ep_term else ev["reason"],
             },
             "blocks": blocks_state,
             "targets": targets_state,
@@ -1915,6 +2700,21 @@ class SimEngine:
             "attached_block": ctx["attached_block"],
             "pump_on": bool(ctx["pump_on"]),
             "expose_vacuum_sensor": bool(self._expose_vacuum_sensor),
+            "expose_tactile_stall": bool(self._expose_tactile_stall),
+        }
+        state_snap["eval"] = {
+            "task": eval_snap["task"],
+            "terminated": eval_snap["terminated"],
+            "failed_reason": eval_snap["failed_reason"],
+            "success": eval_snap["success"],
+            "strict_score": eval_snap["strict_score"],
+            "spl_score": eval_snap["spl_score"],
+            "diagnostic_stage_score": eval_snap["diagnostic_stage_score"],
+            "total_calls": eval_snap["total_calls"],
+            "max_calls": eval_snap["max_calls"],
+            "wall_time_s": eval_snap["wall_time_s"],
+            "max_wall_s": eval_snap["max_wall_s"],
+            "n_opt": eval_snap["n_opt"],
         }
 
         ts = time.monotonic()

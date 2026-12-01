@@ -1,6 +1,21 @@
-# Crobot MuJoCo 4.0 Simulator & Agent Benchmark Platform (`ros2car_sim`)
+# Crobot MuJoCo 4.0 Simulator & Agent Benchmark Platform (`ros2car_sim` v2)
 
-Cross-platform offline MuJoCo 4.0 physics + camera simulator and fair Agent evaluation benchmark for the Crobot suction-cup arm rover.
+Cross-platform offline MuJoCo 4.0 physics + camera simulator and strict real-car-noise Agent benchmark platform for the Crobot suction-cup arm rover.
+
+---
+
+## Highlights (v2)
+
+- **Official Crobot CAD 3D Model (`assets/meshes/*.STL`)**: Self-contained official chassis, drive wheels, rear caster, lidar, ultrasonic, pitched camera, and 4-bar articulated arm STL meshes with exact XACRO kinematics, light-wood top cover (`#d8be92`), power/status LEDs, teal shoulder servo accents, specular metallic hex nut, and translucent white dual-bellows suction cup — with zero-leak `MjrContext` mesh VBO reuse (`< 40 MB` RSS delta over 20 preset swaps).
+- **Modern `100vh` Robotics Workbench UI (`web_ui.html`)**: Zero-build dark Foxglove/Rerun-style viewport-locked layout (`100vw × 100vh`, zero page scroll), live dual views (`3rd-Person 3D` + `1st-Person Robot Camera`), 5 real-time KPI cards (`Episode & Score`, `Calls Budget`, `Wall Time`, `Arm & Pump`, `Ultrasonic & REC`), collapsible `Manual Control (Teleop)` dock (collapsed by default), slide-over `Settings` drawer (4 tabs: `Scene`, `Objects`, `Noise & Eval`, `Config JSON`), and one-click `EN / 中文` toggle (defaults to pure English).
+- **Declarative Single-File Config Import / Export**: Launch via `--config configs/<file>.json` or hot-swap via `POST /api/scene/import` & `GET /api/scene/export` (templates included in [`configs/`](configs/)).
+- **Zero Static Camera Jitter & Automatic `./episodes/` Recording**: `cam_jitter_px=0.0` by default (episode-fixed color/grain realism with bit-stable stationary frames); automatic recording to `./episodes/<YYYYMMDD_HHMMSS>__<tag>__<task>__seed<N>/` (`frames/`, `trajectory.jsonl`, `final_eval.json`), toggleable with `--record-dir` / `--no-record`.
+- **Fair Open-Loop Physics & Strict Veto Benchmark (L1–L6)**:
+  - Open-loop arm servo by default (`--expose-tactile-stall` OFF: block-top contact never leaks free `stalled: true` or true stopped Z);
+  - Overpress `> 6 mm` blind-slam protection rejects suction and applies realistic lateral slip/tipping impulse;
+  - Movable rigid-body bowls in L3/L6;
+  - `REAL_CAR_FULL_NOISE` injected on L3–L6 (seeded asymmetric left/right turning `1.5×–1.9×`, chassis deadband & yaw drift, `24°–30°` 4-bar Z-descent drift, XY/Z servo jitter, strong shadows, metallic hex nut);
+  - Server-side strict one-strike veto enforcement (`BUDGET_EXCEEDED`, `TIMEOUT`, `CONTAINER_DISTURBED`, `MID_AIR_DROP`, `MISSED_RELEASE`, `WRONG_OBJECT_GRASPED`, `BASE_BLOCK_KNOCKED`, `OUT_OF_BOUNDS`, `HARD_CRASH`) locking `strict_score=0`, `spl_score=0.0`, and returning **HTTP `409`** on any subsequent control call.
 
 ---
 
@@ -12,7 +27,10 @@ git clone https://github.com/CaspianW/ros2car-sim-bench.git ros2car_sim && cd ro
 python -m venv .venv && .\.venv\Scripts\Activate.ps1 && pip install -r requirements.txt
 python sim_server.py --task bench_l1_arm_pick --seed 42 --port 8765
 ```
-Or double-click `start_sim.bat` / run `.\start_sim.ps1 -Preset bench_l1_arm_pick`.
+Or launch with a declarative JSON config file:
+```powershell
+python sim_server.py --config configs/custom_example.json --port 8765
+```
 
 ### macOS (Apple Silicon / Intel)
 ```bash
@@ -30,10 +48,6 @@ python3 sim_server.py --task bench_l1_arm_pick --seed 42 --port 8765 --headless
 ```
 > When `DISPLAY` is unset on Linux, `sim_server.py` automatically falls back to `MUJOCO_GL=egl` (or `osmesa` if EGL is unavailable).
 
-### Web UI Language Toggle & Companion Minimal Skill
-- The Web UI (`http://127.0.0.1:8765/`) defaults to **English** (for clean paper/report figures) and includes a one-click **`EN / 中文`** toggle button in the top-right header (also controllable via `?lang=en` or `?lang=zh`).
-- Companion zero-dependency minimal Agent Skill repo: **[ros2car-sim-skill](https://github.com/CaspianW/ros2car-sim-skill)** (`main`: English, `feature/zh`: Chinese).
-
 ---
 
 ## CLI Options · 启动参数
@@ -42,63 +56,68 @@ python3 sim_server.py --task bench_l1_arm_pick --seed 42 --port 8765 --headless
 |---|---|---|
 | `--host` | `127.0.0.1` | HTTP bind host |
 | `--port` | `8765` | HTTP bind port |
-| `--task` / `--preset` | `red3_gray2` | Initial task or scene preset |
-| `--seed` | `2026` | Deterministic RNG seed for reproducible noise & L1–L5 pose perturbation |
-| `--pitch` | Preset default (`29.5°`–`30.0°`) | Override camera downward pitch angle (`10°–55°`) |
-| `--headless` | `false` | Headless benchmark mode (no browser, skips 3rd-person rendering unless requested) |
+| `--task` / `--preset` | `bench_l1_arm_pick` | Initial benchmark task (`bench_l1_arm_pick` .. `bench_l6_dual_sort`) or scene preset |
+| `--config` | `None` | Load complete declarative JSON/YAML config file (e.g. `configs/l6_dual_sort.json`) |
+| `--seed` | `2026` | Deterministic RNG seed for reproducible poses & noise |
+| `--tag` | `""` | Run tag embedded in `./episodes/` folder name |
+| `--pitch` | Preset default (`30.0°`) | Override camera downward pitch angle (`10°–55°`) |
+| `--headless` | `false` | Headless benchmark mode (no browser, skips 3rd-person render unless requested) |
 | `--no-browser` | `false` | Start Web UI without auto-opening browser |
-| `--expose-vacuum-sensor` | `false` | Expose boolean `vacuum_sealed` in `/api/agent/observation` |
-| `--enable-perceive-overlay` | `false` | Opt-in live `perceive_cup` overlay (off by default to keep FPS high & decoupled) |
+| `--record-dir` | `./episodes` | Root directory for automatic episode trajectory & frame recording |
+| `--no-record` | `false` | Disable automatic episode recording (useful in CI / unit tests) |
+| `--expose-vacuum-sensor` | `false` | Opt-in boolean `vacuum_sealed` in `/api/agent/observation` |
+| `--expose-tactile-stall` | `false` | Opt-in block-top tactile stall & encoder feedback (default OFF: open-loop servo) |
+| `--enable-perceive-overlay` | `false` | Opt-in live `perceive_cup` overlay (OFF by default to keep FPS high & decoupled) |
 
 ---
 
-## Benchmark Tasks (L1–L5) · 阶梯评测任务
+## Benchmark Tasks (L1–L6) · 六档评测任务
 
-All 5 benchmark tasks use standard real-car camera framing (`camera_pitch_deg=30.0°`), support deterministic `--seed` perturbations, and report automatic geometric milestone scores (`0 / 25 / 50 / 75 / 100`) via `GET /api/eval/status`:
+All 6 benchmark tasks use real-car camera framing (`camera_pitch_deg=30.0°`), deterministic `--seed` perturbations, strict one-strike veto enforcement, and ready-to-use JSON templates under `configs/`:
 
-| Task ID | Goal | Success Criterion |
-|---|---|---|
-| `bench_l1_arm_pick` | Single red block in arm reach zone (no chassis driving needed) | Lift `red_block` `bottom_z >= 40 mm` and hold `>= 0.5 s` (sim time) |
-| `bench_l2_approach_pick` | Single red block `0.32–0.48 m` ahead, `±18°` bearing | Approach with chassis, grasp, lift `>= 40 mm` and hold `>= 0.5 s` |
-| `bench_l3_color_place` | Red/Yellow/Blue blocks + green shallow bowl (`green_bowl`) | Pick **only** `red_block`, place inside bowl, pump off & settled `>= 0.3 s` |
-| `bench_l4_search_noisy` | Short `28 mm` red block starts outside FOV + distractor + shadows/noise | Rotate to search, approach, grasp, lift `>= 40 mm` and hold `>= 0.5 s` |
-| `bench_l5_stack_blocks` | Red + Yellow blocks on tabletop | Stack `red_block` stably atop `yellow_block`, pump off & settled `>= 0.5 s` |
+| Task ID | Noise Profile | Budget (`max_calls` / `max_wall_s` / `n_opt`) | Goal & Strict Success Criterion |
+|---|---|---|---|
+| `bench_l1_arm_pick` | Zero noise | `16` / `180s` / `8` | Single red block in arm reach zone; lift `bottom_z >= 40 mm` and hold `>= 0.5 s` |
+| `bench_l2_approach_pick` | Zero noise | `24` / `240s` / `12` | Single red block `0.34–0.48 m` ahead, `±18°`; approach, pick & hold `>= 40 mm` for `0.5 s` |
+| `bench_l3_color_place` | `REAL_CAR_FULL_NOISE` | `36` / `360s` / `20` | Red/Yellow/Blue blocks + movable `green_bowl` (`104 mm` inner); place **only** `red_block` inside bowl, pump off & settled `>= 0.3 s` |
+| `bench_l4_search_noisy` | `REAL_CAR_FULL_NOISE` + strong shadows | `36` / `360s` / `18` | Hidden out-of-FOV `28 mm` short `red_block` + yellow distractor; rotate to find, pick & hold `>= 40 mm` for `0.5 s` |
+| `bench_l5_stack_blocks` | `REAL_CAR_FULL_NOISE` + strong shadows | `42` / `420s` / `24` | Stack `red_block` stably atop `yellow_block`, pump off & settled `>= 0.5 s` without knocking base block |
+| `bench_l6_dual_sort` | `REAL_CAR_FULL_NOISE` + strong shadows | `64` / `540s` / `38` | Red/Yellow/Blue blocks + movable `green_bowl` (right) & `blue_bowl` (left); place `red_block` in `green_bowl` AND `yellow_block` in `blue_bowl` (pump off, settled `>= 0.3 s`, ignore `blue_block`) |
 
 ---
 
-## HTTP API (Anti-Cheat Agent vs Eval Judge)
+## HTTP API Reference
 
 ### Evaluated Agent Endpoints (Fair Observation Only)
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/frame.png` | 640×480 1st-person robot camera PNG |
 | `GET` | `/api/frame.yuy2` | 640×480 YUY2 stream + `X-Frame-Seq`, `X-Frame-Ts` |
-| `GET` | `/api/agent/observation` | Legal proprioception/sensors ONLY (`arm_actual_xyz`, `pump_on`, `ultrasonic_m`, `sim_time_s`, `action_count`, `stalled`, `stall_reason`; optional `vacuum_sealed` only if `--expose-vacuum-sensor`). **Never returns block coordinates or ground-truth odom.** |
-| `POST` | `/api/cmd_vel` | `{vx, wz, ttl_s}` — integrated strictly in MuJoCo simulation time (`data.time`) |
-| `POST` | `/api/arm_position` | `{x, y, z, wait, timeout_s}` — returns honest `arrived`, `stalled`, `stall_reason` |
-| `POST` | `/api/pump` | `{on}` — strict `10.5 mm` cup-mouth coverage (`>= 92%`) & flush contact (`dz <= 1.0 mm`) |
+| `GET` | `/api/agent/observation` | Legal sensors ONLY (`arm_cmd_xyz`, `arm_actual_xyz` [mirrors `arm_cmd_xyz` unless `--expose-tactile-stall`], `pump_on`, `ultrasonic_m`, `sim_time_s`, `action_count`, `total_calls`, `stalled`, `stall_reason`; optional `vacuum_sealed`). Counts toward `total_calls`; returns HTTP `409` if terminated. |
+| `POST` | `/api/cmd_vel` | `{vx, wz, ttl_s}` — integrated strictly in MuJoCo simulation time (`data.time`). Returns HTTP `409` if terminated. |
+| `POST` | `/api/arm_position` | `{x, y, z, wait, timeout_s}` — honest hard-collision `contact_stall`; hides block tactile stall unless `--expose-tactile-stall`. Returns HTTP `409` if terminated. |
+| `POST` | `/api/pump` | `{on}` — strict `10.5 mm` cup-mouth coverage (`>= 92%`), flush contact (`dz <= 1.0 mm`), and `> 6 mm` overpress slip rejection. Returns HTTP `409` if terminated. |
 
-### Evaluation Judge & Control Endpoints
+### Evaluation Judge, Config & Workbench Endpoints
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/api/eval/reset` | `{task, seed, expose_vacuum_sensor}` — clean deterministic reset & zeroed counters |
-| `GET` | `/api/eval/status` | Judge-only status: `success`, `stage_score`, `stage_detail`, `sim_time_s`, `action_count`, `collision_count`, `oob_count`, ground-truth `blocks`, `targets`, `odom` |
-| `GET` | `/api/health` | Server health, `fps`, active `preset`, `seed`, `headless` |
-| `GET` | `/api/state` | Full Web UI & ROS bridge snapshot |
-| `POST` | `/api/scene/preset` | `{preset, seed}` — load clean preset snapshot |
-| `POST` | `/api/scene/reset` | `{seed}` — restore clean base preset snapshot & reset RNG |
-| `POST` | `/api/scene/config` | Live scene config update (`floor`, `wall`, `lighting`, `blocks`, `targets`, `noise`, `camera_pitch_deg`) |
-| `POST` | `/api/blocks/batch` / `/api/blocks/randomize` | Batch spawn (`grid` / `random` / `stack`) or randomize blocks |
-| `GET` | `/` / `/api/view/first.jpg` / `/api/view/third.jpg` | Offline Web UI & live JPEG streams |
+| `POST` | `/api/eval/reset` | `{task, seed, tag, expose_vacuum_sensor, expose_tactile_stall}` — deterministic reset, zeroed counters, new `./episodes/` folder |
+| `GET` | `/api/eval/status` | Judge status: `terminated`, `failed_reason`, `success`, `strict_score` (`0\|100`), `spl_score`, `diagnostic_stage_score`, `total_calls`, `max_calls`, `wall_time_s`, `max_wall_s`, `n_opt`, `episode_dir`, `blocks`, `targets`, `odom` |
+| `POST` | `/api/scene/import` | Import full declarative JSON config (`{...}`, `{"config": {...}}`, or `{"path": "configs/...json"}`) atomically |
+| `GET` | `/api/scene/export` | Export current complete scene + noise + `eval_rules` JSON (`Content-Disposition: attachment`) |
+| `GET` | `/api/health` / `/api/state` | Server health and full Web UI / ROS bridge state snapshot |
+| `POST` | `/api/scene/preset` / `/api/scene/reset` / `/api/scene/config` | Preset load, clean reset, or live scene mutation |
+| `POST` | `/api/blocks/batch` / `/api/blocks/randomize` | Batch spawn (`grid` / `random` / `stack`) or collision-free randomize |
+| `GET` | `/` / `/api/view/first.jpg` / `/api/view/third.jpg` | Offline `100vh` Web UI & live JPEG streams |
 
 ---
 
 ## Running Tests · 测试验证
 
 ```bash
-# Standalone benchmark platform tests (no external skill repo required)
+# Standalone v2 benchmark platform suite (11 tests, no external skill repo required)
 python -m unittest -v tests/test_benchmark_platform.py
 
-# Optional full real-car skill integration tests (requires legacy ros2-car-pick skill)
+# Legacy real-car skill integration suite (7 tests, requires ros2-car-pick skill)
 python -m unittest -v tests/test_sim_e2e.py
 ```

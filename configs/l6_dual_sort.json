@@ -1,0 +1,165 @@
+{
+  "task": "bench_l6_dual_sort",
+  "preset": "bench_l6_dual_sort",
+  "seed": 42,
+  "tag": "l6_dual_sort",
+  "camera_pitch_deg": 30.0,
+  "floor": {
+    "color": "#e6e0dc",
+    "texture": "matte_desk",
+    "reflectance": 0.0,
+    "specular": 0.11
+  },
+  "wall": {
+    "color": "#b8afa9",
+    "x_m": 1.12
+  },
+  "lighting": {
+    "preset": "lab_shadow_close",
+    "azimuth_deg": -173.0,
+    "elevation_deg": 58.0,
+    "intensity": 1.02,
+    "ambient": 0.3,
+    "tint_rgb": [
+      0.99,
+      0.99,
+      1.0
+    ],
+    "cast_shadow": true,
+    "shadow_size": 2048,
+    "key_diffuse_scale": 0.28,
+    "fill_intensity": 0.2,
+    "soft_shadow": true
+  },
+  "car": {
+    "x": 0.0,
+    "y": 0.0,
+    "yaw_deg": 0.0,
+    "arm_xyz": [
+      250.0,
+      0.0,
+      110.0
+    ],
+    "nut_style": "metallic_hex"
+  },
+  "blocks": [
+    {
+      "name": "red_block",
+      "size_mm": [
+        50.0,
+        50.0,
+        50.0
+      ],
+      "pos_m": [
+        0.375,
+        0.0608
+      ],
+      "z_m": 0.0,
+      "stack_on": "",
+      "yaw_deg": 17.26,
+      "color": "#e23c42",
+      "roughness": 0.5,
+      "mass": 0.08
+    },
+    {
+      "name": "yellow_block",
+      "size_mm": [
+        50.0,
+        50.0,
+        50.0
+      ],
+      "pos_m": [
+        0.3919,
+        -0.0733
+      ],
+      "z_m": 0.0,
+      "stack_on": "",
+      "yaw_deg": -18.17,
+      "color": "#ebd448",
+      "roughness": 0.5,
+      "mass": 0.08
+    },
+    {
+      "name": "blue_block",
+      "size_mm": [
+        50.0,
+        50.0,
+        50.0
+      ],
+      "pos_m": [
+        0.4785,
+        0.0064
+      ],
+      "z_m": 0.0,
+      "stack_on": "",
+      "yaw_deg": -3.44,
+      "color": "#3474d6",
+      "roughness": 0.5,
+      "mass": 0.08
+    }
+  ],
+  "targets": [
+    {
+      "name": "green_bowl",
+      "kind": "bowl",
+      "pos_m": [
+        0.2859,
+        -0.2084
+      ],
+      "size_mm": [
+        116.0,
+        116.0,
+        18.0
+      ],
+      "wall_mm": 6.0,
+      "yaw_deg": 0.0,
+      "color": "#3ea868",
+      "movable": true,
+      "mass": 0.32
+    },
+    {
+      "name": "blue_bowl",
+      "kind": "bowl",
+      "pos_m": [
+        0.3002,
+        0.1858
+      ],
+      "size_mm": [
+        116.0,
+        116.0,
+        18.0
+      ],
+      "wall_mm": 6.0,
+      "yaw_deg": 0.0,
+      "color": "#3474d6",
+      "movable": true,
+      "mass": 0.32
+    }
+  ],
+  "noise": {
+    "arm_noise_mm": 0.0,
+    "arm_xy_jitter_mm": 1.8,
+    "arm_z_jitter_mm": 1.5,
+    "arm_deadband_mm": 1.0,
+    "arm_z_backlash_mm": 2.0,
+    "arm_z_drift_deg": 27.54,
+    "chassis_slip": 0.1,
+    "chassis_deadband_s": 0.073,
+    "chassis_yaw_drift": 0.128,
+    "chassis_turn_asym": 1.58,
+    "cam_jitter_px": 0.0,
+    "cam_color_shift": 0.08,
+    "cam_sensor_noise": 1.2,
+    "strict_suction_seal": true,
+    "suction_min_coverage": 0.92,
+    "overpress_reject_mm": 6.0
+  },
+  "eval_rules": {
+    "max_calls": 64,
+    "max_wall_s": 540.0,
+    "n_opt": 38,
+    "expose_vacuum_sensor": false,
+    "expose_tactile_stall": false,
+    "strict_veto": true
+  }
+}
