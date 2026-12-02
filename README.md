@@ -6,7 +6,7 @@ Cross-platform offline MuJoCo 4.0 physics + camera simulator and strict real-car
 
 ## Highlights (v2)
 
-- **Official Crobot CAD 3D Model (`assets/meshes/*.STL`)**: Self-contained official chassis, drive wheels, rear caster, lidar, ultrasonic, pitched camera, and 4-bar articulated arm STL meshes with exact XACRO kinematics, light-wood top cover (`#d8be92`), power/status LEDs, teal shoulder servo accents, specular metallic hex nut, and translucent white dual-bellows suction cup — with zero-leak `MjrContext` mesh VBO reuse (`< 40 MB` RSS delta over 20 preset swaps).
+- **Official Crobot CAD 3D Model (`assets/meshes/*.STL`) & HD `1280×960` 4× MSAA Rendering**: Self-contained official chassis, drive wheels, rear caster, lidar, ultrasonic, front-mounted pitched USB camera + upright U-bracket, semi-matte black acrylic top deck (`#161920`) + 6 brass hex standoffs + power/status LEDs, teal shoulder servo accents, full analytical double-parallelogram 4-bar linkage (upper dual parallel pushrods, vertical elbow CNC truss bellcrank, forearm front pull-rod pinned to `end_link.STL`'s front lobe, silver hex pivot bolts, translucent curved silicone air tube), specular metallic hex nut, and translucent white dual-bellows suction cup — rendered at `1280×960` with `4× MSAA` (auto-fallback) and `4096` orthographic shadows while preserving `640×480` Agent camera endpoints and zero-leak `MjrContext` reuse (`< 40 MB` RSS delta over 20 preset swaps).
 - **Modern `100vh` Robotics Workbench UI (`web_ui.html`)**: Zero-build dark Foxglove/Rerun-style viewport-locked layout (`100vw × 100vh`, zero page scroll), live dual views (`3rd-Person 3D` + `1st-Person Robot Camera`), 5 real-time KPI cards (`Episode & Score`, `Calls Budget`, `Wall Time`, `Arm & Pump`, `Ultrasonic & REC`), collapsible `Manual Control (Teleop)` dock (collapsed by default), slide-over `Settings` drawer (4 tabs: `Scene`, `Objects`, `Noise & Eval`, `Config JSON`), and one-click `EN / 中文` toggle (defaults to pure English).
 - **Declarative Single-File Config Import / Export**: Launch via `--config configs/<file>.json` or hot-swap via `POST /api/scene/import` & `GET /api/scene/export` (templates included in [`configs/`](configs/)).
 - **Zero Static Camera Jitter & Automatic `./episodes/` Recording**: `cam_jitter_px=0.0` by default (episode-fixed color/grain realism with bit-stable stationary frames); automatic recording to `./episodes/<YYYYMMDD_HHMMSS>__<tag>__<task>__seed<N>/` (`frames/`, `trajectory.jsonl`, `final_eval.json`), toggleable with `--record-dir` / `--no-record`.
@@ -108,14 +108,14 @@ All 6 benchmark tasks use real-car camera framing (`camera_pitch_deg=30.0°`), d
 | `GET` | `/api/health` / `/api/state` | Server health and full Web UI / ROS bridge state snapshot |
 | `POST` | `/api/scene/preset` / `/api/scene/reset` / `/api/scene/config` | Preset load, clean reset, or live scene mutation |
 | `POST` | `/api/blocks/batch` / `/api/blocks/randomize` | Batch spawn (`grid` / `random` / `stack`) or collision-free randomize |
-| `GET` | `/` / `/api/view/first.jpg` / `/api/view/third.jpg` | Offline `100vh` Web UI & live JPEG streams |
+| `GET` | `/` / `/api/view/{first,third}.jpg` / `/api/view/{first,third}.png` | Offline `100vh` Web UI, live `1280×960` 4:4:4 JPEG streams, and lossless `1280×960` PNG snapshots |
 
 ---
 
 ## Running Tests · 测试验证
 
 ```bash
-# Standalone v2 benchmark platform suite (12 tests, no external skill repo required)
+# Standalone v2 benchmark platform suite (13 tests, no external skill repo required)
 python -m unittest -v tests/test_benchmark_platform.py
 
 # Legacy real-car skill integration suite (7 tests, requires ros2-car-pick skill)

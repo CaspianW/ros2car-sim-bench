@@ -38,6 +38,10 @@ import mujoco  # noqa: E402
 
 from episode_recorder import EpisodeRecorder  # noqa: E402
 from model_builder import (  # noqa: E402
+    ARM_L1,
+    ARM_L2,
+    ARM_SHOULDER_DX,
+    ARM_SHOULDER_DZ,
     ARM_X_BASE_M,
     ARM_X_REF,
     ARM_X_SCALE,
@@ -45,6 +49,15 @@ from model_builder import (  # noqa: E402
     ARM_Z_REF,
     ARM_Z_SCALE,
     CAM_FOVY_DEG,
+    PAR_BELL_Y,
+    PAR_FORE_Y,
+    PAR_FRONT_DR,
+    PAR_FRONT_DZ,
+    PAR_SH_MID_DR,
+    PAR_SH_MID_DZ,
+    PAR_SH_TOP_DR,
+    PAR_SH_TOP_DZ,
+    PAR_UPPER_Y,
     US_BUMPER_LOCAL,
     US_RAY_ORIGIN_X,
     apply_z_drift_to_local_m,
@@ -70,8 +83,10 @@ from scene_presets import (  # noqa: E402
 
 FP_WIDTH = 640
 FP_HEIGHT = 480
-TP_WIDTH = 800
-TP_HEIGHT = 600
+FP_HD_WIDTH = 1280
+FP_HD_HEIGHT = 960
+TP_WIDTH = 1280
+TP_HEIGHT = 960
 
 ORBIT_PRESETS = {
     "iso": {"azimuth": 132.0, "elevation": -22.0, "distance": 0.92, "lookat": [0.16, 0.0, 0.14]},
@@ -214,6 +229,19 @@ def _resolve_sim_ids(model):
             mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, f"spring_ring_{i}")
             for i in range(5)
         ],
+        "fourbar_gids": {
+            gname: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, gname)
+            for gname in (
+                "par_up_top_l", "par_up_top_r",
+                "par_up_mid_l", "par_up_mid_r",
+                "el_bell_rear_l", "el_bell_rear_r",
+                "el_bell_bot_l", "el_bell_bot_r",
+                "el_bell_hyp_l", "el_bell_hyp_r",
+                "bolt_e_top", "bolt_e_mid", "bolt_e_front",
+                "par_fore_l", "par_fore_r",
+                "arm_tube_0", "arm_tube_1", "arm_tube_2", "arm_tube_3", "arm_tube_4", "arm_tube_5",
+            )
+        },
         "arm_collider_gids": arm_collider_gids,
         "chassis_gid": chassis_gid,
         "wall_gid": wall_gid,
@@ -221,8 +249,42 @@ def _resolve_sim_ids(model):
     }
 
 
+def _ry_quat(angle_rad):
+    half = 0.5 * float(angle_rad)
+    return (math.cos(half), 0.0, math.sin(half), 0.0)
+
+
+def _place_rz_bar(model, gid, r0, z0, r1, z1, y_pos, set_half_len=False, end_pad=0.0):
+    if gid < 0:
+        return
+    dr = r1 - r0
+    dz = z1 - z0
+    model.geom_sameframe[gid] = mujoco.mjtSameFrame.mjSAMEFRAME_NONE
+    model.geom_pos[gid] = (0.5 * (r0 + r1), float(y_pos), 0.5 * (z0 + z1))
+    model.geom_quat[gid] = _ry_quat(math.atan2(-dz, dr))
+    if set_half_len:
+        model.geom_size[gid, 0] = max(0.002, 0.5 * math.hypot(dr, dz) + float(end_pad))
+
+
+def _place_3d_capsule(model, gid, p0, p1):
+    if gid < 0:
+        return
+    dx = float(p1[0] - p0[0])
+    dy = float(p1[1] - p0[1])
+    dz = float(p1[2] - p0[2])
+    seg_len = math.sqrt(dx * dx + dy * dy + dz * dz)
+    model.geom_sameframe[gid] = mujoco.mjtSameFrame.mjSAMEFRAME_NONE
+    model.geom_pos[gid] = (0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2]))
+    if seg_len > 1e-7:
+        quat = np.zeros(4, dtype=np.float64)
+        vec = np.array([dx / seg_len, dy / seg_len, dz / seg_len], dtype=np.float64)
+        mujoco.mju_quatZ2Vec(quat, vec)
+        model.geom_quat[gid] = quat
+    model.geom_size[gid, 1] = max(0.001, 0.5 * seg_len)
+
+
 def _sync_fourbar_visual_links(model, data, ids=None):
-    """Sync visual 4-bar upper/forearm hinge angles and compress/expand coil spring visuals."""
+    """Sync visual double-parallelogram 4-bar linkages, elbow bellcrank, air tube, and coil spring."""
     if ids is None:
         ids = _resolve_sim_ids(model)
     jq = ids["jnt_qpos"]
@@ -232,6 +294,68 @@ def _sync_fourbar_visual_links(model, data, ids=None):
     data.qpos[jq["arm_el"]] = q_el
     data.qvel[jd["arm_sh"]] = 0.0
     data.qvel[jd["arm_el"]] = 0.0
+
+    # Exact analytical double-parallelogram linkage sync in arm_turret (r, z) plane
+    fb = ids.get("fourbar_gids") or {}
+    if fb:
+        sr, sz = ARM_SHOULDER_DX, ARM_SHOULDER_DZ
+        er = sr + ARM_L1 * math.cos(q_sh)
+        ez = sz - ARM_L1 * math.sin(q_sh)
+        q_fa = q_sh + q_el
+        wr = er + ARM_L2 * math.cos(q_fa)
+        wz = ez - ARM_L2 * math.sin(q_fa)
+
+        s_top_r, s_top_z = sr + PAR_SH_TOP_DR, sz + PAR_SH_TOP_DZ
+        s_mid_r, s_mid_z = sr + PAR_SH_MID_DR, sz + PAR_SH_MID_DZ
+        e_top_r, e_top_z = er + PAR_SH_TOP_DR, ez + PAR_SH_TOP_DZ
+        e_mid_r, e_mid_z = er + PAR_SH_MID_DR, ez + PAR_SH_MID_DZ
+        e_fr_r, e_fr_z = er + PAR_FRONT_DR, ez + PAR_FRONT_DZ
+        w_fr_r, w_fr_z = wr + PAR_FRONT_DR, wz + PAR_FRONT_DZ
+
+        # 1. Upper-arm dual parallel aluminum pushrods (S_top <-> E_top, S_mid <-> E_mid)
+        _place_rz_bar(model, fb.get("par_up_top_l", -1), s_top_r, s_top_z, e_top_r, e_top_z, PAR_UPPER_Y)
+        _place_rz_bar(model, fb.get("par_up_top_r", -1), s_top_r, s_top_z, e_top_r, e_top_z, -PAR_UPPER_Y)
+        _place_rz_bar(model, fb.get("par_up_mid_l", -1), s_mid_r, s_mid_z, e_mid_r, e_mid_z, PAR_UPPER_Y)
+        _place_rz_bar(model, fb.get("par_up_mid_r", -1), s_mid_r, s_mid_z, e_mid_r, e_mid_z, -PAR_UPPER_Y)
+
+        # 2. Elbow vertical triangular bellcrank truss (E, E_top, E_front)
+        _place_rz_bar(model, fb.get("el_bell_rear_l", -1), er, ez, e_top_r, e_top_z, PAR_BELL_Y, True, 0.004)
+        _place_rz_bar(model, fb.get("el_bell_rear_r", -1), er, ez, e_top_r, e_top_z, -PAR_BELL_Y, True, 0.004)
+        _place_rz_bar(model, fb.get("el_bell_bot_l", -1), er, ez, e_fr_r, e_fr_z, PAR_BELL_Y, True, 0.004)
+        _place_rz_bar(model, fb.get("el_bell_bot_r", -1), er, ez, e_fr_r, e_fr_z, -PAR_BELL_Y, True, 0.004)
+        _place_rz_bar(model, fb.get("el_bell_hyp_l", -1), e_top_r, e_top_z, e_fr_r, e_fr_z, PAR_BELL_Y, True, 0.004)
+        _place_rz_bar(model, fb.get("el_bell_hyp_r", -1), e_top_r, e_top_z, e_fr_r, e_fr_z, -PAR_BELL_Y, True, 0.004)
+
+        # 3. Elbow silver hex bolts (E_top, E_mid, E_front)
+        for bname, br, bz in (
+            ("bolt_e_top", e_top_r, e_top_z),
+            ("bolt_e_mid", e_mid_r, e_mid_z),
+            ("bolt_e_front", e_fr_r, e_fr_z),
+        ):
+            gid = fb.get(bname, -1)
+            if gid >= 0:
+                model.geom_pos[gid] = (br, 0.0, bz)
+
+        # 4. Forearm front parallel pull-rod (E_front <-> W_front)
+        _place_rz_bar(model, fb.get("par_fore_l", -1), e_fr_r, e_fr_z, w_fr_r, w_fr_z, PAR_FORE_Y)
+        _place_rz_bar(model, fb.get("par_fore_r", -1), e_fr_r, e_fr_z, w_fr_r, w_fr_z, -PAR_FORE_Y)
+
+        # 5. Soft curved translucent silicone air tube arching smoothly in 3D from elbow to wrist fitting
+        p0 = (er - 0.006, 0.011, ez + 0.014)
+        p2 = (wr + 0.028, 0.002, wz - 0.032)
+        p1 = (0.5 * (p0[0] + p2[0]) + 0.022, 0.014, 0.5 * (p0[2] + p2[2]) + 0.042)
+        n_seg = 6
+        pts = []
+        for k in range(n_seg + 1):
+            t = k / float(n_seg)
+            u = 1.0 - t
+            pts.append((
+                u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0],
+                u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1],
+                u * u * p0[2] + 2.0 * u * t * p1[2] + t * t * p2[2],
+            ))
+        for k in range(n_seg):
+            _place_3d_capsule(model, fb.get(f"arm_tube_{k}", -1), pts[k], pts[k + 1])
 
     q_spring = _clamp(data.qpos[jq["cup_spring"]], 0.0, 0.014)
     z_wrist_bot = -0.0325
@@ -282,9 +406,11 @@ def _encode_png(rgb):
     return buf.getvalue()
 
 
-def _encode_jpg(rgb, quality=86):
+def _encode_jpg(rgb, quality=93, subsampling=0):
     buf = io.BytesIO()
-    PILImage.fromarray(rgb, mode="RGB").save(buf, format="JPEG", quality=int(quality))
+    PILImage.fromarray(rgb, mode="RGB").save(
+        buf, format="JPEG", quality=int(quality), subsampling=int(subsampling)
+    )
     return buf.getvalue()
 
 
@@ -333,7 +459,7 @@ def _apply_matte_texture_grain(model, cfg):
 
 
 class _PersistentOffscreenRenderer:
-    """Single-GLContext / reusable-MjrContext renderer supporting static CAD STL meshes with zero leak."""
+    """Single-GLContext / reusable-MjrContext HD MSAA renderer supporting static CAD STL meshes with zero leak."""
 
     def __init__(self, max_width=TP_WIDTH, max_height=TP_HEIGHT):
         self.max_width = int(max_width)
@@ -341,10 +467,13 @@ class _PersistentOffscreenRenderer:
         self._gl = None
         self._mjr = None
         self._shadow_size = None
+        self._offsamples = None
+        self._offsamples_fallback = False
         self._ntex_cap = 0
         self._mesh_sig = None
         self._scene = None
         self._fp_buf = np.empty((FP_HEIGHT, FP_WIDTH, 3), dtype=np.uint8)
+        self._fp_hd_buf = np.empty((FP_HD_HEIGHT, FP_HD_WIDTH, 3), dtype=np.uint8)
         self._tp_buf = np.empty((TP_HEIGHT, TP_WIDTH, 3), dtype=np.uint8)
         self._fp_cam = mujoco.MjvCamera()
         self._fp_cam.type = mujoco.mjtCamera.mjCAMERA_FIXED
@@ -354,11 +483,16 @@ class _PersistentOffscreenRenderer:
             self._gl = mujoco.GLContext(self.max_width, self.max_height)
         self._gl.make_current()
 
+        if self._offsamples_fallback and int(model.vis.quality.offsamples) > 0:
+            model.vis.quality.offsamples = 0
+
         shadow_sz = int(model.vis.quality.shadowsize)
+        offsamples = int(model.vis.quality.offsamples)
         mesh_sig = (int(model.nmesh), int(model.nmeshvert), int(model.nmeshface))
         can_reuse = (
             self._mjr is not None
             and shadow_sz == self._shadow_size
+            and offsamples == self._offsamples
             and int(model.ntex) <= self._ntex_cap
             and mesh_sig == self._mesh_sig
             and int(model.nskin) == 0
@@ -373,12 +507,22 @@ class _PersistentOffscreenRenderer:
                 except Exception:
                     pass
                 self._mjr = None
-            self._mjr = mujoco.MjrContext(model, mujoco.mjtFontScale.mjFONTSCALE_150)
+            try:
+                self._mjr = mujoco.MjrContext(model, mujoco.mjtFontScale.mjFONTSCALE_150)
+            except Exception:
+                if int(model.vis.quality.offsamples) > 0:
+                    model.vis.quality.offsamples = 0
+                    offsamples = 0
+                    self._offsamples_fallback = True
+                    self._mjr = mujoco.MjrContext(model, mujoco.mjtFontScale.mjFONTSCALE_150)
+                else:
+                    raise
             self._shadow_size = shadow_sz
+            self._offsamples = offsamples
             self._ntex_cap = int(self._mjr.ntexture)
             self._mesh_sig = mesh_sig
 
-        self._scene = mujoco.MjvScene(model, maxgeom=1600)
+        self._scene = mujoco.MjvScene(model, maxgeom=1800)
         self._fp_cam.type = mujoco.mjtCamera.mjCAMERA_FIXED
         self._fp_cam.fixedcamid = int(cam_id)
 
@@ -392,6 +536,17 @@ class _PersistentOffscreenRenderer:
         mujoco.mjr_render(vp, self._scene, self._mjr)
         mujoco.mjr_readPixels(self._fp_buf, None, vp, self._mjr)
         return self._fp_buf[::-1].copy()
+
+    def render_fp_hd(self, model, data, opt_fp):
+        self._gl.make_current()
+        mujoco.mjv_updateScene(
+            model, data, opt_fp, None, self._fp_cam, mujoco.mjtCatBit.mjCAT_ALL, self._scene
+        )
+        vp = mujoco.MjrRect(0, 0, FP_HD_WIDTH, FP_HD_HEIGHT)
+        mujoco.mjr_setBuffer(mujoco.mjtFramebuffer.mjFB_OFFSCREEN, self._mjr)
+        mujoco.mjr_render(vp, self._scene, self._mjr)
+        mujoco.mjr_readPixels(self._fp_hd_buf, None, vp, self._mjr)
+        return self._fp_hd_buf[::-1].copy()
 
     def render_tp(self, model, data, mjv_cam, opt_tp):
         self._gl.make_current()
@@ -421,6 +576,7 @@ class _PersistentOffscreenRenderer:
                 pass
             self._gl = None
         self._shadow_size = None
+        self._offsamples = None
         self._ntex_cap = 0
         self._mesh_sig = None
 
@@ -494,6 +650,8 @@ class SimEngine:
         self._frame_png = b""
         self._frame_fp_jpg = b""
         self._frame_tp_jpg = b""
+        self._frame_fp_hd_rgb = None
+        self._frame_tp_rgb = None
         self._frame_seq = 0
         self._frame_ts = 0.0
         self._state = {}
@@ -781,6 +939,23 @@ class SimEngine:
                 self._tp_render_requested = True
                 return self._frame_tp_jpg
         raise ValueError(f"unknown view '{view}'; expected 'first' or 'third'")
+
+    def get_view_png(self, view):
+        """Return lossless HD PNG for Web UI / paper figures (encoded on demand)."""
+        v = str(view or "").strip().lower()
+        with self._lock:
+            if v == "first":
+                rgb = self._frame_fp_hd_rgb
+                fallback_png = self._frame_png
+            elif v == "third":
+                self._tp_render_requested = True
+                rgb = self._frame_tp_rgb
+                fallback_png = b""
+            else:
+                raise ValueError(f"unknown view '{view}'; expected 'first' or 'third'")
+        if rgb is not None:
+            return _encode_png(rgb)
+        return fallback_png
 
     def set_cmd_vel(self, vx, wz, ttl_s=0.45):
         vx_c = _clamp(vx, -0.8, 0.8)
@@ -2513,7 +2688,7 @@ class SimEngine:
         out = img.astype(np.float32)
         if ep_gain is not None:
             out = out * ep_gain[None, None, :]
-        if ep_grain is not None:
+        if ep_grain is not None and ep_grain.shape == out.shape:
             out = out + ep_grain
         return np.clip(out, 0.0, 255.0).astype(np.uint8)
 
@@ -2523,13 +2698,21 @@ class SimEngine:
         renderer = ctx["_renderer"]
         now = time.monotonic()
 
-        # 1st-person robot camera (group 3 rover body/boards hidden from FPV)
+        # 1st-person robot camera (640x480 calibrated stream for Agent / YUY2 / frame.png)
         rgb_fp = self._apply_camera_realism(ctx, renderer.render_fp(model, data, ctx["opt_fp"]))
         yuy2_bytes = rgb_to_yuy2_bytes(rgb_fp)
         png_bytes = _encode_png(rgb_fp)
-        fp_jpg_bytes = _encode_jpg(rgb_fp, quality=88)
 
-        # 3rd-person orbit camera (skipped in headless mode unless explicitly requested via /api/view/third.jpg)
+        # HD Web UI 1st-person view (1280x960 in GUI mode; skipped in --headless for speed)
+        rgb_fp_hd = None
+        if not self._headless:
+            rgb_fp_hd = self._apply_camera_realism(ctx, renderer.render_fp_hd(model, data, ctx["opt_fp"]))
+            fp_jpg_bytes = _encode_jpg(rgb_fp_hd, quality=93, subsampling=0)
+        else:
+            fp_jpg_bytes = _encode_jpg(rgb_fp, quality=93, subsampling=0)
+
+        # 3rd-person HD orbit camera (1280x960; skipped in --headless unless requested)
+        rgb_tp = None
         tp_jpg_bytes = None
         if (not self._headless) or self._tp_render_requested:
             ids = ctx["ids"]
@@ -2544,7 +2727,7 @@ class SimEngine:
                 ly += float(data.qpos[car_qpos[1]])
             mjv_cam.lookat[:] = [lx, ly, lz]
             rgb_tp = renderer.render_tp(model, data, mjv_cam, ctx["opt_tp"])
-            tp_jpg_bytes = _encode_jpg(rgb_tp, quality=86)
+            tp_jpg_bytes = _encode_jpg(rgb_tp, quality=93, subsampling=0)
 
         # Build live state, anti-cheat agent observation, and judge eval snapshots
         ids = ctx["ids"]
@@ -2732,8 +2915,10 @@ class SimEngine:
             self._frame_yuy2 = yuy2_bytes
             self._frame_png = png_bytes
             self._frame_fp_jpg = fp_jpg_bytes
+            self._frame_fp_hd_rgb = rgb_fp_hd
             if tp_jpg_bytes is not None:
                 self._frame_tp_jpg = tp_jpg_bytes
+                self._frame_tp_rgb = rgb_tp
             state_snap["frame_seq"] = seq
             self._state = state_snap
             self._agent_obs = agent_obs

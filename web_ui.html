@@ -614,6 +614,7 @@
             <input id="chk-follow" type="checkbox" checked/>
             <span data-i18n="followCar">Follow</span>
           </label>
+          <button id="btn-tp-png" class="hud-btn" type="button" data-i18n="btnPng">PNG</button>
         </div>
       </div>
       <div class="view-hud-bottom" data-i18n="orbitHint">Left drag: orbit | Right drag: pan | Wheel: zoom</div>
@@ -634,6 +635,7 @@
             <input id="chk-overlay" type="checkbox"/>
             <span data-i18n="overlayLbl">Overlay</span>
           </label>
+          <button id="btn-fp-png" class="hud-btn" type="button" data-i18n="btnPng">PNG</button>
         </div>
       </div>
     </section>
@@ -953,6 +955,7 @@
       followCar: "Follow",
       orbitHint: "Left drag: orbit | Right drag: pan | Wheel: zoom",
       overlayLbl: "Overlay",
+      btnPng: "PNG",
       kpiEpisode: "Episode & Score",
       kpiCalls: "Calls Budget",
       kpiWall: "Wall Time",
@@ -1041,6 +1044,7 @@
       followCar: "\u8ddf\u968f",
       orbitHint: "\u5de6\u952e\u62d6\u62fd\u65cb\u8f6c | \u53f3\u952e\u5e73\u79fb | \u6eda\u8f6e\u7f29\u653e",
       overlayLbl: "\u53e0\u52a0\u5c42",
+      btnPng: "\u65e0\u635f\u56fe",
       kpiEpisode: "\u8bc4\u6d4b\u72b6\u6001\u4e0e\u5f97\u5206",
       kpiCalls: "\u8c03\u7528\u6b65\u6570\u9884\u7b97",
       kpiWall: "\u8017\u65f6\u7edf\u8ba1",
@@ -1574,6 +1578,8 @@
   });
   $("chk-follow").onchange = () => apiPost("/api/camera/orbit", { follow_car: $("chk-follow").checked }).catch(() => {});
   $("chk-overlay").onchange = () => drawFpOverlay(lastState);
+  $("btn-tp-png").onclick = () => { window.location.href = "/api/view/third.png?t=" + Date.now(); };
+  $("btn-fp-png").onclick = () => { window.location.href = "/api/view/first.png?t=" + Date.now(); };
 
   const nudgePitch = (delta) => {
     const cur = parseFloat($("sl-pitch").value || "30");

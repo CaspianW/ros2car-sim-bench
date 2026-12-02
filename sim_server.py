@@ -181,6 +181,32 @@ class SimRequestHandler(BaseHTTPRequestHandler):
                 self._send_bytes(200, jpg, "image/jpeg")
                 return
 
+            if path == "/api/view/first.png":
+                png = engine.get_view_png("first")
+                if not png:
+                    self._send_json(503, {"ok": False, "error": "first-person png not ready"})
+                    return
+                self._send_bytes(
+                    200,
+                    png,
+                    "image/png",
+                    extra_headers={"Content-Disposition": 'attachment; filename="crobot_first_hd.png"'},
+                )
+                return
+
+            if path == "/api/view/third.png":
+                png = engine.get_view_png("third")
+                if not png:
+                    self._send_json(503, {"ok": False, "error": "third-person png not ready"})
+                    return
+                self._send_bytes(
+                    200,
+                    png,
+                    "image/png",
+                    extra_headers={"Content-Disposition": 'attachment; filename="crobot_third_hd.png"'},
+                )
+                return
+
             self._send_json(404, {"ok": False, "error": f"unknown endpoint: {path}"})
         except Exception as exc:
             self._send_json(500, {"ok": False, "error": str(exc)})

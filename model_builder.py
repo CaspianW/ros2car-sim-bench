@@ -37,7 +37,25 @@ WRIST_DROP_M = 0.068      # arm_ee origin to cup_mouth_site bottom
 WRIST_PIN_DX = -0.030     # end_link.STL (0,0,0) wrist pivot relative to suction cup center axis
 WRIST_PIN_DZ = 0.0085     # end_link.STL bottom flange (-0.0405) sits at z=-0.0320 above silver spring
 
+# Double-parallelogram 4-bar linkage geometry offsets (m) in arm_turret (r, z) plane:
+#   Shoulder main pivot S = (ARM_SHOULDER_DX, ARM_SHOULDER_DZ)
+#   Upper rocker ears: S_top = S + (PAR_SH_TOP_DR, PAR_SH_TOP_DZ), S_mid = S + (PAR_SH_MID_DR, PAR_SH_MID_DZ)
+#   Elbow bellcrank stays vertical in turret frame:
+#     E_top = E + (PAR_SH_TOP_DR, PAR_SH_TOP_DZ), E_mid = E + (PAR_SH_MID_DR, PAR_SH_MID_DZ)
+#     E_front = E + (PAR_FRONT_DR, PAR_FRONT_DZ)
+#   Wrist front ear on cad_end_link: W_front = W + (PAR_FRONT_DR, PAR_FRONT_DZ)
+PAR_SH_TOP_DR = -0.022
+PAR_SH_TOP_DZ = 0.0355
+PAR_SH_MID_DR = -0.013
+PAR_SH_MID_DZ = 0.0210
+PAR_FRONT_DR = 0.052     # Matches real CAD front clevis pin lobe on end_link.STL (+52 mm ahead of wrist pin W)
+PAR_FRONT_DZ = 0.000
+PAR_UPPER_Y = 0.0285     # Outside cad_motor2 (+/-26.3 mm shoulder cheek) for unobstructed parallel upper rods
+PAR_BELL_Y = 0.0240      # Outside cad_motor2 (+21.0 mm elbow boss) for clean vertical elbow bellcrank truss
+PAR_FORE_Y = 0.0195      # Outside end_link (+/-15 mm front lobe) & inside elbow bellcrank (+/-24 mm)
+
 CAM_POS_LOCAL = (0.030, 0.0, 0.164)
+CAM_VISUAL_POS = (0.075, 0.0, 0.1585)  # Physical front-mounted USB camera on top deck ahead of arm_base
 CAM_FOVY_DEG = 51.69      # Matches K_640 fy=495.424 px at 480px height
 US_BUMPER_LOCAL = (0.087, 0.0, 0.050)
 US_RAY_ORIGIN_X = 0.040   # Strictly inside chassis_main so ray never starts inside a wall
@@ -241,6 +259,91 @@ def _cad_mesh_assets_xml():
     )
 
 
+def _brass_standoffs_xml():
+    """6 visible brass hex standoffs (#b8984c) between tiers + top-deck silver flat-head cap screws."""
+    angles_deg = (38.0, -38.0, 102.0, -102.0, 148.0, -148.0)
+    r_stand = 0.083
+    cx = 0.002
+    lines = []
+    for idx, deg in enumerate(angles_deg):
+        rad = math.radians(deg)
+        sx = cx + r_stand * math.cos(rad)
+        sy = r_stand * math.sin(rad)
+        lines.append(
+            f'      <geom name="brass_standoff_{idx}" type="cylinder" pos="{sx:.5f} {sy:.5f} 0.07950" '
+            f'size="0.00360 0.05550" material="mat_brass_hex" group="3" contype="0" conaffinity="0"/>'
+        )
+        lines.append(
+            f'      <geom name="deck_screw_{idx}" type="cylinder" pos="{sx:.5f} {sy:.5f} 0.13800" '
+            f'size="0.00310 0.00080" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>'
+        )
+    return "\n".join(lines)
+
+
+def _fourbar_linkage_geoms_xml():
+    """Pure-visual double-parallelogram linkage geoms inside arm_turret, synced analytically each step."""
+    sr = ARM_SHOULDER_DX
+    sz = ARM_SHOULDER_DZ
+    stop_r, stop_z = sr + PAR_SH_TOP_DR, sz + PAR_SH_TOP_DZ
+    smid_r, smid_z = sr + PAR_SH_MID_DR, sz + PAR_SH_MID_DZ
+    # Non-zero initial euler forces geom_sameframe=mjSAMEFRAME_NONE so runtime geom_quat updates apply cleanly
+    sh_len = math.hypot(PAR_SH_TOP_DR, PAR_SH_TOP_DZ)
+    sh_ang = math.atan2(-PAR_SH_TOP_DZ, PAR_SH_TOP_DR)
+
+    lines = [
+        # Shoulder fixed rear-upper anodized rocker ear plates (connecting S -> S_mid -> S_top) + silver bolts
+        f'        <geom name="sh_rocker_l" type="box" pos="{0.5 * (sr + stop_r):.5f} {PAR_BELL_Y:.5f} {0.5 * (sz + stop_z):.5f}" '
+        f'euler="0 {sh_ang:.5f} 0" size="{0.5 * sh_len + 0.0055:.5f} 0.00190 0.00520" material="mat_linkage_alu" group="3" contype="0" conaffinity="0"/>',
+        f'        <geom name="sh_rocker_r" type="box" pos="{0.5 * (sr + stop_r):.5f} {-PAR_BELL_Y:.5f} {0.5 * (sz + stop_z):.5f}" '
+        f'euler="0 {sh_ang:.5f} 0" size="{0.5 * sh_len + 0.0055:.5f} 0.00190 0.00520" material="mat_linkage_alu" group="3" contype="0" conaffinity="0"/>',
+        f'        <geom name="bolt_s_top" type="cylinder" pos="{stop_r:.5f} 0.00000 {stop_z:.5f}" euler="1.5708 0 0" '
+        f'size="0.00320 {PAR_UPPER_Y + 0.0035:.5f}" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>',
+        f'        <geom name="bolt_s_mid" type="cylinder" pos="{smid_r:.5f} 0.00000 {smid_z:.5f}" euler="1.5708 0 0" '
+        f'size="0.00300 {PAR_UPPER_Y + 0.0035:.5f}" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>',
+
+        # Upper-arm dual parallel flat aluminum pushrods (S_top <-> E_top & S_mid <-> E_mid, L/R symmetric)
+        f'        <geom name="par_up_top_l" type="box" pos="{stop_r:.5f} {PAR_UPPER_Y:.5f} {stop_z:.5f}" euler="0 0.05 0" '
+        f'size="{0.5 * ARM_L1 + 0.0045:.5f} 0.00160 0.00340" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+        f'        <geom name="par_up_top_r" type="box" pos="{stop_r:.5f} {-PAR_UPPER_Y:.5f} {stop_z:.5f}" euler="0 0.05 0" '
+        f'size="{0.5 * ARM_L1 + 0.0045:.5f} 0.00160 0.00340" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+        f'        <geom name="par_up_mid_l" type="box" pos="{smid_r:.5f} {PAR_UPPER_Y:.5f} {smid_z:.5f}" euler="0 0.05 0" '
+        f'size="{0.5 * ARM_L1 + 0.0045:.5f} 0.00150 0.00300" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+        f'        <geom name="par_up_mid_r" type="box" pos="{smid_r:.5f} {-PAR_UPPER_Y:.5f} {smid_z:.5f}" euler="0 0.05 0" '
+        f'size="{0.5 * ARM_L1 + 0.0045:.5f} 0.00150 0.00300" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+
+        # Elbow vertical triangular bellcrank plates (E, E_top, E_front) — hollow CNC truss (3 perimeter bars per side)
+        f'        <geom name="el_bell_rear_l" type="box" pos="0.10 {PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.01900 0.00180 0.00400" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+        f'        <geom name="el_bell_rear_r" type="box" pos="0.10 {-PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.01900 0.00180 0.00400" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+        f'        <geom name="el_bell_bot_l" type="box" pos="0.10 {PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.02800 0.00180 0.00400" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+        f'        <geom name="el_bell_bot_r" type="box" pos="0.10 {-PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.02800 0.00180 0.00400" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+        f'        <geom name="el_bell_hyp_l" type="box" pos="0.10 {PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.03900 0.00180 0.00400" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+        f'        <geom name="el_bell_hyp_r" type="box" pos="0.10 {-PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.03900 0.00180 0.00400" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+
+        # Silver hex pivot bolts at E_top, E_mid, E_front
+        f'        <geom name="bolt_e_top" type="cylinder" pos="0.10 0.00000 0.10" euler="1.5708 0 0" '
+        f'size="0.00330 {PAR_UPPER_Y + 0.0038:.5f}" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'        <geom name="bolt_e_mid" type="cylinder" pos="0.10 0.00000 0.10" euler="1.5708 0 0" '
+        f'size="0.00310 {PAR_UPPER_Y + 0.0038:.5f}" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'        <geom name="bolt_e_front" type="cylinder" pos="0.10 0.00000 0.10" euler="1.5708 0 0" '
+        f'size="0.00330 {PAR_BELL_Y + 0.0038:.5f}" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+
+        # Forearm front parallel pull-rod (E_front <-> W_front, strictly parallel to main forearm E <-> W)
+        f'        <geom name="par_fore_l" type="box" pos="0.15 {PAR_FORE_Y:.5f} 0.05" euler="0 0.05 0" '
+        f'size="{0.5 * ARM_L2 + 0.0045:.5f} 0.00170 0.00340" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+        f'        <geom name="par_fore_r" type="box" pos="0.15 {-PAR_FORE_Y:.5f} 0.05" euler="0 0.05 0" '
+        f'size="{0.5 * ARM_L2 + 0.0045:.5f} 0.00170 0.00340" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+
+        # Soft translucent silicone pneumatic air tube arching smoothly from elbow to wrist fitting (6 segments)
+        '        <geom name="arm_tube_0" type="capsule" pos="0.12 0.008 0.10" euler="0 0.05 0" size="0.00210 0.016" material="mat_tube" contype="0" conaffinity="0"/>',
+        '        <geom name="arm_tube_1" type="capsule" pos="0.13 0.008 0.09" euler="0 0.05 0" size="0.00210 0.016" material="mat_tube" contype="0" conaffinity="0"/>',
+        '        <geom name="arm_tube_2" type="capsule" pos="0.14 0.008 0.08" euler="0 0.05 0" size="0.00210 0.016" material="mat_tube" contype="0" conaffinity="0"/>',
+        '        <geom name="arm_tube_3" type="capsule" pos="0.15 0.008 0.07" euler="0 0.05 0" size="0.00210 0.016" material="mat_tube" contype="0" conaffinity="0"/>',
+        '        <geom name="arm_tube_4" type="capsule" pos="0.16 0.008 0.06" euler="0 0.05 0" size="0.00210 0.016" material="mat_tube" contype="0" conaffinity="0"/>',
+        '        <geom name="arm_tube_5" type="capsule" pos="0.17 0.008 0.05" euler="0 0.05 0" size="0.00210 0.016" material="mat_tube" contype="0" conaffinity="0"/>',
+    ]
+    return "\n".join(lines)
+
+
 def _spring_coil_geoms():
     """Exposed thin silver coil spring rings around dark steel plunger rod inside arm_ee (z_local = -0.0480 .. -0.0315)."""
     zs = (-0.0466, -0.0434, -0.0402, -0.0370, -0.0338)
@@ -360,15 +463,13 @@ def _lights_xml(lp, fill_diffuse, soft_shadow=False, metallic_nut=False):
             spec_v = 0.24 if metallic_nut else 0.10
             lines.append(
                 f'    <light name="{name}" pos="{_fmt((lx, ly, lz))}" dir="{_fmt((dx / nrm, dy / nrm, dz / nrm))}" '
-                f'directional="false" cutoff="48" exponent="0.5" attenuation="1 0 0" bulbradius="0.10" '
-                f'castshadow="{light_cs}" diffuse="{_fmt(sub_diff)}" ambient="0 0 0" '
+                f'directional="true" castshadow="{light_cs}" diffuse="{_fmt(sub_diff)}" ambient="0 0 0" '
                 f'specular="{spec_v:.2f} {spec_v:.2f} {spec_v:.2f}"/>'
             )
     else:
         spec_v = 0.36 if metallic_nut else 0.14
         lines.append(
-            f'    <light name="key_light" pos="{_fmt(lp["pos"])}" dir="{_fmt(lp["dir"])}" directional="false"\n'
-            f'           cutoff="115" exponent="0.5" attenuation="1 0 0"\n'
+            f'    <light name="key_light" pos="{_fmt(lp["pos"])}" dir="{_fmt(lp["dir"])}" directional="true"\n'
             f'           castshadow="{cs}" diffuse="{_fmt(lp["diffuse"])}"\n'
             f'           ambient="0 0 0" specular="{spec_v:.2f} {spec_v:.2f} {spec_v:.2f}"/>'
         )
@@ -403,16 +504,16 @@ def build_mjcf(cfg=None):
     wall_x = float(wall_cfg.get("x_m", 1.35))
     if fl_tex == "wood":
         tex_repeat = "60 12"
-        floor_tex_xml = f'<texture name="floor_tex" type="2d" builtin="checker" rgb1="{_fmt(fl_rgb1)}" rgb2="{_fmt(fl_rgb2)}" width="128" height="128"/>'
+        floor_tex_xml = f'<texture name="floor_tex" type="2d" builtin="checker" rgb1="{_fmt(fl_rgb1)}" rgb2="{_fmt(fl_rgb2)}" width="512" height="512"/>'
     elif fl_tex == "matte_grid":
         tex_repeat = "36 36"
-        floor_tex_xml = f'<texture name="floor_tex" type="2d" builtin="checker" rgb1="{_fmt(fl_rgb1)}" rgb2="{_fmt(fl_rgb2)}" width="128" height="128"/>'
+        floor_tex_xml = f'<texture name="floor_tex" type="2d" builtin="checker" rgb1="{_fmt(fl_rgb1)}" rgb2="{_fmt(fl_rgb2)}" width="512" height="512"/>'
     elif fl_tex == "matte_desk":
         tex_repeat = "6 6"
-        floor_tex_xml = f'<texture name="floor_tex" type="2d" builtin="flat" rgb1="{_fmt(fl_rgb1)}" width="128" height="128"/>'
+        floor_tex_xml = f'<texture name="floor_tex" type="2d" builtin="flat" rgb1="{_fmt(fl_rgb1)}" width="512" height="512"/>'
     else:
         tex_repeat = "40 40"
-        floor_tex_xml = f'<texture name="floor_tex" type="2d" builtin="checker" rgb1="{_fmt(fl_rgb1)}" rgb2="{_fmt(fl_rgb2)}" width="128" height="128"/>'
+        floor_tex_xml = f'<texture name="floor_tex" type="2d" builtin="checker" rgb1="{_fmt(fl_rgb1)}" rgb2="{_fmt(fl_rgb2)}" width="512" height="512"/>'
 
     lp = light_params_from_config(c["lighting"])
     fill_scale = float(c["lighting"].get("fill_intensity", 0.42))
@@ -488,17 +589,21 @@ def build_mjcf(cfg=None):
     blocks_body_xml = "\n".join(block_bodies) + ("\n" + target_bodies_xml if target_bodies_xml else "")
     welds_xml = "\n".join(weld_lines)
     spring_xml = _spring_coil_geoms()
+    standoffs_xml = _brass_standoffs_xml()
+    fourbar_xml = _fourbar_linkage_geoms_xml()
     extra_qpos_parts = block_qpos_parts + target_qpos_parts
 
     xml = f'''<mujoco model="crobot_suction_sim">
   <compiler angle="radian" coordinate="local" inertiafromgeom="true"/>
   <option timestep="0.004" integrator="implicitfast" iterations="50" cone="pyramidal"/>
 
+  <statistic center="0.28 0.0 0.10" extent="1.05"/>
+
   <visual>
-    <global offwidth="800" offheight="600"/>
+    <global offwidth="1280" offheight="960"/>
     <headlight active="1" ambient="{_fmt(lp['ambient'])}" diffuse="0 0 0" specular="0 0 0"/>
-    <quality shadowsize="{min(lp['shadow_size'], 2048) if soft_shadow else lp['shadow_size']}"/>
-    <map znear="0.01" zfar="14.0"/>
+    <quality shadowsize="{max(int(lp['shadow_size']), 4096)}" offsamples="4"/>
+    <map znear="0.01" zfar="14.0" shadowclip="0.60"/>
   </visual>
 
   <asset>
@@ -512,17 +617,20 @@ def build_mjcf(cfg=None):
 
     <!-- Official Crobot hardware palette -->
     <material name="mat_cad_black" rgba="0.1098 0.1216 0.1412 1.0" specular="0.28" shininess="0.38" reflectance="0.02"/>
-    <material name="mat_cad_arm" rgba="0.1098 0.1216 0.1412 1.0" specular="0.32" shininess="0.42" reflectance="0.02"/>
-    <material name="mat_wood_top" rgba="0.8471 0.7451 0.5725 1.0" specular="0.18" shininess="0.25" reflectance="0.01"/>
+    <material name="mat_cad_arm" rgba="0.1180 0.1320 0.1550 1.0" specular="0.36" shininess="0.46" reflectance="0.02"/>
+    <material name="mat_linkage_alu" rgba="0.4000 0.4350 0.4850 1.0" specular="0.65" shininess="0.72" reflectance="0.04"/>
+    <material name="mat_acrylic_top" rgba="0.0863 0.0980 0.1255 1.0" specular="0.45" shininess="0.65" reflectance="0.03"/>
+    <material name="mat_anodized" rgba="0.075 0.082 0.098 1.0" specular="0.35" shininess="0.46"/>
     <material name="mat_servo_teal" rgba="0.1137 0.5412 0.6000 1.0" specular="0.46" shininess="0.58"/>
     <material name="mat_tire" rgba="0.075 0.078 0.088 1.0" specular="0.10" shininess="0.18"/>
     <material name="mat_lidar" rgba="0.085 0.092 0.105 1.0" specular="0.42" shininess="0.55"/>
     <material name="mat_us_body" rgba="0.12 0.42 0.68 1.0" specular="0.38" shininess="0.48"/>
-    <material name="mat_cam_body" rgba="0.14 0.15 0.17 1.0" specular="0.32" shininess="0.42"/>
+    <material name="mat_cam_body" rgba="0.115 0.122 0.140 1.0" specular="0.34" shininess="0.46"/>
     <material name="mat_silver" rgba="0.78 0.80 0.83 1.0" specular="0.68" shininess="0.72"/>
+    <material name="mat_bolt_silver" rgba="0.8118 0.8353 0.8667 1.0" specular="0.78" shininess="0.78"/>
     <material name="mat_shaft" rgba="0.24 0.25 0.28 1.0" specular="0.35" shininess="0.45"/>
-    <material name="mat_brass" rgba="0.78 0.62 0.28 1.0" specular="0.65" shininess="0.65"/>
-    <material name="mat_tube" rgba="0.90 0.92 0.94 0.72" specular="0.22" shininess="0.30"/>
+    <material name="mat_brass_hex" rgba="0.7216 0.5961 0.2980 1.0" specular="0.72" shininess="0.70"/>
+    <material name="mat_tube" rgba="0.88 0.90 0.92 0.72" specular="0.22" shininess="0.30"/>
     <material name="mat_led_blue" rgba="0.14 0.58 1.00 1.0" emission="0.65" specular="0.50" shininess="0.70"/>
     <material name="mat_led_red" rgba="0.96 0.20 0.18 1.0" emission="0.65" specular="0.50" shininess="0.70"/>
     <material name="mat_led_green" rgba="0.16 0.90 0.36 1.0" emission="0.65" specular="0.50" shininess="0.70"/>
@@ -574,16 +682,17 @@ def build_mjcf(cfg=None):
       <geom name="wheel_hub_r" type="cylinder" pos="0.03618 -0.09720 0.03250" euler="1.5708 0 0"
             size="0.00950 0.00120" material="mat_silver" group="3" contype="0" conaffinity="0"/>
 
-      <!-- Iconic light-wood / warm-beige top deck decorative plate (#d8be92) + power & status LEDs -->
-      <geom name="wood_top_plate" type="cylinder" pos="0.00200 0.00000 0.13620" size="0.09200 0.00120"
-            material="mat_wood_top" group="3" contype="0" conaffinity="0"/>
-      <geom name="power_led_blue" type="cylinder" pos="0.01200 -0.07400 0.13860" size="0.00520 0.00180"
+      <!-- Semi-matte black acrylic top deck (#161920) + 6 brass hex standoffs + silver screws + glowing LEDs -->
+      <geom name="black_top_plate" type="cylinder" pos="0.00200 0.00000 0.13620" size="0.09300 0.00140"
+            material="mat_acrylic_top" group="3" contype="0" conaffinity="0"/>
+{standoffs_xml}
+      <geom name="power_led_blue" type="cylinder" pos="0.01200 -0.07400 0.13880" size="0.00540 0.00180"
             material="mat_led_blue" group="3" contype="0" conaffinity="0"/>
-      <geom name="power_led_ring" type="cylinder" pos="0.01200 -0.07400 0.13760" size="0.00680 0.00100"
-            material="mat_silver" group="3" contype="0" conaffinity="0"/>
-      <geom name="front_led_red" type="cylinder" pos="0.08200 0.02200 0.13820" size="0.00320 0.00140"
+      <geom name="power_led_ring" type="cylinder" pos="0.01200 -0.07400 0.13780" size="0.00700 0.00100"
+            material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>
+      <geom name="front_led_red" type="cylinder" pos="0.06800 0.03600 0.13840" size="0.00320 0.00140"
             material="mat_led_red" group="3" contype="0" conaffinity="0"/>
-      <geom name="front_led_green" type="cylinder" pos="0.08200 -0.02200 0.13820" size="0.00320 0.00140"
+      <geom name="front_led_green" type="cylinder" pos="0.06800 -0.03600 0.13840" size="0.00320 0.00140"
             material="mat_led_green" group="3" contype="0" conaffinity="0"/>
 
       <!-- Official CAD Lidar, Ultrasonic, and Arm Base Pedestal -->
@@ -592,22 +701,41 @@ def build_mjcf(cfg=None):
       <geom name="cad_ultrasonic" type="mesh" mesh="mesh_ultrasonic" pos="0.10915 -0.02000 0.04075"
             material="mat_us_body" group="3" contype="0" conaffinity="0"/>
       <geom name="us_transducer_l" type="cylinder" pos="0.10980 0.01150 0.04075" euler="0 1.5708 0"
-            size="0.00680 0.00200" material="mat_silver" group="3" contype="0" conaffinity="0"/>
+            size="0.00680 0.00200" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>
       <geom name="us_transducer_r" type="cylinder" pos="0.10980 -0.01150 0.04075" euler="0 1.5708 0"
-            size="0.00680 0.00200" material="mat_silver" group="3" contype="0" conaffinity="0"/>
+            size="0.00680 0.00200" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>
       <geom name="cad_arm_base" type="mesh" mesh="mesh_arm_base" pos="-0.00637 0.00000 0.13550"
             material="mat_cad_black" group="3" contype="0" conaffinity="0"/>
 
-      <!-- Dynamically pitched Official CAD Camera Head (group 3 hidden from robot_cam) -->
-      <body name="cam_head" pos="{_fmt(CAM_POS_LOCAL)}" euler="0 {th:.5f} 0">
-        <geom name="cad_camera" type="mesh" mesh="mesh_camera" pos="0.00400 0.00000 0.00000"
+      <!-- Visible Front-Mounted Upright U-Bracket + Dynamically Pitched USB Camera (group 3 hidden from robot_cam) -->
+      <geom name="cam_bracket_foot" type="box" pos="0.07400 0.00000 0.13900" size="0.01100 0.02250 0.00180"
+            material="mat_anodized" group="3" contype="0" conaffinity="0"/>
+      <geom name="cam_bracket_ear_l" type="box" pos="0.07500 0.02050 0.15100" size="0.00650 0.00200 0.01250"
+            material="mat_anodized" group="3" contype="0" conaffinity="0"/>
+      <geom name="cam_bracket_ear_r" type="box" pos="0.07500 -0.02050 0.15100" size="0.00650 0.00200 0.01250"
+            material="mat_anodized" group="3" contype="0" conaffinity="0"/>
+      <geom name="cam_pivot_screw_l" type="cylinder" pos="0.07500 0.02300 0.15850" euler="1.5708 0 0"
+            size="0.00280 0.00150" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>
+      <geom name="cam_pivot_screw_r" type="cylinder" pos="0.07500 -0.02300 0.15850" euler="1.5708 0 0"
+            size="0.00280 0.00150" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>
+      <body name="cam_head" pos="{_fmt(CAM_VISUAL_POS)}" euler="0 {th:.5f} 0">
+        <geom name="cam_housing" type="box" pos="0.00000 0.00000 0.00000" size="0.00700 0.01700 0.01700"
               material="mat_cam_body" group="3" contype="0" conaffinity="0"/>
-        <geom name="cam_lens_glass" type="cylinder" pos="0.00520 0.00000 0.00000" euler="0 1.5708 0"
-              size="0.00520 0.00080" material="mat_lens_glass" group="3" contype="0" conaffinity="0"/>
+        <geom name="cam_bezel" type="box" pos="0.00680 0.00000 0.00000" size="0.00060 0.01500 0.01500"
+              material="mat_anodized" group="3" contype="0" conaffinity="0"/>
+        <geom name="cam_lens_barrel" type="cylinder" pos="0.01100 0.00000 0.00000" euler="0 1.5708 0"
+              size="0.00700 0.00400" material="mat_anodized" group="3" contype="0" conaffinity="0"/>
+        <geom name="cam_lens_ring" type="cylinder" pos="0.01500 0.00000 0.00000" euler="0 1.5708 0"
+              size="0.00610 0.00080" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>
+        <geom name="cam_lens_glass" type="cylinder" pos="0.01580 0.00000 0.00000" euler="0 1.5708 0"
+              size="0.00450 0.00050" material="mat_lens_glass" group="3" contype="0" conaffinity="0"/>
+        <geom name="cam_usb_strain" type="cylinder" pos="-0.00950 0.00000 -0.00400" euler="0 1.5708 0"
+              size="0.00240 0.00300" material="mat_anodized" group="3" contype="0" conaffinity="0"/>
       </body>
+      <!-- Optical robot_cam stays fixed at calibrated CAM_POS_LOCAL for 100% calibration & test compatibility -->
       <camera name="robot_cam" pos="{_fmt(CAM_POS_LOCAL)}" xyaxes="{_fmt(cam_xyaxes)}" fovy="{CAM_FOVY_DEG:.4f}"/>
 
-      <!-- Articulated Waist-Yaw + Official CAD 4-Bar Linkage + Real Spring/Hex-Nut/Bellows End-Effector -->
+      <!-- Articulated Waist-Yaw + Official CAD Double-Parallelogram 4-Bar Linkage + Spring/Hex-Nut/Bellows Cup -->
       <body name="arm_turret" pos="{ARM_TURRET_X:.5f} 0.00000 {ARM_TURRET_Z:.5f}" gravcomp="1">
         <joint name="arm_yaw" type="hinge" axis="0 0 1" range="-1.57 1.57" damping="1.8"/>
 
@@ -619,7 +747,10 @@ def build_mjcf(cfg=None):
         <geom name="servo_accent_r" type="box" pos="0.01740 -0.03650 0.03950" size="0.01450 0.00650 0.01250"
               material="mat_servo_teal" group="3" contype="0" conaffinity="0"/>
         <geom name="sh_axle_bolt" type="cylinder" pos="0.01740 0.00000 0.04000" euler="1.5708 0 0"
-              size="0.00420 0.04500" material="mat_silver" group="3" contype="0" conaffinity="0"/>
+              size="0.00420 0.04500" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>
+
+        <!-- Double-parallelogram upper pushrods, elbow triangular bellcrank, forearm pull-rod & air tube -->
+{fourbar_xml}
 
         <!-- Structurally vertical wrist + spring/hex-nut/bellows suction cup driven in (r, z) under turret -->
         <body name="arm_ee" pos="0 0 0" gravcomp="1">
@@ -632,9 +763,12 @@ def build_mjcf(cfg=None):
           <geom name="wrist_clevis" type="box" pos="-0.002 0 -0.0138" size="0.0070 0.0098 0.0175"
                 rgba="0 0 0 0" mass="0.02" contype="4" conaffinity="1"/>
           <geom name="wrist_pin_bolt" type="cylinder" pos="{WRIST_PIN_DX:.5f} 0.00000 {WRIST_PIN_DZ:.5f}" euler="1.5708 0 0"
-                size="0.00360 0.01650" material="mat_silver" contype="0" conaffinity="0"/>
+                size="0.00360 0.01850" material="mat_bolt_silver" contype="0" conaffinity="0"/>
+          <!-- Silver hex pin through real CAD front clevis lobe on end_link.STL (W_front = W + (PAR_FRONT_DR, PAR_FRONT_DZ)) -->
+          <geom name="bolt_w_front" type="cylinder" pos="{WRIST_PIN_DX + PAR_FRONT_DR:.5f} 0.00000 {WRIST_PIN_DZ + PAR_FRONT_DZ:.5f}" euler="1.5708 0 0"
+                size="0.00330 {PAR_FORE_Y + 0.0036:.5f}" material="mat_bolt_silver" contype="0" conaffinity="0"/>
           <geom name="ee_fitting" type="cylinder" pos="0.00000 0.00000 -0.02750" size="0.00420 0.00420"
-                material="mat_silver" contype="0" conaffinity="0"/>
+                material="mat_bolt_silver" contype="0" conaffinity="0"/>
 
           <!-- Silver exposed coil spring (z_from_cup = 0.020 .. 0.035 -> z_local = -0.048 .. -0.033) -->
 {spring_xml}
@@ -667,7 +801,7 @@ def build_mjcf(cfg=None):
           <geom name="cad_motor2" type="mesh" mesh="mesh_motor2" pos="0.00000 0.00000 0.00000"
                 euler="0 {ARM_M2_MESH_PITCH:.5f} 0" material="mat_cad_arm" mass="0.001" contype="0" conaffinity="0"/>
           <geom name="el_axle_bolt" type="cylinder" pos="{ARM_L1:.5f} 0.00000 0.00000" euler="1.5708 0 0"
-                size="0.00380 0.02800" material="mat_silver" contype="0" conaffinity="0"/>
+                size="0.00400 {PAR_BELL_Y + 0.0045:.5f}" material="mat_bolt_silver" contype="0" conaffinity="0"/>
 
           <body name="arm_forearm" pos="{ARM_L1:.5f} 0.00000 0.00000" gravcomp="1">
             <joint name="arm_el" type="hinge" axis="0 1 0" range="0.05 3.00" damping="1.0"/>

@@ -725,6 +725,24 @@ class BenchmarkPlatformTests(unittest.TestCase):
         _, ev_term2 = _http_get_json(self.base_url, "/api/eval/status")
         self.assertEqual(float(ev_term2["wall_time_s"]), frozen_term_t, "wall_time_s must freeze after termination")
 
+    def test_13_hd_view_png_and_agent_640x480_compat(self):
+        """Verify /api/view/first.png & /api/view/third.png return lossless 1280x960 PNG while /api/frame.png stays 640x480."""
+        _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l1_arm_pick", "seed": 42})
+        self._wait_sim_time(0.15)
+
+        st_a, _, raw_a = _http_get_raw(self.base_url, "/api/frame.png")
+        self.assertEqual(st_a, 200)
+        im_a = PILImage.open(io.BytesIO(raw_a))
+        self.assertEqual(im_a.size, (640, 480))
+
+        for ep in ("/api/view/first.png", "/api/view/third.png"):
+            st, hdrs, raw = _http_get_raw(self.base_url, ep)
+            self.assertEqual(st, 200)
+            self.assertTrue(raw.startswith(b"\x89PNG"))
+            self.assertIn("attachment", hdrs.get("Content-Disposition", ""))
+            im = PILImage.open(io.BytesIO(raw))
+            self.assertEqual(im.size, (1280, 960), f"{ep} should be 1280x960, got {im.size}")
+
 
 if __name__ == "__main__":
     unittest.main()
