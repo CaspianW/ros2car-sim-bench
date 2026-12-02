@@ -588,7 +588,7 @@
     </div>
 
     <div class="tb-group">
-      <input id="file-import" type="file" accept=".json,.yaml,.yml" style="display:none"/>
+      <input id="file-import" type="file" accept=".json" style="display:none"/>
       <button id="btn-import" class="btn" type="button" data-i18n="btnImport">Import JSON</button>
       <button id="btn-export" class="btn" type="button" data-i18n="btnExport">Export JSON</button>
       <button id="btn-settings" class="btn" type="button" data-i18n="btnSettings">Settings</button>
@@ -1208,7 +1208,7 @@
 
   function syncFormsFromState(st) {
     const cfg = st.scene_config || {};
-    const key = JSON.stringify([cfg.task || cfg.preset, st.seed, cfg.camera_pitch_deg, cfg.floor, cfg.wall, cfg.lighting, cfg.noise, cfg.eval_rules]);
+    const key = JSON.stringify([cfg.task || cfg.preset, st.seed, st.tag || "", cfg.camera_pitch_deg, cfg.floor, cfg.wall, cfg.lighting, cfg.noise, cfg.eval_rules]);
     if (key === formSyncedKey) return;
     formSyncedKey = key;
 
@@ -1624,13 +1624,18 @@
 
   $("btn-apply-scene").onclick = async () => {
     try {
-      await apiPost("/api/scene/config", {
+      const payload = {
         camera_pitch_deg: parseFloat($("sl-pitch").value),
         floor: { texture: $("sel-floor-tex").value, color: $("inp-floor-color").value },
         wall: { x_m: parseFloat($("inp-wall-x").value) },
-        car: { nut_style: $("sel-nut-style").value },
         lighting: { preset: $("sel-light-preset").value, cast_shadow: $("sel-cast-shadow").value === "true" }
-      });
+      };
+      const curNut = lastState && lastState.scene_config && lastState.scene_config.car && lastState.scene_config.car.nut_style;
+      const nextNut = $("sel-nut-style").value;
+      if (nextNut && nextNut !== curNut) {
+        payload.car = { nut_style: nextNut };
+      }
+      await apiPost("/api/scene/config", payload);
       showToast(tr("toastApplied"));
     } catch (e) {
       showToast(tr("toastErr") + e.message);

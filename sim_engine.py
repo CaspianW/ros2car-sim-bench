@@ -503,7 +503,7 @@ class SimEngine:
         # Episode accounting & strict termination lock (guarded by self._lock)
         self._ep_observe_count = 0
         self._ep_action_count = 0
-        self._ep_wall_start_t = time.monotonic()
+        self._ep_wall_start_t = None
         self._ep_wall_end_t = None
         self._ep_terminated = False
         self._ep_failed_reason = None
@@ -586,6 +586,8 @@ class SimEngine:
             return copy.deepcopy(self._state)
 
     def _current_wall_time_locked(self):
+        if self._ep_wall_start_t is None:
+            return 0.0
         end_t = self._ep_wall_end_t if self._ep_wall_end_t is not None else time.monotonic()
         return max(0.0, float(end_t - self._ep_wall_start_t))
 
@@ -594,7 +596,8 @@ class SimEngine:
             return
         self._ep_terminated = True
         self._ep_failed_reason = str(reason)
-        self._ep_wall_end_t = time.monotonic()
+        if self._ep_wall_start_t is not None and self._ep_wall_end_t is None:
+            self._ep_wall_end_t = time.monotonic()
         if isinstance(self._eval_status, dict):
             self._eval_status["terminated"] = True
             self._eval_status["failed_reason"] = str(reason)
@@ -608,6 +611,7 @@ class SimEngine:
     def _gate_agent_call(self, kind):
         """Enforce strict_veto termination, max_calls budget, and max_wall_s timeout.
 
+        Starts wall_time_s lazily on the first valid agent call.
         Returns `(allowed: bool, rejected_dict_or_None)`.
         """
         flush_eval = None
@@ -630,7 +634,7 @@ class SimEngine:
 
             if strict_veto and not self._ep_success:
                 wall_now = self._current_wall_time_locked()
-                if wall_now > max_wall_s:
+                if self._ep_wall_start_t is not None and wall_now > max_wall_s:
                     self._lock_veto_locked("TIMEOUT")
                     flush_eval = copy.deepcopy(self._eval_status)
                     flush_cfg = copy.deepcopy(self._scene_config)
@@ -642,6 +646,8 @@ class SimEngine:
             if flush_eval is not None:
                 reason = self._ep_failed_reason
             else:
+                if self._ep_wall_start_t is None and not self._ep_success and not self._ep_terminated:
+                    self._ep_wall_start_t = time.monotonic()
                 if kind == "observe":
                     self._ep_observe_count += 1
                 else:
@@ -651,6 +657,7 @@ class SimEngine:
                     self._eval_status["observe_count"] = int(self._ep_observe_count)
                     self._eval_status["action_count"] = int(self._ep_action_count)
                     self._eval_status["total_calls"] = int(total)
+                    self._eval_status["wall_time_s"] = round(self._current_wall_time_locked(), 3)
                 if isinstance(self._agent_obs, dict):
                     self._agent_obs["action_count"] = int(self._ep_action_count)
                     self._agent_obs["total_calls"] = int(total)
@@ -1218,11 +1225,10 @@ class SimEngine:
             arm_init_cmd = local_m_to_arm_cmd(arm_init_m)
 
         if reset_episode:
-            now_wall = time.monotonic()
             with self._lock:
                 self._ep_observe_count = 0
                 self._ep_action_count = 0
-                self._ep_wall_start_t = now_wall
+                self._ep_wall_start_t = None
                 self._ep_wall_end_t = None
                 self._ep_terminated = False
                 self._ep_failed_reason = None
@@ -1769,7 +1775,8 @@ class SimEngine:
         with self._lock:
             total_calls = max(1, int(self._ep_observe_count + self._ep_action_count))
             self._ep_success = True
-            self._ep_wall_end_t = time.monotonic()
+            if self._ep_wall_start_t is not None and self._ep_wall_end_t is None:
+                self._ep_wall_end_t = time.monotonic()
         spl = round(min(1.0, float(n_opt) / float(max(n_opt, total_calls))), 4)
         ev["placed_or_stacked"] = True
         ev["success"] = True

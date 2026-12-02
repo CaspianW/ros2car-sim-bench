@@ -77,12 +77,12 @@ All 6 benchmark tasks use real-car camera framing (`camera_pitch_deg=30.0°`), d
 
 | Task ID | Noise Profile | Budget (`max_calls` / `max_wall_s` / `n_opt`) | Goal & Strict Success Criterion |
 |---|---|---|---|
-| `bench_l1_arm_pick` | Zero noise | `16` / `180s` / `8` | Single red block in arm reach zone; lift `bottom_z >= 40 mm` and hold `>= 0.5 s` |
-| `bench_l2_approach_pick` | Zero noise | `24` / `240s` / `12` | Single red block `0.34–0.48 m` ahead, `±18°`; approach, pick & hold `>= 40 mm` for `0.5 s` |
-| `bench_l3_color_place` | `REAL_CAR_FULL_NOISE` | `36` / `360s` / `20` | Red/Yellow/Blue blocks + movable `green_bowl` (`104 mm` inner); place **only** `red_block` inside bowl, pump off & settled `>= 0.3 s` |
-| `bench_l4_search_noisy` | `REAL_CAR_FULL_NOISE` + strong shadows | `36` / `360s` / `18` | Hidden out-of-FOV `28 mm` short `red_block` + yellow distractor; rotate to find, pick & hold `>= 40 mm` for `0.5 s` |
-| `bench_l5_stack_blocks` | `REAL_CAR_FULL_NOISE` + strong shadows | `42` / `420s` / `24` | Stack `red_block` stably atop `yellow_block`, pump off & settled `>= 0.5 s` without knocking base block |
-| `bench_l6_dual_sort` | `REAL_CAR_FULL_NOISE` + strong shadows | `64` / `540s` / `38` | Red/Yellow/Blue blocks + movable `green_bowl` (right) & `blue_bowl` (left); place `red_block` in `green_bowl` AND `yellow_block` in `blue_bowl` (pump off, settled `>= 0.3 s`, ignore `blue_block`) |
+| `bench_l1_arm_pick` | Zero noise | `18` / `420s` / `8` | Single red block in arm reach zone; lift `bottom_z >= 40 mm` and hold `>= 0.5 s` |
+| `bench_l2_approach_pick` | Zero noise | `26` / `600s` / `12` | Single red block `0.34–0.48 m` ahead, `±18°`; approach, pick & hold `>= 40 mm` for `0.5 s` |
+| `bench_l3_color_place` | `REAL_CAR_FULL_NOISE` | `40` / `900s` / `20` | Red/Yellow/Blue blocks + movable `green_bowl` (`104 mm` inner); place **only** `red_block` inside bowl, pump off & settled `>= 0.3 s` |
+| `bench_l4_search_noisy` | `REAL_CAR_FULL_NOISE` + strong shadows | `40` / `900s` / `18` | Hidden out-of-FOV `28 mm` short `red_block` + yellow distractor; rotate to find, pick & hold `>= 40 mm` for `0.5 s` |
+| `bench_l5_stack_blocks` | `REAL_CAR_FULL_NOISE` + strong shadows | `46` / `1080s` / `24` | Stack `red_block` stably atop `yellow_block`, pump off & settled `>= 0.5 s` without knocking base block |
+| `bench_l6_dual_sort` | `REAL_CAR_FULL_NOISE` + strong shadows | `70` / `1500s` / `38` | Red/Yellow/Blue blocks + movable `green_bowl` (right) & `blue_bowl` (left); place `red_block` in `green_bowl` AND `yellow_block` in `blue_bowl` (pump off, settled `>= 0.3 s`, ignore `blue_block`) |
 
 ---
 
@@ -115,7 +115,7 @@ All 6 benchmark tasks use real-car camera framing (`camera_pitch_deg=30.0°`), d
 ## Running Tests · 测试验证
 
 ```bash
-# Standalone v2 benchmark platform suite (11 tests, no external skill repo required)
+# Standalone v2 benchmark platform suite (12 tests, no external skill repo required)
 python -m unittest -v tests/test_benchmark_platform.py
 
 # Legacy real-car skill integration suite (7 tests, requires ros2-car-pick skill)

@@ -525,8 +525,7 @@ class BenchmarkPlatformTests(unittest.TestCase):
         self.assertEqual(b_409["strict_score"], 0)
         self.assertEqual(b_409["spl_score"], 0.0)
 
-        # 2. TIMEOUT (simulate tight 5s wall limit via tiny sleep? No, test with 5.0s -> use scene_config after reset?
-        #    Wait: min max_wall_s is 5.0s; let's test TIMEOUT cleanly in 5.2s!)
+        # 2. TIMEOUT (lazy wall_time_s starts on first valid agent call, then expires after 5.0s)
         _http_post_json(
             self.base_url,
             "/api/scene/import",
@@ -536,6 +535,7 @@ class BenchmarkPlatformTests(unittest.TestCase):
                 "eval_rules": {"max_calls": 20, "max_wall_s": 5.0, "n_opt": 8, "strict_veto": True},
             },
         )
+        self.assertEqual(_http_get_json(self.base_url, "/api/agent/observation")[0], 200)
         time.sleep(5.15)
         st_to, b_to = _http_post_json(self.base_url, "/api/pump", {"on": True})
         self.assertEqual(st_to, 409)
@@ -669,6 +669,61 @@ class BenchmarkPlatformTests(unittest.TestCase):
                     os.unlink(tmp_js)
                 except OSError:
                     pass
+
+    def test_12_wall_time_lazy_start_and_freeze(self):
+        """wall_time_s stays 0.0 before first agent call, increments after first call, and freezes on pass/veto."""
+        # A. Lazy start + freeze on PASS
+        _, r_l1 = _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l1_arm_pick", "seed": 42})
+        self.assertEqual(r_l1["eval"]["wall_time_s"], 0.0)
+        time.sleep(0.35)
+        _, ev_idle = _http_get_json(self.base_url, "/api/eval/status")
+        self.assertEqual(ev_idle["wall_time_s"], 0.0, f"wall_time_s must stay 0.0 before first agent call: {ev_idle}")
+
+        # First valid agent call starts wall clock
+        st_obs, _ = _http_get_json(self.base_url, "/api/agent/observation")
+        self.assertEqual(st_obs, 200)
+        time.sleep(0.30)
+        _, ev_running = _http_get_json(self.base_url, "/api/eval/status")
+        self.assertGreater(ev_running["wall_time_s"], 0.20, f"wall_time_s should increment after first call: {ev_running}")
+
+        # Complete L1 pick & hold -> wall_time_s must freeze upon success=True
+        blk = r_l1["eval"]["blocks"][0]
+        x_cmd = 250.0 + (blk["pos_m"][0] - 0.185) / 0.0010
+        y_cmd = blk["pos_m"][1] / 0.00055
+        z_touch = 4.0 + (blk["size_mm"][2] / 1.6) - 1.0
+        _http_post_json(self.base_url, "/api/arm_position", {"x": x_cmd, "y": y_cmd, "z": z_touch, "wait": True})
+        _http_post_json(self.base_url, "/api/pump", {"on": True})
+        _http_post_json(self.base_url, "/api/arm_position", {"x": x_cmd, "y": y_cmd, "z": 95.0, "wait": True})
+        self._wait_sim_time(0.65)
+        _, ev_pass1 = _http_get_json(self.base_url, "/api/eval/status")
+        self.assertTrue(ev_pass1["success"])
+        frozen_pass_t = float(ev_pass1["wall_time_s"])
+        self.assertGreater(frozen_pass_t, 0.25)
+        time.sleep(0.35)
+        _, ev_pass2 = _http_get_json(self.base_url, "/api/eval/status")
+        self.assertEqual(float(ev_pass2["wall_time_s"]), frozen_pass_t, "wall_time_s must freeze after success")
+
+        # B. Freeze on VETO termination
+        _http_post_json(
+            self.base_url,
+            "/api/scene/import",
+            {
+                "task": "bench_l1_arm_pick",
+                "seed": 42,
+                "eval_rules": {"max_calls": 1, "max_wall_s": 420.0, "n_opt": 8, "strict_veto": True},
+            },
+        )
+        self.assertEqual(_http_get_json(self.base_url, "/api/agent/observation")[0], 200)
+        time.sleep(0.25)
+        st_veto, _ = _http_post_json(self.base_url, "/api/pump", {"on": True})
+        self.assertEqual(st_veto, 409)
+        _, ev_term1 = _http_get_json(self.base_url, "/api/eval/status")
+        self.assertTrue(ev_term1["terminated"])
+        frozen_term_t = float(ev_term1["wall_time_s"])
+        self.assertGreater(frozen_term_t, 0.15)
+        time.sleep(0.35)
+        _, ev_term2 = _http_get_json(self.base_url, "/api/eval/status")
+        self.assertEqual(float(ev_term2["wall_time_s"]), frozen_term_t, "wall_time_s must freeze after termination")
 
 
 if __name__ == "__main__":

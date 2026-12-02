@@ -343,16 +343,16 @@ def _hex_nut_geoms(nut_style="matte_cyl"):
 
 
 def _lights_xml(lp, fill_diffuse, soft_shadow=False, metallic_nut=False):
-    """Build world lighting XML; soft_shadow uses 2 tightly-offset focused ceiling lamps for smooth penumbra."""
+    """Build world lighting XML; soft_shadow casts a clean single key-light shadow + shadowless secondary fill."""
     cs = "true" if lp["castshadow"] else "false"
     lines = []
     if soft_shadow and lp["castshadow"]:
         px, py, pz = lp["pos"]
         offsets = (
-            ("key_light", (0.0, 0.0, 0.0), 0.55),
-            ("key_light_s", (-0.04, 0.055, 0.01), 0.45),
+            ("key_light", (0.0, 0.0, 0.0), 0.65, cs),
+            ("key_light_s", (-0.04, 0.055, 0.01), 0.35, "false"),
         )
-        for name, (ox, oy, oz), wt in offsets:
+        for name, (ox, oy, oz), wt, light_cs in offsets:
             lx, ly, lz = px + ox, py + oy, pz + oz
             dx, dy, dz = 0.35 - lx, 0.0 - ly, 0.0 - lz
             nrm = math.sqrt(dx * dx + dy * dy + dz * dz) or 1.0
@@ -360,8 +360,8 @@ def _lights_xml(lp, fill_diffuse, soft_shadow=False, metallic_nut=False):
             spec_v = 0.24 if metallic_nut else 0.10
             lines.append(
                 f'    <light name="{name}" pos="{_fmt((lx, ly, lz))}" dir="{_fmt((dx / nrm, dy / nrm, dz / nrm))}" '
-                f'directional="false" cutoff="48" exponent="0.5" attenuation="1 0 0" bulbradius="0.08" '
-                f'castshadow="{cs}" diffuse="{_fmt(sub_diff)}" ambient="0 0 0" '
+                f'directional="false" cutoff="48" exponent="0.5" attenuation="1 0 0" bulbradius="0.10" '
+                f'castshadow="{light_cs}" diffuse="{_fmt(sub_diff)}" ambient="0 0 0" '
                 f'specular="{spec_v:.2f} {spec_v:.2f} {spec_v:.2f}"/>'
             )
     else:

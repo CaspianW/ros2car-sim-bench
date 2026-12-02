@@ -137,8 +137,8 @@
     "overpress_reject_mm": 6.0
   },
   "eval_rules": {
-    "max_calls": 36,
-    "max_wall_s": 360.0,
+    "max_calls": 40,
+    "max_wall_s": 900.0,
     "n_opt": 20,
     "expose_vacuum_sensor": false,
     "expose_tactile_stall": false,
