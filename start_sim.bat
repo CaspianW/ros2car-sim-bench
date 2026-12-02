@@ -2,13 +2,18 @@
 setlocal
 cd /d "%~dp0"
 
-where python >nul 2>nul
-if %errorlevel%==0 (
-    python sim_server.py %*
+if exist ".venv\Scripts\python.exe" (
+    ".venv\Scripts\python.exe" sim_server.py %*
     set "RC=%errorlevel%"
 ) else (
-    py -3 sim_server.py %*
-    set "RC=%errorlevel%"
+    where python >nul 2>nul
+    if %errorlevel%==0 (
+        python sim_server.py %*
+        set "RC=%errorlevel%"
+    ) else (
+        py -3 sim_server.py %*
+        set "RC=%errorlevel%"
+    )
 )
 
 if not "%RC%"=="0" (
