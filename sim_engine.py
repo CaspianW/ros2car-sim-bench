@@ -638,6 +638,7 @@ class SimEngine:
         self._lock = threading.Lock()
         self._cmd_queue = queue.Queue()
         self._stop_evt = threading.Event()
+        self._wake_evt = threading.Event()
         self._ready_evt = threading.Event()
         self._thread = None
         self._running = False
@@ -646,8 +647,11 @@ class SimEngine:
         self._rng = np.random.default_rng(self._seed)
 
         # Latest rendered & physics snapshots (guarded by self._lock)
+        self._frame_fp_rgb = None
         self._frame_yuy2 = b""
+        self._frame_yuy2_seq = -1
         self._frame_png = b""
+        self._frame_png_seq = -1
         self._frame_fp_jpg = b""
         self._frame_tp_jpg = b""
         self._frame_fp_hd_rgb = None
@@ -657,6 +661,10 @@ class SimEngine:
         self._state = {}
         self._agent_obs = {}
         self._eval_status = {}
+
+        # Interactive 3rd-person orbit fast-path & HQ auto-restore state
+        self._last_orbit_interactive_t = 0.0
+        self._tp_needs_hq_restore = False
 
         # Episode accounting & strict termination lock (guarded by self._lock)
         self._ep_observe_count = 0
@@ -714,6 +722,7 @@ class SimEngine:
 
     def stop(self):
         self._stop_evt.set()
+        self._wake_evt.set()
         th = self._thread
         if th is not None and th.is_alive() and th is not threading.current_thread():
             th.join(timeout=5.0)
@@ -721,6 +730,10 @@ class SimEngine:
             self._running = False
             if th is not None and not th.is_alive():
                 self._thread = None
+
+    def _enqueue_cmd(self, kind, payload, evt=None):
+        self._cmd_queue.put((kind, payload, evt))
+        self._wake_evt.set()
 
     def get_health(self):
         with self._lock:
@@ -822,7 +835,7 @@ class SimEngine:
                 return True, None
 
         self._recorder.update_final_eval(flush_eval, config_snapshot=flush_cfg)
-        self._cmd_queue.put(("sync_veto", reason, None))
+        self._enqueue_cmd("sync_veto", reason, None)
         return False, {
             "ok": False,
             "terminated": True,
@@ -897,7 +910,7 @@ class SimEngine:
                 ev["episode_dir"] = self._recorder.episode_dir
         if flush_eval is not None:
             self._recorder.update_final_eval(flush_eval, config_snapshot=flush_cfg)
-            self._cmd_queue.put(("sync_veto", "TIMEOUT", None))
+            self._enqueue_cmd("sync_veto", "TIMEOUT", None)
         return ev
 
     def export_scene_config(self):
@@ -916,7 +929,7 @@ class SimEngine:
         """Atomically validate, load, and rebuild from a declarative config dict or file path."""
         evt = threading.Event()
         res_box = {}
-        self._cmd_queue.put(("import_config", (copy.deepcopy(config_or_path), base_dir, res_box), evt))
+        self._enqueue_cmd("import_config", (copy.deepcopy(config_or_path), base_dir, res_box), evt)
         evt.wait(timeout=10.0)
         if "error" in res_box:
             raise ValueError(res_box["error"])
@@ -924,11 +937,36 @@ class SimEngine:
 
     def get_frame_yuy2(self):
         with self._lock:
-            return self._frame_yuy2, int(self._frame_seq), float(self._frame_ts), FP_WIDTH, FP_HEIGHT
+            seq = int(self._frame_seq)
+            ts = float(self._frame_ts)
+            if self._frame_yuy2_seq == seq and self._frame_yuy2:
+                return self._frame_yuy2, seq, ts, FP_WIDTH, FP_HEIGHT
+            rgb_fp = self._frame_fp_rgb
+            fallback = self._frame_yuy2
+        if rgb_fp is None:
+            return fallback, seq, ts, FP_WIDTH, FP_HEIGHT
+        yuy2_bytes = rgb_to_yuy2_bytes(rgb_fp)
+        with self._lock:
+            if int(self._frame_seq) == seq:
+                self._frame_yuy2 = yuy2_bytes
+                self._frame_yuy2_seq = seq
+        return yuy2_bytes, seq, ts, FP_WIDTH, FP_HEIGHT
 
     def get_frame_png(self):
         with self._lock:
-            return self._frame_png
+            seq = int(self._frame_seq)
+            if self._frame_png_seq == seq and self._frame_png:
+                return self._frame_png
+            rgb_fp = self._frame_fp_rgb
+            fallback = self._frame_png
+        if rgb_fp is None:
+            return fallback
+        png_bytes = _encode_png(rgb_fp)
+        with self._lock:
+            if int(self._frame_seq) == seq:
+                self._frame_png = png_bytes
+                self._frame_png_seq = seq
+        return png_bytes
 
     def get_view_jpg(self, view):
         v = str(view or "").strip().lower()
@@ -946,16 +984,18 @@ class SimEngine:
         with self._lock:
             if v == "first":
                 rgb = self._frame_fp_hd_rgb
-                fallback_png = self._frame_png
+                use_fp_fallback = True
             elif v == "third":
                 self._tp_render_requested = True
                 rgb = self._frame_tp_rgb
-                fallback_png = b""
+                use_fp_fallback = False
             else:
                 raise ValueError(f"unknown view '{view}'; expected 'first' or 'third'")
         if rgb is not None:
             return _encode_png(rgb)
-        return fallback_png
+        if use_fp_fallback:
+            return self.get_frame_png()
+        return b""
 
     def set_cmd_vel(self, vx, wz, ttl_s=0.45):
         vx_c = _clamp(vx, -0.8, 0.8)
@@ -968,7 +1008,7 @@ class SimEngine:
                 return rejected
         before_png = self.get_frame_png() if (is_nonzero and self._recorder.enabled) else None
         evt = threading.Event() if (is_nonzero and self._recorder.enabled) else None
-        self._cmd_queue.put(("cmd_vel", (vx_c, wz_c, ttl_c), evt))
+        self._enqueue_cmd("cmd_vel", (vx_c, wz_c, ttl_c), evt)
         if evt is not None:
             evt.wait(timeout=0.5)
             after_png = self.get_frame_png()
@@ -990,7 +1030,7 @@ class SimEngine:
         before_png = self.get_frame_png() if self._recorder.enabled else None
         evt = threading.Event() if wait else None
         res_box = {}
-        self._cmd_queue.put(("arm_pos", (tx, ty, tz, res_box), evt))
+        self._enqueue_cmd("arm_pos", (tx, ty, tz, res_box), evt)
         cmd_list = [round(tx, 2), round(ty, 2), round(tz, 2)]
         if wait and evt is not None:
             completed = evt.wait(timeout=max(0.1, float(timeout_s)))
@@ -1047,7 +1087,7 @@ class SimEngine:
             return rejected
         before_png = self.get_frame_png() if self._recorder.enabled else None
         evt = threading.Event()
-        self._cmd_queue.put(("pump", bool(on), evt))
+        self._enqueue_cmd("pump", bool(on), evt)
         evt.wait(timeout=1.5)
         with self._lock:
             out = {
@@ -1067,7 +1107,7 @@ class SimEngine:
     def update_scene_config(self, partial_cfg):
         evt = threading.Event()
         res_box = {}
-        self._cmd_queue.put(("update_config", (copy.deepcopy(partial_cfg or {}), res_box), evt))
+        self._enqueue_cmd("update_config", (copy.deepcopy(partial_cfg or {}), res_box), evt)
         evt.wait(timeout=8.0)
         if "error" in res_box:
             raise ValueError(res_box["error"])
@@ -1078,7 +1118,7 @@ class SimEngine:
             raise ValueError(f"unknown preset '{preset_name}'; expected one of {list(PRESETS.keys())}")
         evt = threading.Event()
         res_box = {}
-        self._cmd_queue.put(("load_preset", (str(preset_name), seed, res_box), evt))
+        self._enqueue_cmd("load_preset", (str(preset_name), seed, res_box), evt)
         evt.wait(timeout=8.0)
         if "error" in res_box:
             raise ValueError(res_box["error"])
@@ -1087,7 +1127,7 @@ class SimEngine:
     def reset_scene(self, seed=None):
         evt = threading.Event()
         res_box = {}
-        self._cmd_queue.put(("reset_scene", (seed, res_box), evt))
+        self._enqueue_cmd("reset_scene", (seed, res_box), evt)
         evt.wait(timeout=8.0)
         if "error" in res_box:
             raise ValueError(res_box["error"])
@@ -1096,8 +1136,8 @@ class SimEngine:
     def eval_reset(self, task=None, seed=None, tag=None, expose_vacuum_sensor=None, expose_tactile_stall=None):
         evt = threading.Event()
         res_box = {}
-        self._cmd_queue.put(
-            ("eval_reset", (task, seed, tag, expose_vacuum_sensor, expose_tactile_stall, res_box), evt)
+        self._enqueue_cmd(
+            "eval_reset", (task, seed, tag, expose_vacuum_sensor, expose_tactile_stall, res_box), evt
         )
         evt.wait(timeout=8.0)
         if "error" in res_box:
@@ -1107,7 +1147,7 @@ class SimEngine:
     def batch_add_blocks(self, spec=None):
         evt = threading.Event()
         res_box = {}
-        self._cmd_queue.put(("batch_blocks", (copy.deepcopy(spec or {}), res_box), evt))
+        self._enqueue_cmd("batch_blocks", (copy.deepcopy(spec or {}), res_box), evt)
         evt.wait(timeout=8.0)
         if "error" in res_box:
             raise ValueError(res_box["error"])
@@ -1116,7 +1156,7 @@ class SimEngine:
     def randomize_blocks(self, spec=None):
         evt = threading.Event()
         res_box = {}
-        self._cmd_queue.put(("randomize_blocks", (copy.deepcopy(spec or {}), res_box), evt))
+        self._enqueue_cmd("randomize_blocks", (copy.deepcopy(spec or {}), res_box), evt)
         evt.wait(timeout=8.0)
         if "error" in res_box:
             raise ValueError(res_box["error"])
@@ -1124,7 +1164,7 @@ class SimEngine:
 
     def set_camera_orbit(self, orbit_cfg):
         evt = threading.Event()
-        self._cmd_queue.put(("camera_orbit", copy.deepcopy(orbit_cfg or {}), evt))
+        self._enqueue_cmd("camera_orbit", copy.deepcopy(orbit_cfg or {}), evt)
         evt.wait(timeout=2.0)
         with self._lock:
             return copy.deepcopy(self._orbit)
@@ -1156,26 +1196,76 @@ class SimEngine:
             return
 
         substeps_per_frame = 12  # 12 * 0.004s = 0.048s (~20.8 Hz render, 250 Hz physics)
-        last_render_t = time.monotonic()
+        last_physics_t = time.monotonic()
+        last_render_t = last_physics_t
+        last_tp_render_t = last_physics_t
         fps_ema = 20.0
 
         try:
             while not self._stop_evt.is_set():
                 t0 = time.monotonic()
-                force_render, post_render_evts = self._drain_commands(ctx)
+                force_render, post_render_evts, orbit_evts, has_orbit_update, orbit_interactive = self._drain_commands(ctx)
+
+                # Ultra-fast 3rd-person orbit path: bypasses fp/fp_hd/realism/state snapshot (~15 ms full 1280x960 MSAA)
+                if has_orbit_update and not force_render:
+                    self._render_tp_only(ctx, interactive=orbit_interactive)
+                    last_tp_render_t = time.monotonic()
+                    for evt in orbit_evts:
+                        evt.set()
+                    orbit_evts = []
+                elif orbit_evts:
+                    post_render_evts.extend(orbit_evts)
+                    orbit_evts = []
 
                 dt_step = float(ctx["model"].opt.timestep)
-                for _ in range(substeps_per_frame):
-                    if self._step_physics(ctx, dt_step):
-                        force_render = True
+                target_period = substeps_per_frame * dt_step
+                now = time.monotonic()
+                did_physics = False
+                if force_render or (now - last_physics_t) >= target_period - 0.002:
+                    last_physics_t = now
+                    did_physics = True
+                    for _ in range(substeps_per_frame):
+                        if self._step_physics(ctx, dt_step):
+                            force_render = True
+
+                now = time.monotonic()
+                # Auto-restore max-quality 4:4:4 JPEG once interactive drag/wheel has settled >= 0.18s
+                if (
+                    self._tp_needs_hq_restore
+                    and not has_orbit_update
+                    and (now - self._last_orbit_interactive_t) >= 0.18
+                ):
+                    self._render_tp_only(ctx, interactive=False)
+                    last_tp_render_t = time.monotonic()
 
                 now = time.monotonic()
                 dt_wall = max(1e-4, now - last_render_t)
-                if force_render or dt_wall >= 0.046:
+                if force_render or (did_physics and dt_wall >= 0.046):
                     inst_fps = 1.0 / dt_wall
                     fps_ema = 0.8 * fps_ema + 0.2 * min(60.0, inst_fps)
                     last_render_t = now
-                    self._render_and_publish(ctx, fps=fps_ema, force_perceive=force_render)
+                    in_interactive_orbit = (now - self._last_orbit_interactive_t) < 0.20
+                    scene_active = bool(
+                        force_render
+                        or ctx.get("vel_active", False)
+                        or np.linalg.norm(ctx["arm_goal_m"] - ctx["arm_curr_m"]) > 1e-4
+                        or (ctx["data"].qvel.size > 0 and float(np.max(np.abs(ctx["data"].qvel))) > 5e-3)
+                    )
+                    skip_fp_hd = bool(in_interactive_orbit and not scene_active)
+                    skip_tp = bool(
+                        in_interactive_orbit
+                        and not scene_active
+                        and (now - last_tp_render_t) < 0.025
+                    )
+                    self._render_and_publish(
+                        ctx,
+                        fps=fps_ema,
+                        force_perceive=force_render,
+                        skip_fp_hd=skip_fp_hd,
+                        skip_tp=skip_tp,
+                    )
+                    if not skip_tp:
+                        last_tp_render_t = time.monotonic()
                     if ctx.pop("_pending_start_recording", False):
                         self._start_episode_recording_from_ctx(ctx)
                     if ctx.pop("_pending_flush_final_eval", False):
@@ -1192,11 +1282,17 @@ class SimEngine:
                     for evt in post_render_evts:
                         evt.set()
 
-                elapsed = time.monotonic() - t0
-                target_period = substeps_per_frame * dt_step
-                sleep_s = target_period - elapsed
+                now = time.monotonic()
+                next_phys_s = (last_physics_t + target_period) - now
+                sleep_s = min(next_phys_s, 0.02)
+                if self._tp_needs_hq_restore:
+                    hq_rem = 0.185 - (now - self._last_orbit_interactive_t)
+                    if hq_rem > 0.0:
+                        sleep_s = min(sleep_s, hq_rem)
                 if sleep_s > 0.001:
-                    self._stop_evt.wait(min(sleep_s, 0.02))
+                    self._wake_evt.clear()
+                    if not self._stop_evt.is_set() and self._cmd_queue.empty():
+                        self._wake_evt.wait(sleep_s)
         except Exception as exc:
             with self._lock:
                 self._error = str(exc)
@@ -1218,8 +1314,8 @@ class SimEngine:
     def _start_episode_recording_from_ctx(self, ctx):
         if not self._recorder.enabled:
             return
+        init_png = self.get_frame_png()
         with self._lock:
-            init_png = self._frame_png
             ev = copy.deepcopy(self._eval_status)
             cfg_snap = copy.deepcopy(self._scene_config)
             seed = int(self._seed)
@@ -1479,6 +1575,9 @@ class SimEngine:
     def _drain_commands(self, ctx):
         force_render = False
         post_render_evts = []
+        orbit_evts = []
+        has_orbit_update = False
+        orbit_interactive = False
         while True:
             try:
                 kind, payload, evt = self._cmd_queue.get_nowait()
@@ -1708,13 +1807,17 @@ class SimEngine:
                 elif kind == "camera_orbit":
                     self._apply_orbit_update(payload)
                     self._tp_render_requested = True
-                    force_render = True
+                    has_orbit_update = True
+                    if isinstance(payload, dict) and "interactive" in payload:
+                        orbit_interactive = bool(payload["interactive"])
+                    else:
+                        orbit_interactive = False
                     if evt is not None:
-                        post_render_evts.append(evt)
+                        orbit_evts.append(evt)
             except Exception:
                 if evt is not None:
                     evt.set()
-        return force_render, post_render_evts
+        return force_render, post_render_evts, orbit_evts, has_orbit_update, orbit_interactive
 
     def _apply_arm_noise_and_deadband(self, ctx, cmd_xyz):
         noise_cfg = ctx["cfg"].get("noise") or {}
@@ -2692,42 +2795,73 @@ class SimEngine:
             out = out + ep_grain
         return np.clip(out, 0.0, 255.0).astype(np.uint8)
 
-    def _render_and_publish(self, ctx, fps, force_perceive=False):
+    def _sync_tp_camera(self, ctx):
+        data = ctx["data"]
+        car_qpos = ctx["ids"]["car_qpos"]
+        mjv_cam = ctx["mjv_cam"]
+        mjv_cam.azimuth = float(self._orbit["azimuth"])
+        mjv_cam.elevation = float(self._orbit["elevation"])
+        mjv_cam.distance = float(self._orbit["distance"])
+        lx, ly, lz = self._orbit["lookat"]
+        if self._orbit["follow_car"]:
+            lx += float(data.qpos[car_qpos[0]])
+            ly += float(data.qpos[car_qpos[1]])
+        mjv_cam.lookat[:] = [lx, ly, lz]
+        return mjv_cam
+
+    def _render_tp_only(self, ctx, interactive=False):
+        """Fast 3rd-person-only full 1280x960 4x MSAA render path for silky interactive orbit/pan/zoom."""
+        model = ctx["model"]
+        data = ctx["data"]
+        renderer = ctx["_renderer"]
+        mjv_cam = self._sync_tp_camera(ctx)
+        rgb_tp = renderer.render_tp(model, data, mjv_cam, ctx["opt_tp"])
+        if interactive:
+            tp_jpg_bytes = _encode_jpg(rgb_tp, quality=84, subsampling=2)
+        else:
+            tp_jpg_bytes = _encode_jpg(rgb_tp, quality=93, subsampling=0)
+        now = time.monotonic()
+        with self._lock:
+            self._frame_tp_jpg = tp_jpg_bytes
+            self._frame_tp_rgb = rgb_tp
+            if isinstance(self._state, dict):
+                self._state["camera_orbit"] = copy.deepcopy(self._orbit)
+        if interactive:
+            self._last_orbit_interactive_t = now
+            self._tp_needs_hq_restore = True
+        else:
+            self._tp_needs_hq_restore = False
+
+    def _render_and_publish(self, ctx, fps, force_perceive=False, skip_fp_hd=False, skip_tp=False):
         model = ctx["model"]
         data = ctx["data"]
         renderer = ctx["_renderer"]
         now = time.monotonic()
 
-        # 1st-person robot camera (640x480 calibrated stream for Agent / YUY2 / frame.png)
+        # 1st-person robot camera (640x480 calibrated RGB cached; PNG/YUY2 encoded lazily on demand)
         rgb_fp = self._apply_camera_realism(ctx, renderer.render_fp(model, data, ctx["opt_fp"]))
-        yuy2_bytes = rgb_to_yuy2_bytes(rgb_fp)
-        png_bytes = _encode_png(rgb_fp)
 
-        # HD Web UI 1st-person view (1280x960 in GUI mode; skipped in --headless for speed)
+        # HD Web UI 1st-person view (1280x960 in GUI mode; skipped in --headless or idle interactive orbit drag)
         rgb_fp_hd = None
+        fp_jpg_bytes = None
         if not self._headless:
-            rgb_fp_hd = self._apply_camera_realism(ctx, renderer.render_fp_hd(model, data, ctx["opt_fp"]))
-            fp_jpg_bytes = _encode_jpg(rgb_fp_hd, quality=93, subsampling=0)
+            if not (skip_fp_hd and self._frame_fp_jpg):
+                rgb_fp_hd = self._apply_camera_realism(ctx, renderer.render_fp_hd(model, data, ctx["opt_fp"]))
+                fp_jpg_bytes = _encode_jpg(rgb_fp_hd, quality=93, subsampling=0)
         else:
             fp_jpg_bytes = _encode_jpg(rgb_fp, quality=93, subsampling=0)
 
-        # 3rd-person HD orbit camera (1280x960; skipped in --headless unless requested)
+        # 3rd-person HD orbit camera (1280x960; skipped in --headless unless requested, or if fast-path just rendered)
         rgb_tp = None
         tp_jpg_bytes = None
-        if (not self._headless) or self._tp_render_requested:
-            ids = ctx["ids"]
-            car_qpos = ids["car_qpos"]
-            mjv_cam = ctx["mjv_cam"]
-            mjv_cam.azimuth = float(self._orbit["azimuth"])
-            mjv_cam.elevation = float(self._orbit["elevation"])
-            mjv_cam.distance = float(self._orbit["distance"])
-            lx, ly, lz = self._orbit["lookat"]
-            if self._orbit["follow_car"]:
-                lx += float(data.qpos[car_qpos[0]])
-                ly += float(data.qpos[car_qpos[1]])
-            mjv_cam.lookat[:] = [lx, ly, lz]
+        if (not skip_tp) and ((not self._headless) or self._tp_render_requested):
+            mjv_cam = self._sync_tp_camera(ctx)
             rgb_tp = renderer.render_tp(model, data, mjv_cam, ctx["opt_tp"])
-            tp_jpg_bytes = _encode_jpg(rgb_tp, quality=93, subsampling=0)
+            if self._tp_needs_hq_restore and (now - self._last_orbit_interactive_t) < 0.18:
+                tp_jpg_bytes = _encode_jpg(rgb_tp, quality=84, subsampling=2)
+            else:
+                tp_jpg_bytes = _encode_jpg(rgb_tp, quality=93, subsampling=0)
+                self._tp_needs_hq_restore = False
 
         # Build live state, anti-cheat agent observation, and judge eval snapshots
         ids = ctx["ids"]
@@ -2912,10 +3046,10 @@ class SimEngine:
             self._frame_seq += 1
             seq = self._frame_seq
             self._frame_ts = ts
-            self._frame_yuy2 = yuy2_bytes
-            self._frame_png = png_bytes
-            self._frame_fp_jpg = fp_jpg_bytes
-            self._frame_fp_hd_rgb = rgb_fp_hd
+            self._frame_fp_rgb = rgb_fp
+            if fp_jpg_bytes is not None:
+                self._frame_fp_jpg = fp_jpg_bytes
+                self._frame_fp_hd_rgb = rgb_fp_hd
             if tp_jpg_bytes is not None:
                 self._frame_tp_jpg = tp_jpg_bytes
                 self._frame_tp_rgb = rgb_tp

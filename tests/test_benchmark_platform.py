@@ -743,6 +743,71 @@ class BenchmarkPlatformTests(unittest.TestCase):
             im = PILImage.open(io.BytesIO(raw))
             self.assertEqual(im.size, (1280, 960), f"{ep} should be 1280x960, got {im.size}")
 
+    def test_14_orbit_fast_path_latency_and_lazy_frame_encoding(self):
+        """10 consecutive set_camera_orbit calls average < 45ms and lazy PNG/YUY2 + HD views all work."""
+        _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l1_arm_pick", "seed": 42})
+        self._wait_sim_time(0.15)
+
+        st0, _, tp_before = _http_get_raw(self.base_url, "/api/view/third.png")
+        self.assertEqual(st0, 200)
+        arr_before = np.asarray(PILImage.open(io.BytesIO(tp_before)), dtype=np.int16)
+
+        # Warm up 1 interactive orbit call, then benchmark 10 consecutive calls
+        st_w, _ = _http_post_json(self.base_url, "/api/camera/orbit", {"d_azimuth": 2.0, "interactive": True})
+        self.assertEqual(st_w, 200)
+
+        t0 = time.perf_counter()
+        for _ in range(10):
+            st_o, body_o = _http_post_json(
+                self.base_url,
+                "/api/camera/orbit",
+                {"d_azimuth": 4.5, "d_elevation": -0.4, "interactive": True},
+            )
+            self.assertEqual(st_o, 200)
+            self.assertTrue(body_o.get("ok"))
+        avg_ms = (time.perf_counter() - t0) * 1000.0 / 10.0
+        self.assertLess(
+            avg_ms,
+            45.0,
+            f"10 consecutive interactive camera_orbit calls averaged {avg_ms:.2f} ms (must be < 45 ms)",
+        )
+
+        # Release / HQ restore call
+        st_hq, _ = _http_post_json(self.base_url, "/api/camera/orbit", {"interactive": False})
+        self.assertEqual(st_hq, 200)
+
+        # Verify third-person JPG & lossless PNG updated at full 1280x960
+        st_jpg, _, raw_jpg = _http_get_raw(self.base_url, "/api/view/third.jpg")
+        self.assertEqual(st_jpg, 200)
+        im_jpg = PILImage.open(io.BytesIO(raw_jpg))
+        self.assertEqual(im_jpg.size, (1280, 960))
+
+        st_tp, _, tp_after = _http_get_raw(self.base_url, "/api/view/third.png")
+        self.assertEqual(st_tp, 200)
+        im_tp = PILImage.open(io.BytesIO(tp_after))
+        self.assertEqual(im_tp.size, (1280, 960))
+        arr_after = np.asarray(im_tp, dtype=np.int16)
+        self.assertGreater(float(np.abs(arr_after - arr_before).mean()), 1.0, "3rd-person view must reflect orbit rotation")
+
+        # Verify lazy-encoded /api/frame.png (640x480), /api/frame.yuy2 (614400B), and /api/view/first.png (1280x960)
+        st_fp1, _, raw_fp1 = _http_get_raw(self.base_url, "/api/frame.png")
+        st_fp2, _, raw_fp2 = _http_get_raw(self.base_url, "/api/frame.png")
+        self.assertEqual(st_fp1, 200)
+        self.assertEqual(st_fp2, 200)
+        self.assertTrue(raw_fp1.startswith(b"\x89PNG"))
+        self.assertTrue(raw_fp2.startswith(b"\x89PNG"))
+        self.assertEqual(PILImage.open(io.BytesIO(raw_fp1)).size, (640, 480))
+
+        st_y, hdr_y, raw_y = _http_get_raw(self.base_url, "/api/frame.yuy2")
+        self.assertEqual(st_y, 200)
+        self.assertEqual(len(raw_y), 640 * 480 * 2)
+        self.assertGreater(int(hdr_y.get("X-Frame-Seq", "0")), 0)
+
+        st_fhd, _, raw_fhd = _http_get_raw(self.base_url, "/api/view/first.png")
+        self.assertEqual(st_fhd, 200)
+        self.assertTrue(raw_fhd.startswith(b"\x89PNG"))
+        self.assertEqual(PILImage.open(io.BytesIO(raw_fhd)).size, (1280, 960))
+
 
 if __name__ == "__main__":
     unittest.main()

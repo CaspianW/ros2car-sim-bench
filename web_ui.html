@@ -188,7 +188,7 @@
     display: block;
     pointer-events: none;
   }
-  #tp-card { cursor: grab; }
+  #tp-card { cursor: grab; touch-action: none; }
   #tp-card.dragging { cursor: grabbing; }
   #fp-overlay {
     position: absolute;
@@ -1427,20 +1427,69 @@
     $("kpi-ep-dir").title = epDir;
   }
 
-  // Live Image & State Loops
-  function startStreamLoop(imgEl, urlBase, intervalMs) {
+  // Live Image & State Loops (chained onload/onerror setTimeout with immediate triggerNow)
+  let tpStream = null;
+  let fpStream = null;
+
+  function startStreamLoop(imgEl, urlBase, getIntervalMs, shouldPause) {
     let busy = false;
-    setInterval(() => {
-      if (busy || document.hidden) return;
+    let pendingImmediate = false;
+    let timerId = null;
+
+    function scheduleNext() {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      const delay = typeof getIntervalMs === "function" ? getIntervalMs() : getIntervalMs;
+      timerId = setTimeout(fetchOnce, Math.max(10, delay));
+    }
+
+    function fetchOnce() {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      if (document.hidden || (shouldPause && shouldPause())) {
+        scheduleNext();
+        return;
+      }
+      if (busy) {
+        pendingImmediate = true;
+        return;
+      }
       busy = true;
+      pendingImmediate = false;
       const nextImg = new Image();
       nextImg.onload = () => {
         imgEl.src = nextImg.src;
         busy = false;
+        if (pendingImmediate) {
+          pendingImmediate = false;
+          fetchOnce();
+        } else {
+          scheduleNext();
+        }
       };
-      nextImg.onerror = () => { busy = false; };
+      nextImg.onerror = () => {
+        busy = false;
+        pendingImmediate = false;
+        scheduleNext();
+      };
       nextImg.src = urlBase + "?t=" + Date.now();
-    }, intervalMs);
+    }
+
+    scheduleNext();
+    return {
+      triggerNow: () => {
+        if (document.hidden || (shouldPause && shouldPause())) return;
+        if (busy) {
+          pendingImmediate = true;
+        } else {
+          fetchOnce();
+        }
+      }
+    };
   }
 
   async function pollState() {
@@ -1574,9 +1623,13 @@
 
   // Orbit & First-person HUD controls
   document.querySelectorAll("[data-orbit]").forEach((btn) => {
-    btn.onclick = () => apiPost("/api/camera/orbit", { preset: btn.getAttribute("data-orbit") }).catch(() => {});
+    btn.onclick = () => apiPost("/api/camera/orbit", { preset: btn.getAttribute("data-orbit"), interactive: false })
+      .then(() => { if (tpStream) tpStream.triggerNow(); })
+      .catch(() => {});
   });
-  $("chk-follow").onchange = () => apiPost("/api/camera/orbit", { follow_car: $("chk-follow").checked }).catch(() => {});
+  $("chk-follow").onchange = () => apiPost("/api/camera/orbit", { follow_car: $("chk-follow").checked, interactive: false })
+    .then(() => { if (tpStream) tpStream.triggerNow(); })
+    .catch(() => {});
   $("chk-overlay").onchange = () => drawFpOverlay(lastState);
   $("btn-tp-png").onclick = () => { window.location.href = "/api/view/third.png?t=" + Date.now(); };
   $("btn-fp-png").onclick = () => { window.location.href = "/api/view/first.png?t=" + Date.now(); };
@@ -1591,37 +1644,140 @@
   $("btn-pitch-down").onclick = () => nudgePitch(-1.0);
   $("btn-pitch-up").onclick = () => nudgePitch(1.0);
 
-  // 3D Mouse Orbit / Pan / Zoom
+  // 3D Pointer Orbit / Pan / Zoom (delta-coalesced, max 1 in-flight POST, instant frame trigger)
   const tpCard = $("tp-card");
   let dragMode = null;
+  let activePointerId = null;
   let lastX = 0, lastY = 0;
+  let wheelActive = false;
+  let wheelSettleTimer = null;
+  let orbitInFlight = false;
+  let orbitRafId = null;
+  let pendingHqRestore = false;
+  const pendingOrbit = {
+    d_azimuth: 0,
+    d_elevation: 0,
+    pan_dx: 0,
+    pan_dy: 0,
+    d_distance: 0
+  };
+
+  function isOrbitActive() {
+    return dragMode !== null || wheelActive;
+  }
+
+  function hasPendingOrbitDelta() {
+    return (
+      Math.abs(pendingOrbit.d_azimuth) > 1e-6 ||
+      Math.abs(pendingOrbit.d_elevation) > 1e-6 ||
+      Math.abs(pendingOrbit.pan_dx) > 1e-7 ||
+      Math.abs(pendingOrbit.pan_dy) > 1e-7 ||
+      Math.abs(pendingOrbit.d_distance) > 1e-7
+    );
+  }
+
+  function scheduleOrbitFlush() {
+    if (orbitInFlight || orbitRafId !== null) return;
+    orbitRafId = requestAnimationFrame(() => {
+      orbitRafId = null;
+      flushPendingOrbit();
+    });
+  }
+
+  function flushPendingOrbit() {
+    if (orbitInFlight) return;
+    const hasDelta = hasPendingOrbitDelta();
+    if (!hasDelta && !pendingHqRestore) return;
+
+    const payload = {};
+    if (hasDelta) {
+      if (Math.abs(pendingOrbit.d_azimuth) > 1e-6) payload.d_azimuth = pendingOrbit.d_azimuth;
+      if (Math.abs(pendingOrbit.d_elevation) > 1e-6) payload.d_elevation = pendingOrbit.d_elevation;
+      if (Math.abs(pendingOrbit.pan_dx) > 1e-7) payload.pan_dx = pendingOrbit.pan_dx;
+      if (Math.abs(pendingOrbit.pan_dy) > 1e-7) payload.pan_dy = pendingOrbit.pan_dy;
+      if (Math.abs(pendingOrbit.d_distance) > 1e-7) payload.d_distance = pendingOrbit.d_distance;
+      pendingOrbit.d_azimuth = 0;
+      pendingOrbit.d_elevation = 0;
+      pendingOrbit.pan_dx = 0;
+      pendingOrbit.pan_dy = 0;
+      pendingOrbit.d_distance = 0;
+      payload.interactive = isOrbitActive();
+      if (!payload.interactive) pendingHqRestore = false;
+    } else {
+      pendingHqRestore = false;
+      payload.interactive = false;
+    }
+
+    orbitInFlight = true;
+    apiPost("/api/camera/orbit", payload)
+      .catch(() => {})
+      .finally(() => {
+        orbitInFlight = false;
+        if (tpStream) tpStream.triggerNow();
+        if (hasPendingOrbitDelta() || pendingHqRestore) {
+          scheduleOrbitFlush();
+        } else if (!isOrbitActive()) {
+          if (fpStream) fpStream.triggerNow();
+          pollState();
+        }
+      });
+  }
+
+  function endPointerDrag(e) {
+    if (!dragMode) return;
+    if (e && activePointerId !== null && e.pointerId !== activePointerId) return;
+    if (activePointerId !== null) {
+      try { tpCard.releasePointerCapture(activePointerId); } catch (_) {}
+    }
+    dragMode = null;
+    activePointerId = null;
+    tpCard.classList.remove("dragging");
+    pendingHqRestore = true;
+    scheduleOrbitFlush();
+  }
+
   tpCard.oncontextmenu = (e) => e.preventDefault();
-  tpCard.onmousedown = (e) => {
+  tpCard.addEventListener("pointerdown", (e) => {
     if (e.target.closest(".hud-chip")) return;
+    if (e.button !== 0 && e.button !== 2) return;
     dragMode = e.button === 2 ? "pan" : "orbit";
+    activePointerId = e.pointerId;
     lastX = e.clientX;
     lastY = e.clientY;
     tpCard.classList.add("dragging");
-  };
-  window.addEventListener("mouseup", () => {
-    dragMode = null;
-    tpCard.classList.remove("dragging");
+    try { tpCard.setPointerCapture(e.pointerId); } catch (_) {}
   });
-  window.addEventListener("mousemove", (e) => {
-    if (!dragMode) return;
+  tpCard.addEventListener("pointermove", (e) => {
+    if (!dragMode || e.pointerId !== activePointerId) return;
     const dx = e.clientX - lastX;
     const dy = e.clientY - lastY;
     lastX = e.clientX;
     lastY = e.clientY;
     if (dragMode === "orbit") {
-      apiPost("/api/camera/orbit", { d_azimuth: -dx * 0.45, d_elevation: -dy * 0.35 }).catch(() => {});
+      pendingOrbit.d_azimuth += -dx * 0.45;
+      pendingOrbit.d_elevation += -dy * 0.35;
     } else {
-      apiPost("/api/camera/orbit", { pan_dx: dx * 0.002, pan_dy: dy * 0.002 }).catch(() => {});
+      pendingOrbit.pan_dx += dx * 0.002;
+      pendingOrbit.pan_dy += dy * 0.002;
     }
+    scheduleOrbitFlush();
   });
+  tpCard.addEventListener("pointerup", endPointerDrag);
+  tpCard.addEventListener("pointercancel", endPointerDrag);
+  tpCard.addEventListener("lostpointercapture", endPointerDrag);
+
   tpCard.addEventListener("wheel", (e) => {
     e.preventDefault();
-    apiPost("/api/camera/orbit", { d_distance: e.deltaY * 0.0008 }).catch(() => {});
+    wheelActive = true;
+    pendingOrbit.d_distance += e.deltaY * 0.0008;
+    scheduleOrbitFlush();
+    if (wheelSettleTimer !== null) clearTimeout(wheelSettleTimer);
+    wheelSettleTimer = setTimeout(() => {
+      wheelSettleTimer = null;
+      wheelActive = false;
+      pendingHqRestore = true;
+      scheduleOrbitFlush();
+    }, 180);
   }, { passive: false });
 
   // Settings Drawer Actions
@@ -1743,10 +1899,12 @@
 
   // Boot
   applyI18n();
-  startStreamLoop($("tp-img"), "/api/view/third.jpg", 100);
-  startStreamLoop($("fp-img"), "/api/view/first.jpg", 90);
+  tpStream = startStreamLoop($("tp-img"), "/api/view/third.jpg", () => (isOrbitActive() ? 20 : 95), null);
+  fpStream = startStreamLoop($("fp-img"), "/api/view/first.jpg", () => 90, () => isOrbitActive());
   pollState();
-  setInterval(pollState, 300);
+  setInterval(() => {
+    if (!isOrbitActive() && !document.hidden) pollState();
+  }, 300);
 })();
 </script>
 </body>

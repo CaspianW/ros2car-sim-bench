@@ -115,7 +115,7 @@ All 6 benchmark tasks use real-car camera framing (`camera_pitch_deg=30.0°`), d
 ## Running Tests · 测试验证
 
 ```bash
-# Standalone v2 benchmark platform suite (13 tests, no external skill repo required)
+# Standalone v2 benchmark platform suite (14 tests, no external skill repo required)
 python -m unittest -v tests/test_benchmark_platform.py
 
 # Legacy real-car skill integration suite (7 tests, requires ros2-car-pick skill)
