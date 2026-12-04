@@ -326,7 +326,13 @@ class BenchmarkPlatformTests(unittest.TestCase):
                 self.assertEqual(ev["n_opt"], exp_nopt)
                 self.assertFalse(ev["success"])
                 self.assertFalse(ev["terminated"])
+                self.assertIsNone(ev["failed_reason"])
                 self.assertEqual(ev["strict_score"], 0)
+                # Verify no L1-L6 preset false-triggers CHASSIS_BLOCK_COLLISION on initial settle
+                self._wait_sim_time(0.10)
+                _, ev_settle = _http_get_json(self.base_url, "/api/eval/status")
+                self.assertFalse(ev_settle["terminated"], f"{task} false-terminated on spawn: {ev_settle}")
+                self.assertIsNone(ev_settle["failed_reason"])
                 self.assertGreaterEqual(len(ev["blocks"]), 1)
                 if task == "bench_l3_color_place":
                     self.assertEqual(len(ev["targets"]), 1)
@@ -485,7 +491,7 @@ class BenchmarkPlatformTests(unittest.TestCase):
             "/api/scene/config",
             {
                 "wall": {"color": "#ededeb", "x_m": 0.80},
-                "car": {"x": 0.68, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0]},
+                "car": {"x": 0.64, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0]},
                 "blocks": [],
             },
         )
@@ -494,6 +500,33 @@ class BenchmarkPlatformTests(unittest.TestCase):
         us_m = float(st_wall["ultrasonic_m"])
         self.assertLessEqual(us_m, 0.028)
         self.assertGreaterEqual(us_m, 0.019)
+
+        # E. Physical anti-clipping (strict_veto=False): driving into a front block pushes it at real nose edge (+0.1175 m)
+        _http_post_json(
+            self.base_url,
+            "/api/scene/import",
+            {
+                "task": "custom_bumper_push",
+                "preset": "custom_bumper_push",
+                "seed": 1,
+                "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0]},
+                "blocks": [
+                    {"name": "front_blk", "size_mm": [50.0, 50.0, 28.0], "pos_m": [0.22, 0.0], "yaw_deg": 0.0, "color": "#e23c42"}
+                ],
+                "noise": {"arm_noise_mm": 0.0, "chassis_slip": 0.0, "chassis_deadband_s": 0.0, "chassis_yaw_drift": 0.0},
+                "eval_rules": {"strict_veto": False},
+            },
+        )
+        _http_post_json(self.base_url, "/api/cmd_vel", {"vx": 0.30, "wz": 0.0, "ttl_s": 0.65})
+        st_push = self._wait_sim_time(0.75)
+        car_x = float(st_push["odom"]["x"])
+        blk_x = float(st_push["blocks"][0]["pos_m"][0])
+        self.assertGreater(blk_x, 0.25, f"chassis front bumper must push block forward, blk_x={blk_x:.4f}")
+        self.assertGreaterEqual(
+            (blk_x - 0.025) - (car_x + 0.1175),
+            -0.008,
+            f"block clipped into chassis nose! car_front={car_x + 0.1175:.4f}, blk_rear={blk_x - 0.025:.4f}",
+        )
 
     def test_07_config_import_export_roundtrip_and_cli_config(self):
         """POST /api/scene/import & GET /api/scene/export roundtrip cleanly, and --config CLI loads templates."""
@@ -727,6 +760,24 @@ class BenchmarkPlatformTests(unittest.TestCase):
         self.assertTrue(ev_mr["terminated"], f"expected MISSED_RELEASE, got {ev_mr}")
         self.assertEqual(ev_mr["failed_reason"], "MISSED_RELEASE")
         self.assertEqual(_http_post_json(self.base_url, "/api/pump", {"on": True})[0], 409)
+
+        # 7. CHASSIS_BLOCK_COLLISION (L2: drive forward into red_block -> immediate veto + HTTP 409)
+        _, r_l2 = _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l2_approach_pick", "seed": 42})
+        rb = r_l2["eval"]["blocks"][0]
+        aim_yaw = math.degrees(math.atan2(rb["pos_m"][1], rb["pos_m"][0]))
+        _http_post_json(
+            self.base_url,
+            "/api/scene/config",
+            {"car": {"x": 0.0, "y": 0.0, "yaw_deg": aim_yaw, "arm_xyz": [250.0, 0.0, 110.0]}},
+        )
+        _http_post_json(self.base_url, "/api/cmd_vel", {"vx": 0.45, "wz": 0.0, "ttl_s": 1.2})
+        self._wait_sim_time(1.10)
+        _, ev_hit = _http_get_json(self.base_url, "/api/eval/status")
+        self.assertTrue(ev_hit["terminated"], f"expected CHASSIS_BLOCK_COLLISION, got {ev_hit}")
+        self.assertEqual(ev_hit["failed_reason"], "CHASSIS_BLOCK_COLLISION")
+        self.assertEqual(ev_hit["strict_score"], 0)
+        self.assertEqual(ev_hit["spl_score"], 0.0)
+        self.assertEqual(_http_post_json(self.base_url, "/api/cmd_vel", {"vx": 0.1, "wz": 0.0, "ttl_s": 0.2})[0], 409)
 
     def test_11_web_ui_html_js_and_english_purity(self):
         """web_ui.html has balanced HTML, passes node --check, and has 0 CJK chars in pure EN mode."""

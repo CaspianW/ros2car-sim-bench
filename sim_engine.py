@@ -198,6 +198,11 @@ def _resolve_sim_ids(model):
             arm_collider_gids.add(int(gid))
 
     chassis_gid = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "chassis_main"))
+    chassis_gids = set()
+    for gname in ("chassis_main", "chassis_front_bumper"):
+        gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, gname)
+        if gid >= 0:
+            chassis_gids.add(int(gid))
     wall_gid = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "rear_wall"))
     table_gid = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "tabletop"))
 
@@ -244,6 +249,7 @@ def _resolve_sim_ids(model):
         },
         "arm_collider_gids": arm_collider_gids,
         "chassis_gid": chassis_gid,
+        "chassis_gids": chassis_gids,
         "wall_gid": wall_gid,
         "table_gid": table_gid,
     }
@@ -2007,26 +2013,32 @@ class SimEngine:
             self._orbit["lookat"] = [round(lx, 4), round(ly, 4), round(lz, 4)]
 
     def _scan_contacts(self, ctx):
-        """Inspect active MuJoCo contacts for arm-chassis, arm-wall, and car-wall hits."""
+        """Inspect active MuJoCo contacts for arm-chassis, arm-wall, car-wall, and car-block hits."""
         data = ctx["data"]
         ids = ctx["ids"]
         arm_gids = ids["arm_collider_gids"]
-        chassis_gid = ids["chassis_gid"]
+        chassis_gids = ids.get("chassis_gids") or {ids["chassis_gid"]}
         wall_gid = ids["wall_gid"]
         table_gid = ids["table_gid"]
         block_gids = ctx["block_gids"]
+        attached_idx = ctx.get("attached_idx")
+        attached_gid = (
+            int(ctx["blocks"][attached_idx]["geom_id"])
+            if (attached_idx is not None and 0 <= attached_idx < len(ctx["blocks"]))
+            else None
+        )
 
         arm_hit_chassis = False
         arm_hit_wall = False
         arm_hit_table = False
         arm_hit_block = False
         car_hit_wall = False
+        car_hit_block = False
 
         for i in range(int(data.ncon)):
             con = data.contact[i]
             g1, g2 = int(con.geom1), int(con.geom2)
-            pair = (g1, g2)
-            if (g1 in arm_gids and g2 == chassis_gid) or (g2 in arm_gids and g1 == chassis_gid):
+            if (g1 in arm_gids and g2 in chassis_gids) or (g2 in arm_gids and g1 in chassis_gids):
                 arm_hit_chassis = True
             if (g1 in arm_gids and g2 == wall_gid) or (g2 in arm_gids and g1 == wall_gid):
                 arm_hit_wall = True
@@ -2034,9 +2046,13 @@ class SimEngine:
                 arm_hit_table = True
             if (g1 in arm_gids and g2 in block_gids) or (g2 in arm_gids and g1 in block_gids):
                 arm_hit_block = True
-            if (chassis_gid in pair) and (wall_gid in pair):
+            if (g1 in chassis_gids and g2 == wall_gid) or (g2 in chassis_gids and g1 == wall_gid):
                 car_hit_wall = True
-        return arm_hit_chassis, arm_hit_wall, arm_hit_table, arm_hit_block, car_hit_wall
+            if (g1 in chassis_gids and g2 in block_gids) or (g2 in chassis_gids and g1 in block_gids):
+                blk_g = g2 if g1 in chassis_gids else g1
+                if attached_gid is None or blk_g != attached_gid:
+                    car_hit_block = True
+        return arm_hit_chassis, arm_hit_wall, arm_hit_table, arm_hit_block, car_hit_wall, car_hit_block
 
     def _target_live_pose(self, ctx, t):
         """Return live (pos_m[3], R[3,3], yaw_deg, disp_m, tilt_deg) for a static or movable target."""
@@ -2110,12 +2126,15 @@ class SimEngine:
         ev["reason"] = str(reason)
         ctx["_pending_flush_final_eval"] = True
 
-    def _update_eval_metrics(self, ctx, dt, abnormal_collision):
+    def _update_eval_metrics(self, ctx, dt, abnormal_collision, car_hit_block=False):
         """Continuously update L1-L6 milestones, movable container state, and strict veto enforcement."""
         data = ctx["data"]
         ev = ctx["eval"]
         er = ctx["cfg"].get("eval_rules") or DEFAULT_EVAL_RULES
         strict_veto = bool(er.get("strict_veto", False))
+
+        if car_hit_block and strict_veto:
+            self._trigger_veto(ctx, "CHASSIS_BLOCK_COLLISION")
 
         if abnormal_collision and not ev["in_collision_prev"]:
             ctx["collision_count"] += 1
@@ -2503,7 +2522,7 @@ class SimEngine:
         sim_after = float(data.time)
 
         # 4. Contact scan + suction attachment / violent-impact detach
-        arm_hit_chassis, arm_hit_wall, arm_hit_table, arm_hit_block, car_hit_wall = self._scan_contacts(ctx)
+        arm_hit_chassis, arm_hit_wall, arm_hit_table, arm_hit_block, car_hit_wall, car_hit_block = self._scan_contacts(ctx)
         if car_hit_wall:
             ctx["car_target"][0] = float(data.qpos[car_qpos[0]])
             ctx["car_target"][1] = float(data.qpos[car_qpos[1]])
@@ -2531,7 +2550,7 @@ class SimEngine:
                 ctx["attach_stress_steps"] = 0
 
         abnormal_collision = arm_hit_chassis or arm_hit_wall or car_hit_wall
-        self._update_eval_metrics(ctx, dt, abnormal_collision)
+        self._update_eval_metrics(ctx, dt, abnormal_collision, car_hit_block=car_hit_block)
 
         # 5. Honest arm convergence / stall reporting (never lie arrived=True when jammed into chassis/wall)
         if ctx["arm_waiters"] and ctx["arm_slew_done_sim_t"] is not None:

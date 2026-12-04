@@ -57,7 +57,7 @@ PAR_FORE_Y = 0.0195      # Outside end_link (+/-15 mm front lobe) & inside elbow
 CAM_POS_LOCAL = (0.030, 0.0, 0.164)
 CAM_VISUAL_POS = (0.075, 0.0, 0.1585)  # Physical front-mounted USB camera on top deck ahead of arm_base
 CAM_FOVY_DEG = 51.69      # Matches K_640 fy=495.424 px at 480px height
-US_BUMPER_LOCAL = (0.087, 0.0, 0.050)
+US_BUMPER_LOCAL = (0.112, 0.0, 0.050)
 US_RAY_ORIGIN_X = 0.040   # Strictly inside chassis_main so ray never starts inside a wall
 MIN_TEX_SLOTS = 24        # Stable texture slot pool to reuse MjrContext with zero leak
 
@@ -662,9 +662,11 @@ def build_mjcf(cfg=None):
       <joint name="car_y" type="slide" axis="0 1 0" damping="18"/>
       <joint name="car_yaw" type="hinge" axis="0 0 1" damping="4"/>
 
-      <!-- Clean primitive collider for fast chassis physics (group 3 hidden from robot_cam) -->
-      <geom name="chassis_main" type="cylinder" pos="-0.015 0.0 0.068" size="0.102 0.048"
-            rgba="0 0 0 0" mass="2.5" group="3" contype="1" conaffinity="1"/>
+      <!-- Composite CAD-fitted primitive colliders for chassis & front nose (group 3 hidden from robot_cam, Z_min=8 mm) -->
+      <geom name="chassis_main" type="cylinder" pos="-0.003 0.0 0.0725" size="0.098 0.0645"
+            rgba="0 0 0 0" mass="2.3" group="3" contype="1" conaffinity="1"/>
+      <geom name="chassis_front_bumper" type="box" pos="0.085 0.0 0.036" size="0.0325 0.056 0.028"
+            rgba="0 0 0 0" mass="0.2" group="3" contype="1" conaffinity="1"/>
 
       <!-- Official CAD Crobot chassis, wheels, lidar, ultrasonic, arm base (pure visual, group 3) -->
       <geom name="cad_base_link" type="mesh" mesh="mesh_base_link" pos="0.00000 0.00000 0.01550"
