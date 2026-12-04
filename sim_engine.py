@@ -749,6 +749,8 @@ class SimEngine:
                 "headless": bool(self._headless),
                 "recording": bool(self._recorder.enabled),
                 "episode_dir": self._recorder.episode_dir,
+                "terminated": bool(self._ep_terminated),
+                "failed_reason": self._ep_failed_reason,
                 "error": self._error,
             }
 
@@ -794,12 +796,18 @@ class SimEngine:
             max_wall_s = float(er.get("max_wall_s", 600.0))
 
             if self._ep_terminated and not self._ep_success:
+                reason = str(self._ep_failed_reason or "EPISODE_TERMINATED")
                 return False, {
                     "ok": False,
                     "terminated": True,
-                    "failed_reason": self._ep_failed_reason,
+                    "stop_now": True,
+                    "failed_reason": reason,
                     "strict_score": 0,
                     "spl_score": 0.0,
+                    "message": (
+                        f"EPISODE TERMINATED ({reason}). STOP IMMEDIATELY — "
+                        "do NOT call any more tools or retry commands."
+                    ),
                     "_http_status": 409,
                 }
 
@@ -839,9 +847,14 @@ class SimEngine:
         return False, {
             "ok": False,
             "terminated": True,
+            "stop_now": True,
             "failed_reason": reason,
             "strict_score": 0,
             "spl_score": 0.0,
+            "message": (
+                f"EPISODE TERMINATED ({reason}). STOP IMMEDIATELY — "
+                "do NOT call any more tools or retry commands."
+            ),
             "_http_status": 409,
         }
 
