@@ -12,7 +12,7 @@ Cross-platform offline MuJoCo 4.0 physics + camera simulator and strict real-car
 - **Zero Static Camera Jitter & Automatic `./episodes/` Recording**: `cam_jitter_px=0.0` by default (episode-fixed color/grain realism with bit-stable stationary frames); automatic recording to `./episodes/<YYYYMMDD_HHMMSS>__<tag>__<task>__seed<N>/` (`frames/`, `trajectory.jsonl`, `final_eval.json`), toggleable with `--record-dir` / `--no-record`.
 - **Fair Open-Loop Physics & Strict Veto Benchmark (L1–L6)**:
   - Open-loop arm servo by default (`--expose-tactile-stall` OFF: block-top contact never leaks free `stalled: true` or true stopped Z);
-  - Overpress `> 6 mm` blind-slam protection rejects suction and applies realistic lateral slip/tipping impulse;
+  - Overpress `> 10 mm` blind-slam protection rejects suction and applies a one-shot lateral slip/tipping impulse on downward impact;
   - Movable rigid-body bowls in L3/L6;
   - `REAL_CAR_FULL_NOISE` injected on L3–L6 (seeded asymmetric left/right turning `1.5×–1.9×`, chassis deadband & yaw drift, `24°–30°` 4-bar Z-descent drift, XY/Z servo jitter, strong shadows, metallic hex nut);
   - Server-side strict one-strike veto enforcement (`BUDGET_EXCEEDED`, `TIMEOUT`, `CONTAINER_DISTURBED`, `MID_AIR_DROP`, `MISSED_RELEASE`, `WRONG_OBJECT_GRASPED`, `BASE_BLOCK_KNOCKED`, `OUT_OF_BOUNDS`, `HARD_CRASH`) locking `strict_score=0`, `spl_score=0.0`, and returning **HTTP `409`** on any subsequent control call.
@@ -96,7 +96,7 @@ All 6 benchmark tasks use real-car camera framing (`camera_pitch_deg=30.0°`), d
 | `GET` | `/api/agent/observation` | Legal sensors ONLY (`arm_cmd_xyz`, `arm_actual_xyz` [mirrors `arm_cmd_xyz` unless `--expose-tactile-stall`], `pump_on`, `ultrasonic_m`, `sim_time_s`, `action_count`, `total_calls`, `stalled`, `stall_reason`; optional `vacuum_sealed`). Counts toward `total_calls`; returns HTTP `409` if terminated. |
 | `POST` | `/api/cmd_vel` | `{vx, wz, ttl_s}` — integrated strictly in MuJoCo simulation time (`data.time`). Returns HTTP `409` if terminated. |
 | `POST` | `/api/arm_position` | `{x, y, z, wait, timeout_s}` — honest hard-collision `contact_stall`; hides block tactile stall unless `--expose-tactile-stall`. Returns HTTP `409` if terminated. |
-| `POST` | `/api/pump` | `{on}` — strict `10.5 mm` cup-mouth coverage (`>= 92%`), flush contact (`dz <= 1.0 mm`), and `> 6 mm` overpress slip rejection. Returns HTTP `409` if terminated. |
+| `POST` | `/api/pump` | `{on}` — strict `10.5 mm` cup-mouth coverage (`>= 92%`), flush contact (`dz <= 1.0 mm`), and `> 10 mm` overpress slip rejection. Returns HTTP `409` if terminated. |
 
 ### Evaluation Judge, Config & Workbench Endpoints
 | Method | Path | Description |

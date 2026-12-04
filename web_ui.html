@@ -889,7 +889,7 @@
           <label class="field-col"><span>arm_z_jitter_mm</span><input id="nz-z-jit" type="number" step="0.2" min="0" max="15" value="0.0"/></label>
           <label class="field-col"><span>cam_jitter_px</span><input id="nz-cam-jit" type="number" step="0.2" min="0" max="6" value="0.0"/></label>
           <label class="field-col"><span>cam_color_shift</span><input id="nz-color-shift" type="number" step="0.01" min="0" max="0.3" value="0.0"/></label>
-          <label class="field-col"><span>overpress_reject_mm</span><input id="nz-overpress" type="number" step="0.5" min="0" max="30" value="6.0"/></label>
+          <label class="field-col"><span>overpress_reject_mm</span><input id="nz-overpress" type="number" step="0.5" min="0" max="30" value="10.0"/></label>
         </div>
       </div>
 
@@ -1247,7 +1247,7 @@
     $("nz-z-jit").value = nz.arm_z_jitter_mm ?? 0.0;
     $("nz-cam-jit").value = nz.cam_jitter_px ?? 0.0;
     $("nz-color-shift").value = nz.cam_color_shift ?? 0.0;
-    $("nz-overpress").value = nz.overpress_reject_mm ?? 6.0;
+    $("nz-overpress").value = nz.overpress_reject_mm ?? 10.0;
 
     const er = cfg.eval_rules || {};
     $("ev-max-calls").value = er.max_calls ?? 16;

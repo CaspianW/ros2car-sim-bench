@@ -87,7 +87,7 @@ REAL_CAR_NOISE = {
     "cam_sensor_noise": 0.0,
     "strict_suction_seal": True,
     "suction_min_coverage": 0.92,
-    "overpress_reject_mm": 6.0,
+    "overpress_reject_mm": 10.0,
 }
 
 REAL_CAR_FULL_NOISE = {
@@ -106,7 +106,7 @@ REAL_CAR_FULL_NOISE = {
     "cam_sensor_noise": 1.2,
     "strict_suction_seal": True,
     "suction_min_coverage": 0.92,
-    "overpress_reject_mm": 6.0,
+    "overpress_reject_mm": 10.0,
 }
 
 ZERO_NOISE = {
@@ -125,7 +125,7 @@ ZERO_NOISE = {
     "cam_sensor_noise": 0.0,
     "strict_suction_seal": True,
     "suction_min_coverage": 0.92,
-    "overpress_reject_mm": 6.0,
+    "overpress_reject_mm": 10.0,
 }
 
 DEFAULT_EVAL_RULES = {

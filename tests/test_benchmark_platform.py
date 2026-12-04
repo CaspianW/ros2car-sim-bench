@@ -327,26 +327,24 @@ class BenchmarkPlatformTests(unittest.TestCase):
         self.assertEqual(ev_l6["strict_score"], 100)
 
     def test_06_physics_hardening_air_gap_no_tactile_overpress_and_wall_us(self):
-        """Reject +3.5mm hover, hide block tactile stall, reject/kick >6mm overpress, detect chassis jam & wall US."""
-        _http_post_json(
-            self.base_url,
-            "/api/scene/import",
-            {
-                "task": "custom_physics_test",
-                "preset": "custom_physics_test",
-                "seed": 1,
-                "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0]},
-                "blocks": [
-                    {"name": "air_test", "size_mm": [56.0, 56.0, 40.0], "pos_m": [0.185, 0.0], "yaw_deg": 0.0, "color": "#e23c42"}
-                ],
-                "noise": {
-                    "arm_noise_mm": 0.0, "arm_xy_jitter_mm": 0.0, "arm_z_jitter_mm": 0.0,
-                    "arm_deadband_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_z_drift_deg": 0.0,
-                    "strict_suction_seal": True, "suction_min_coverage": 0.92, "overpress_reject_mm": 6.0,
-                },
-                "eval_rules": {"strict_veto": False, "expose_tactile_stall": False},
+        """Reject +3.5mm hover, seal <=10mm spring press, reject/one-shot-kick >10mm overpress with zero idle drift, detect chassis jam & wall US."""
+        base_scene = {
+            "task": "custom_physics_test",
+            "preset": "custom_physics_test",
+            "seed": 1,
+            "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0]},
+            "blocks": [
+                {"name": "air_test", "size_mm": [56.0, 56.0, 40.0], "pos_m": [0.185, 0.0], "yaw_deg": 0.0, "color": "#e23c42"}
+            ],
+            "noise": {
+                "arm_noise_mm": 0.0, "arm_xy_jitter_mm": 0.0, "arm_z_jitter_mm": 0.0,
+                "arm_deadband_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_z_drift_deg": 0.0,
+                "strict_suction_seal": True, "suction_min_coverage": 0.92, "overpress_reject_mm": 10.0,
             },
-        )
+            "eval_rules": {"strict_veto": False, "expose_tactile_stall": False},
+        }
+        _http_post_json(self.base_url, "/api/scene/import", base_scene)
+
         # A. Mid-air +3.5mm hover MUST NOT attach
         _http_post_json(self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": 31.2, "wait": True})
         _http_post_json(self.base_url, "/api/pump", {"on": True})
@@ -355,8 +353,28 @@ class BenchmarkPlatformTests(unittest.TestCase):
         self.assertIsNone(st_air["attached_block"])
         _http_post_json(self.base_url, "/api/pump", {"on": False})
 
-        # B. Overpress > 6 mm (Z=16 -> 19.2mm vs 40mm top = 20.8mm overpress):
-        #    Must NOT report block-top tactile stall, MUST NOT attach, and MUST kick block laterally!
+        # A2. Normal spring compression <= 10.0 mm (Z=24.0 -> 32.0mm goal vs 40mm top = 8.0mm press) MUST seal & lift!
+        _http_post_json(self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": 24.0, "wait": True})
+        _http_post_json(self.base_url, "/api/pump", {"on": True})
+        self._wait_sim_time(0.15)
+        _http_post_json(self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": 78.0, "wait": True})
+        self._wait_sim_time(0.15)
+        _, st_lifted = _http_get_json(self.base_url, "/api/state")
+        self.assertEqual(
+            st_lifted["attached_block"],
+            "air_test",
+            f"8.0mm spring compression (<=10mm) must stably seal & lift: {st_lifted['attached_block']}",
+        )
+        self.assertGreaterEqual(
+            float(st_lifted["blocks"][0]["bottom_z_m"]),
+            0.040,
+            f"block should lift >= 40mm under normal 8mm spring press, got {st_lifted['blocks'][0]}",
+        )
+        _http_post_json(self.base_url, "/api/pump", {"on": False})
+
+        # B. Overpress > 10.0 mm (Z=16 -> 19.2mm vs 40mm top = 20.8mm overpress):
+        #    Must NOT report block-top tactile stall, MUST NOT attach, and MUST kick block laterally ONCE!
+        _http_post_json(self.base_url, "/api/scene/import", base_scene)
         _, st_before = _http_get_json(self.base_url, "/api/state")
         p0 = list(st_before["blocks"][0]["pos_m"])
         _http_post_json(self.base_url, "/api/pump", {"on": True})
@@ -365,10 +383,41 @@ class BenchmarkPlatformTests(unittest.TestCase):
         self.assertEqual(res_slam.get("arm_actual_xyz"), res_slam.get("arm_cmd_xyz"))
         self._wait_sim_time(0.25)
         _, st_after = _http_get_json(self.base_url, "/api/state")
-        self.assertIsNone(st_after["attached_block"], "overpress >6mm blind slam must NOT seal!")
+        self.assertIsNone(st_after["attached_block"], "overpress >10mm blind slam must NOT seal!")
         p1 = st_after["blocks"][0]["pos_m"]
         disp_mm = math.hypot(p1[0] - p0[0], p1[1] - p0[1]) * 1000.0
-        self.assertGreater(disp_mm, 2.0, f"overpress blind slam should push/slip block, disp={disp_mm:.2f}mm")
+        self.assertGreater(disp_mm, 2.0, f"overpress blind slam should push/slip block once, disp={disp_mm:.2f}mm")
+
+        # B2. Stationary zero-drift check: keep arm motionless with pump_on=True; once settled, block MUST NOT drift!
+        self._wait_sim_time(0.50)
+        _, st_settled = _http_get_json(self.base_url, "/api/state")
+        p_settled = list(st_settled["blocks"][0]["pos_m"])
+        self._wait_sim_time(1.00)
+        _, st_idle = _http_get_json(self.base_url, "/api/state")
+        p_idle = st_idle["blocks"][0]["pos_m"]
+        drift_mm = math.hypot(p_idle[0] - p_settled[0], p_idle[1] - p_settled[1]) * 1000.0
+        self.assertIsNone(st_idle["attached_block"], "stationary overpress must remain unsealed")
+        self.assertLess(
+            drift_mm,
+            0.5,
+            f"stationary arm with pump_on=True must NOT keep kicking block, drift={drift_mm:.3f}mm",
+        )
+        # Also verify toggling pump OFF -> ON while stationary does NOT kick the block
+        _http_post_json(self.base_url, "/api/pump", {"on": False})
+        _http_post_json(self.base_url, "/api/pump", {"on": True})
+        self._wait_sim_time(0.35)
+        _, st_retoggle = _http_get_json(self.base_url, "/api/state")
+        p_retog = st_retoggle["blocks"][0]["pos_m"]
+        retog_drift_mm = math.hypot(p_retog[0] - p_idle[0], p_retog[1] - p_idle[1]) * 1000.0
+        self.assertLess(
+            retog_drift_mm,
+            0.5,
+            f"toggling pump ON while arm is stationary must NOT kick block, drift={retog_drift_mm:.3f}mm",
+        )
+        # Lifting after an unsealed overpress MUST NOT falsely snap-seal on the way up
+        _http_post_json(self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": 80.0, "wait": True})
+        _, st_lift_fail = _http_get_json(self.base_url, "/api/state")
+        self.assertIsNone(st_lift_fail["attached_block"], "lifting from overpress must NOT falsely seal on the way up")
         _http_post_json(self.base_url, "/api/pump", {"on": False})
 
         # C. Extreme low-inner command into chassis MUST still report hard contact_stall

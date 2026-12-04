@@ -1546,7 +1546,9 @@ class SimEngine:
             "ep_rgb_gain": ep_rgb_gain,
             "ep_static_grain": ep_static_grain,
             "turn_asym_sign": turn_asym_sign,
-            "last_overpress_kick_t": -1.0,
+            "arm_move_seq": 0,
+            "arm_press_descending": False,
+            "overpress_kicked_keys": set(),
             "car_target": np.array(data.qpos[ids["car_qpos"]], dtype=np.float64),
             "arm_cmd_xyz": [float(v) for v in arm_init_cmd],
             "arm_eff_cmd_xyz": [float(v) for v in arm_init_cmd],
@@ -1642,9 +1644,14 @@ class SimEngine:
                     noisy_xyz = self._apply_arm_noise_and_deadband(ctx, [tx, ty, tz])
                     ctx["arm_cmd_xyz"] = [round(tx, 2), round(ty, 2), round(tz, 2)]
                     z_drift_deg = float((ctx["cfg"].get("noise") or {}).get("arm_z_drift_deg", 0.0))
-                    ctx["arm_goal_m"][:] = apply_z_drift_to_local_m(
+                    prev_arm_z = float(ctx["arm_curr_m"][2])
+                    new_goal_m = apply_z_drift_to_local_m(
                         arm_cmd_to_local_m(noisy_xyz), drift_deg=z_drift_deg
                     )
+                    ctx["arm_move_seq"] = int(ctx.get("arm_move_seq", 0)) + 1
+                    ctx["arm_press_descending"] = bool(float(new_goal_m[2]) < prev_arm_z - 1e-4)
+                    ctx["overpress_kicked_keys"] = set()
+                    ctx["arm_goal_m"][:] = new_goal_m
                     ctx["arm_slew_done_sim_t"] = None
                     if evt is not None:
                         ctx["arm_waiters"].append((evt, res_box, float(ctx["data"].time)))
@@ -2577,9 +2584,15 @@ class SimEngine:
         noise_cfg = ctx["cfg"].get("noise") or {}
         strict = bool(noise_cfg.get("strict_suction_seal", True))
         min_cov = float(noise_cfg.get("suction_min_coverage", 0.92)) if strict else 0.50
-        overpress_limit_m = float(noise_cfg.get("overpress_reject_mm", 6.0)) / 1000.0
+        overpress_limit_m = float(noise_cfg.get("overpress_reject_mm", 10.0)) / 1000.0
+        cup_curr_z = float(ctx["arm_curr_m"][2])
         cup_goal_z = float(ctx["arm_goal_m"][2])
         sim_now = float(data.time)
+        arm_move_seq = int(ctx.get("arm_move_seq", 0))
+        arm_press_descending = bool(ctx.get("arm_press_descending", False))
+        slew_done_t = ctx.get("arm_slew_done_sim_t")
+        in_press_window = (slew_done_t is None) or ((sim_now - float(slew_done_t)) <= 0.10)
+        kicked_keys = ctx.setdefault("overpress_kicked_keys", set())
 
         best = None
         for b in ctx["blocks"]:
@@ -2592,9 +2605,10 @@ class SimEngine:
             local = R2.T @ (cup_world - p2)
             lu, lv = float(local[u_idx]), float(local[v_idx])
             dz = sign * float(local[axis_idx]) - half_h
-            # Overpress side-slip / tipping penalty: blind-slamming > 6 mm below block top rejects seal & kicks block
+            # Overpress side-slip / tipping penalty: blind-slamming > 10 mm below block top rejects seal;
+            # inject at most ONE lateral slip impulse during active downward press (never when stationary).
             block_top_z = float(p2[2]) + world_hz
-            overpress_m = block_top_z - cup_goal_z
+            overpress_m = block_top_z - min(cup_curr_z, cup_goal_z)
             if (
                 overpress_limit_m > 0.0
                 and overpress_m > overpress_limit_m
@@ -2602,8 +2616,9 @@ class SimEngine:
                 and math.hypot(lu, lv) <= max(half_u, half_v) + 0.012
             ):
                 dof = b["dof_adr"]
-                if dof >= 0 and (sim_now - float(ctx.get("last_overpress_kick_t", -1.0))) >= 0.12:
-                    ctx["last_overpress_kick_t"] = sim_now
+                kick_key = (arm_move_seq, b["name"])
+                if dof >= 0 and arm_press_descending and in_press_window and kick_key not in kicked_keys:
+                    kicked_keys.add(kick_key)
                     dx_w = float(p2[0] - cup_world[0])
                     dy_w = float(p2[1] - cup_world[1])
                     norm_xy = math.hypot(dx_w, dy_w)
@@ -2617,6 +2632,9 @@ class SimEngine:
                     data.qvel[dof + 1] += uy * kick_v
                     data.qvel[dof + 3] += -uy * 2.2
                     data.qvel[dof + 4] += ux * 2.2
+                continue
+            # Do not initiate a brand-new vacuum seal while actively retracting/lifting far above the block
+            if cup_goal_z > block_top_z + 0.0025 and cup_goal_z > cup_curr_z + 1e-4:
                 continue
             # Tightened physical contact envelope: rejects mid-air hover (> +1.0 mm)
             if not (-0.0045 <= dz <= 0.0010):

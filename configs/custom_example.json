@@ -116,7 +116,7 @@
     "cam_sensor_noise": 1.0,
     "strict_suction_seal": true,
     "suction_min_coverage": 0.92,
-    "overpress_reject_mm": 6.0
+    "overpress_reject_mm": 10.0
   },
   "eval_rules": {
     "max_calls": 40,
