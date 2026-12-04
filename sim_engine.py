@@ -831,15 +831,19 @@ class SimEngine:
                     self._ep_observe_count += 1
                 else:
                     self._ep_action_count += 1
-                total = self._ep_observe_count + self._ep_action_count
+                budget = self._call_budget_snapshot_locked()
                 if isinstance(self._eval_status, dict):
                     self._eval_status["observe_count"] = int(self._ep_observe_count)
                     self._eval_status["action_count"] = int(self._ep_action_count)
-                    self._eval_status["total_calls"] = int(total)
+                    self._eval_status["total_calls"] = budget["total_calls"]
+                    self._eval_status["max_calls"] = budget["max_calls"]
+                    self._eval_status["remaining_calls"] = budget["remaining_calls"]
                     self._eval_status["wall_time_s"] = round(self._current_wall_time_locked(), 3)
                 if isinstance(self._agent_obs, dict):
                     self._agent_obs["action_count"] = int(self._ep_action_count)
-                    self._agent_obs["total_calls"] = int(total)
+                    self._agent_obs["total_calls"] = budget["total_calls"]
+                    self._agent_obs["max_calls"] = budget["max_calls"]
+                    self._agent_obs["remaining_calls"] = budget["remaining_calls"]
                 return True, None
 
         self._recorder.update_final_eval(flush_eval, config_snapshot=flush_cfg)
@@ -885,6 +889,16 @@ class SimEngine:
             after_png=after_png,
         )
 
+    def _call_budget_snapshot_locked(self):
+        er = self._scene_config.get("eval_rules") or DEFAULT_EVAL_RULES
+        max_calls = int(er.get("max_calls", 64))
+        total_calls = int(self._ep_observe_count + self._ep_action_count)
+        return {
+            "total_calls": total_calls,
+            "max_calls": max_calls,
+            "remaining_calls": max(0, max_calls - total_calls),
+        }
+
     def get_agent_observation(self, count_call=True):
         """Anti-cheat observation for evaluated agents (never leaks block coords, odom, or block tactile stall)."""
         if count_call:
@@ -893,6 +907,7 @@ class SimEngine:
                 return rejected
         with self._lock:
             obs = copy.deepcopy(self._agent_obs)
+            obs.update(self._call_budget_snapshot_locked())
             if not self._expose_vacuum_sensor:
                 obs.pop("vacuum_sealed", None)
         if count_call:
@@ -1031,7 +1046,9 @@ class SimEngine:
                 before_png=before_png,
                 after_png=after_png,
             )
-        return {"ok": True, "vx": round(vx_c, 4), "wz": round(wz_c, 4), "ttl_s": round(ttl_c, 3)}
+        with self._lock:
+            budget = self._call_budget_snapshot_locked()
+        return {"ok": True, "vx": round(vx_c, 4), "wz": round(wz_c, 4), "ttl_s": round(ttl_c, 3), **budget}
 
     def set_arm_position(self, x, y, z, wait=False, timeout_s=4.0):
         allowed, rejected = self._gate_agent_call("arm_position")
@@ -1050,6 +1067,7 @@ class SimEngine:
             with self._lock:
                 true_actual = list(self._state.get("arm_actual_xyz", cmd_list))
                 expose_tactile = bool(self._expose_tactile_stall)
+                budget = self._call_budget_snapshot_locked()
             if not completed:
                 out = {
                     "ok": True,
@@ -1058,6 +1076,7 @@ class SimEngine:
                     "stall_reason": "timeout",
                     "arm_cmd_xyz": cmd_list,
                     "arm_actual_xyz": true_actual if expose_tactile else cmd_list,
+                    **budget,
                 }
             else:
                 arrived = bool(res_box.get("arrived", True))
@@ -1070,6 +1089,7 @@ class SimEngine:
                     "stall_reason": stall_reason,
                     "arm_cmd_xyz": cmd_list,
                     "arm_actual_xyz": true_actual if expose_tactile else cmd_list,
+                    **budget,
                 }
             after_png = self.get_frame_png() if self._recorder.enabled else None
             self._record_agent_step(
@@ -1079,6 +1099,8 @@ class SimEngine:
                 after_png=after_png,
             )
             return out
+        with self._lock:
+            budget = self._call_budget_snapshot_locked()
         after_png = self.get_frame_png() if self._recorder.enabled else None
         self._record_agent_step(
             "POST /api/arm_position",
@@ -1092,6 +1114,7 @@ class SimEngine:
             "stalled": False,
             "stall_reason": None,
             "arm_cmd_xyz": cmd_list,
+            **budget,
         }
 
     def set_pump(self, on):
@@ -1103,11 +1126,14 @@ class SimEngine:
         self._enqueue_cmd("pump", bool(on), evt)
         evt.wait(timeout=1.5)
         with self._lock:
+            budget = self._call_budget_snapshot_locked()
             out = {
                 "ok": True,
                 "pump_on": bool(self._state.get("pump_on", False)),
-                "attached_block": self._state.get("attached_block"),
+                **budget,
             }
+            if self._expose_vacuum_sensor:
+                out["vacuum_sealed"] = bool(self._state.get("attached_block") is not None)
         after_png = self.get_frame_png() if self._recorder.enabled else None
         self._record_agent_step(
             "POST /api/pump",
@@ -2994,6 +3020,8 @@ class SimEngine:
             "benchmark_tasks": list(BENCHMARK_TASKS),
         }
 
+        ep_max_calls = int(er.get("max_calls", 64))
+        ep_remaining_calls = max(0, ep_max_calls - ep_total_calls)
         obs_stalled = bool(ctx.get("arm_stalled", False)) if self._expose_tactile_stall else bool(ctx.get("arm_hard_stalled", False))
         obs_stall_reason = ctx.get("arm_stall_reason") if obs_stalled else None
         agent_obs = {
@@ -3004,6 +3032,8 @@ class SimEngine:
             "sim_time_s": sim_time_s,
             "action_count": ep_act_cnt,
             "total_calls": ep_total_calls,
+            "max_calls": ep_max_calls,
+            "remaining_calls": ep_remaining_calls,
             "stalled": obs_stalled,
             "stall_reason": obs_stall_reason,
         }

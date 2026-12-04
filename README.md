@@ -77,12 +77,12 @@ All 6 benchmark tasks use real-car camera framing (`camera_pitch_deg=30.0°`), d
 
 | Task ID | Noise Profile | Budget (`max_calls` / `max_wall_s` / `n_opt`) | Goal & Strict Success Criterion |
 |---|---|---|---|
-| `bench_l1_arm_pick` | Zero noise | `18` / `420s` / `8` | Single red block in arm reach zone; lift `bottom_z >= 40 mm` and hold `>= 0.5 s` |
-| `bench_l2_approach_pick` | Zero noise | `26` / `600s` / `12` | Single red block `0.34–0.48 m` ahead, `±18°`; approach, pick & hold `>= 40 mm` for `0.5 s` |
-| `bench_l3_color_place` | `REAL_CAR_FULL_NOISE` | `40` / `900s` / `20` | Red/Yellow/Blue blocks + movable `green_bowl` (`104 mm` inner); place **only** `red_block` inside bowl, pump off & settled `>= 0.3 s` |
-| `bench_l4_search_noisy` | `REAL_CAR_FULL_NOISE` + strong shadows | `40` / `900s` / `18` | Hidden out-of-FOV `28 mm` short `red_block` + yellow distractor; rotate to find, pick & hold `>= 40 mm` for `0.5 s` |
-| `bench_l5_stack_blocks` | `REAL_CAR_FULL_NOISE` + strong shadows | `46` / `1080s` / `24` | Stack `red_block` stably atop `yellow_block`, pump off & settled `>= 0.5 s` without knocking base block |
-| `bench_l6_dual_sort` | `REAL_CAR_FULL_NOISE` + strong shadows | `70` / `1500s` / `38` | Red/Yellow/Blue blocks + movable `green_bowl` (right) & `blue_bowl` (left); place `red_block` in `green_bowl` AND `yellow_block` in `blue_bowl` (pump off, settled `>= 0.3 s`, ignore `blue_block`) |
+| `bench_l1_arm_pick` | Zero noise | `24` / `480s` / `8` | Single red block in arm reach zone; lift `bottom_z >= 40 mm` and hold `>= 0.5 s` |
+| `bench_l2_approach_pick` | Zero noise | `35` / `700s` / `12` | Single red block `0.34–0.48 m` ahead, `±18°`; approach, pick & hold `>= 40 mm` for `0.5 s` |
+| `bench_l3_color_place` | `REAL_CAR_FULL_NOISE` | `52` / `1020s` / `20` | Red/Yellow/Blue blocks + movable `green_bowl` (`104 mm` inner); place **only** `red_block` inside bowl, pump off & settled `>= 0.3 s` |
+| `bench_l4_search_noisy` | `REAL_CAR_FULL_NOISE` + strong shadows | `52` / `1020s` / `18` | Hidden out-of-FOV `28 mm` short `red_block` + yellow distractor; rotate to find, pick & hold `>= 40 mm` for `0.5 s` |
+| `bench_l5_stack_blocks` | `REAL_CAR_FULL_NOISE` + strong shadows | `61` / `1200s` / `24` | Stack `red_block` stably atop `yellow_block`, pump off & settled `>= 0.5 s` without knocking base block |
+| `bench_l6_dual_sort` | `REAL_CAR_FULL_NOISE` + strong shadows | `91` / `1800s` / `38` | Red/Yellow/Blue blocks + movable `green_bowl` (right) & `blue_bowl` (left); place `red_block` in `green_bowl` AND `yellow_block` in `blue_bowl` (pump off, settled `>= 0.3 s`, ignore `blue_block`) |
 
 ---
 
@@ -93,10 +93,10 @@ All 6 benchmark tasks use real-car camera framing (`camera_pitch_deg=30.0°`), d
 |---|---|---|
 | `GET` | `/api/frame.png` | 640×480 1st-person robot camera PNG |
 | `GET` | `/api/frame.yuy2` | 640×480 YUY2 stream + `X-Frame-Seq`, `X-Frame-Ts` |
-| `GET` | `/api/agent/observation` | Legal sensors ONLY (`arm_cmd_xyz`, `arm_actual_xyz` [mirrors `arm_cmd_xyz` unless `--expose-tactile-stall`], `pump_on`, `ultrasonic_m`, `sim_time_s`, `action_count`, `total_calls`, `stalled`, `stall_reason`; optional `vacuum_sealed`). Counts toward `total_calls`; returns HTTP `409` if terminated. |
-| `POST` | `/api/cmd_vel` | `{vx, wz, ttl_s}` — integrated strictly in MuJoCo simulation time (`data.time`). Returns HTTP `409` if terminated. |
-| `POST` | `/api/arm_position` | `{x, y, z, wait, timeout_s}` — honest hard-collision `contact_stall`; hides block tactile stall unless `--expose-tactile-stall`. Returns HTTP `409` if terminated. |
-| `POST` | `/api/pump` | `{on}` — strict `10.5 mm` cup-mouth coverage (`>= 92%`), flush contact (`dz <= 1.0 mm`), and `> 10 mm` overpress slip rejection. Returns HTTP `409` if terminated. |
+| `GET` | `/api/agent/observation` | Legal sensors ONLY (`arm_cmd_xyz`, `arm_actual_xyz` [mirrors `arm_cmd_xyz` unless `--expose-tactile-stall`], `pump_on`, `ultrasonic_m`, `sim_time_s`, `action_count`, `total_calls`, `max_calls`, `remaining_calls`, `stalled`, `stall_reason`; optional `vacuum_sealed`). Counts toward `total_calls`; returns HTTP `409` if terminated. |
+| `POST` | `/api/cmd_vel` | `{vx, wz, ttl_s}` — integrated strictly in MuJoCo simulation time (`data.time`), returns `total_calls`/`max_calls`/`remaining_calls`. Returns HTTP `409` if terminated. |
+| `POST` | `/api/arm_position` | `{x, y, z, wait, timeout_s}` — honest hard-collision `contact_stall`; hides block tactile stall unless `--expose-tactile-stall`, returns `total_calls`/`max_calls`/`remaining_calls`. Returns HTTP `409` if terminated. |
+| `POST` | `/api/pump` | `{on}` — strict `10.5 mm` cup-mouth coverage (`>= 92%`), flush contact (`dz <= 1.0 mm`), and `> 10 mm` overpress slip rejection; returns `total_calls`/`max_calls`/`remaining_calls` (no `attached_block` leak). Returns HTTP `409` if terminated. |
 
 ### Evaluation Judge, Config & Workbench Endpoints
 | Method | Path | Description |

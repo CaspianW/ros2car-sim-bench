@@ -248,6 +248,37 @@ class BenchmarkPlatformTests(unittest.TestCase):
             self.assertNotIn(forbidden, obs)
         self.assertEqual(obs["arm_actual_xyz"], obs["arm_cmd_xyz"])
         self.assertEqual(obs["total_calls"], 1)
+        self.assertEqual(obs["max_calls"], 24)
+        self.assertEqual(obs["remaining_calls"], 23)
+
+        # Verify action endpoints also return live call budget (without leaking attached_block/blocks/odom)
+        st_arm, res_arm = _http_post_json(
+            self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": 100.0, "wait": True}
+        )
+        self.assertEqual(st_arm, 200)
+        self.assertEqual(res_arm["total_calls"], 2)
+        self.assertEqual(res_arm["max_calls"], 24)
+        self.assertEqual(res_arm["remaining_calls"], 22)
+
+        st_vel, res_vel = _http_post_json(self.base_url, "/api/cmd_vel", {"vx": 0.05, "wz": 0.0, "ttl_s": 0.1})
+        self.assertEqual(st_vel, 200)
+        self.assertEqual(res_vel["total_calls"], 3)
+        self.assertEqual(res_vel["max_calls"], 24)
+        self.assertEqual(res_vel["remaining_calls"], 21)
+
+        st_pump, res_pump = _http_post_json(self.base_url, "/api/pump", {"on": False})
+        self.assertEqual(st_pump, 200)
+        self.assertEqual(res_pump["total_calls"], 4)
+        self.assertEqual(res_pump["max_calls"], 24)
+        self.assertEqual(res_pump["remaining_calls"], 20)
+        for forbidden in ("blocks", "odom", "attached_block", "vacuum_sealed"):
+            self.assertNotIn(forbidden, res_pump)
+
+        st_obs2, obs2 = _http_get_json(self.base_url, "/api/agent/observation")
+        self.assertEqual(st_obs2, 200)
+        self.assertEqual(obs2["total_calls"], 5)
+        self.assertEqual(obs2["max_calls"], 24)
+        self.assertEqual(obs2["remaining_calls"], 19)
 
         _http_post_json(
             self.base_url,
@@ -270,12 +301,29 @@ class BenchmarkPlatformTests(unittest.TestCase):
         """All L1-L6 tasks load cleanly and /api/eval/status scores L1/L3/L5/L6 strict_score & spl_score."""
         self.assertEqual(len(BENCHMARK_TASKS), 6)
         self.assertIn("bench_l6_dual_sort", BENCHMARK_TASKS)
+        expected_budgets = {
+            "bench_l1_arm_pick": ("l1_arm_pick.json", 24, 480.0, 8),
+            "bench_l2_approach_pick": ("l2_approach_pick.json", 35, 700.0, 12),
+            "bench_l3_color_place": ("l3_color_place.json", 52, 1020.0, 20),
+            "bench_l4_search_noisy": ("l4_search_noisy.json", 52, 1020.0, 18),
+            "bench_l5_stack_blocks": ("l5_stack_blocks.json", 61, 1200.0, 24),
+            "bench_l6_dual_sort": ("l6_dual_sort.json", 91, 1800.0, 38),
+        }
         for task in BENCHMARK_TASKS:
             with self.subTest(task=task):
+                cfg_name, exp_calls, exp_wall, exp_nopt = expected_budgets[task]
+                cfg_json = json.loads((SIM_DIR / "configs" / cfg_name).read_text(encoding="utf-8"))
+                self.assertEqual(cfg_json["eval_rules"]["max_calls"], exp_calls)
+                self.assertEqual(float(cfg_json["eval_rules"]["max_wall_s"]), exp_wall)
+                self.assertEqual(cfg_json["eval_rules"]["n_opt"], exp_nopt)
+
                 st, body = _http_post_json(self.base_url, "/api/eval/reset", {"task": task, "seed": 123})
                 self.assertEqual(st, 200)
                 ev = body["eval"]
                 self.assertEqual(ev["task"], task)
+                self.assertEqual(ev["max_calls"], exp_calls)
+                self.assertEqual(float(ev["max_wall_s"]), exp_wall)
+                self.assertEqual(ev["n_opt"], exp_nopt)
                 self.assertFalse(ev["success"])
                 self.assertFalse(ev["terminated"])
                 self.assertEqual(ev["strict_score"], 0)
