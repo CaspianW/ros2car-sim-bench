@@ -93,10 +93,10 @@ All 6 benchmark tasks use real-car camera framing (`camera_pitch_deg=30.0°`), d
 |---|---|---|
 | `GET` | `/api/frame.png` | 640×480 1st-person robot camera PNG |
 | `GET` | `/api/frame.yuy2` | 640×480 YUY2 stream + `X-Frame-Seq`, `X-Frame-Ts` |
-| `GET` | `/api/agent/observation` | Legal sensors ONLY (`arm_cmd_xyz`, `arm_actual_xyz` [mirrors `arm_cmd_xyz` unless `--expose-tactile-stall`], `pump_on`, `ultrasonic_m`, `sim_time_s`, `action_count`, `total_calls`, `max_calls`, `remaining_calls`, `stalled`, `stall_reason`; optional `vacuum_sealed`). Counts toward `total_calls`; returns HTTP `409` if terminated. |
-| `POST` | `/api/cmd_vel` | `{vx, wz, ttl_s}` — integrated strictly in MuJoCo simulation time (`data.time`), returns `total_calls`/`max_calls`/`remaining_calls`. Returns HTTP `409` if terminated. |
-| `POST` | `/api/arm_position` | `{x, y, z, wait, timeout_s}` — honest hard-collision `contact_stall`; hides block tactile stall unless `--expose-tactile-stall`, returns `total_calls`/`max_calls`/`remaining_calls`. Returns HTTP `409` if terminated. |
-| `POST` | `/api/pump` | `{on}` — strict `10.5 mm` cup-mouth coverage (`>= 92%`), flush contact (`dz <= 1.0 mm`), and `> 10 mm` overpress slip rejection; returns `total_calls`/`max_calls`/`remaining_calls` (no `attached_block` leak). Returns HTTP `409` if terminated. |
+| `GET` | `/api/agent/observation` | Legal sensors ONLY (`arm_cmd_xyz`, `arm_actual_xyz` [mirrors `arm_cmd_xyz` unless `--expose-tactile-stall`], `pump_on`, `ultrasonic_m`, `sim_time_s`, `action_count`, `total_calls`, `max_calls`, `remaining_calls`, `wall_time_s`, `max_wall_s`, `remaining_wall_s`, `stalled`, `stall_reason`; optional `vacuum_sealed`). Counts toward `total_calls`; returns HTTP `409` if terminated. |
+| `POST` | `/api/cmd_vel` | `{vx, wz, ttl_s}` — integrated strictly in MuJoCo simulation time (`data.time`), returns call & wall-time budget (`total_calls`/`max_calls`/`remaining_calls`, `wall_time_s`/`max_wall_s`/`remaining_wall_s`). Returns HTTP `409` if terminated. |
+| `POST` | `/api/arm_position` | `{x, y, z, wait, timeout_s}` — honest hard-collision `contact_stall`; hides block tactile stall unless `--expose-tactile-stall`, returns call & wall-time budget. Returns HTTP `409` if terminated. |
+| `POST` | `/api/pump` | `{on}` — strict `10.5 mm` cup-mouth coverage (`>= 92%`), flush contact (`dz <= 1.0 mm`), and `> 10 mm` overpress slip rejection; returns call & wall-time budget (no `attached_block` leak). Returns HTTP `409` if terminated. |
 
 ### Evaluation Judge, Config & Workbench Endpoints
 | Method | Path | Description |

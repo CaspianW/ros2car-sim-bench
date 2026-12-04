@@ -844,12 +844,12 @@ class SimEngine:
                     self._eval_status["total_calls"] = budget["total_calls"]
                     self._eval_status["max_calls"] = budget["max_calls"]
                     self._eval_status["remaining_calls"] = budget["remaining_calls"]
-                    self._eval_status["wall_time_s"] = round(self._current_wall_time_locked(), 3)
+                    self._eval_status["wall_time_s"] = budget["wall_time_s"]
+                    self._eval_status["max_wall_s"] = budget["max_wall_s"]
+                    self._eval_status["remaining_wall_s"] = budget["remaining_wall_s"]
                 if isinstance(self._agent_obs, dict):
                     self._agent_obs["action_count"] = int(self._ep_action_count)
-                    self._agent_obs["total_calls"] = budget["total_calls"]
-                    self._agent_obs["max_calls"] = budget["max_calls"]
-                    self._agent_obs["remaining_calls"] = budget["remaining_calls"]
+                    self._agent_obs.update(budget)
                 return True, None
 
         self._recorder.update_final_eval(flush_eval, config_snapshot=flush_cfg)
@@ -899,10 +899,16 @@ class SimEngine:
         er = self._scene_config.get("eval_rules") or DEFAULT_EVAL_RULES
         max_calls = int(er.get("max_calls", 64))
         total_calls = int(self._ep_observe_count + self._ep_action_count)
+        max_wall_s = round(float(er.get("max_wall_s", 600.0)), 1)
+        wall_time_s = round(self._current_wall_time_locked(), 2)
+        remaining_wall_s = round(max(0.0, max_wall_s - wall_time_s), 2)
         return {
             "total_calls": total_calls,
             "max_calls": max_calls,
             "remaining_calls": max(0, max_calls - total_calls),
+            "wall_time_s": wall_time_s,
+            "max_wall_s": max_wall_s,
+            "remaining_wall_s": remaining_wall_s,
         }
 
     def get_agent_observation(self, count_call=True):
@@ -3041,6 +3047,8 @@ class SimEngine:
 
         ep_max_calls = int(er.get("max_calls", 64))
         ep_remaining_calls = max(0, ep_max_calls - ep_total_calls)
+        ep_max_wall_s = round(float(er.get("max_wall_s", 600.0)), 1)
+        ep_remaining_wall_s = round(max(0.0, ep_max_wall_s - ep_wall_s), 2)
         obs_stalled = bool(ctx.get("arm_stalled", False)) if self._expose_tactile_stall else bool(ctx.get("arm_hard_stalled", False))
         obs_stall_reason = ctx.get("arm_stall_reason") if obs_stalled else None
         agent_obs = {
@@ -3053,6 +3061,9 @@ class SimEngine:
             "total_calls": ep_total_calls,
             "max_calls": ep_max_calls,
             "remaining_calls": ep_remaining_calls,
+            "wall_time_s": round(ep_wall_s, 2),
+            "max_wall_s": ep_max_wall_s,
+            "remaining_wall_s": ep_remaining_wall_s,
             "stalled": obs_stalled,
             "stall_reason": obs_stall_reason,
         }

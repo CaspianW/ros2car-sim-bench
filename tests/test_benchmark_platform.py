@@ -250,8 +250,11 @@ class BenchmarkPlatformTests(unittest.TestCase):
         self.assertEqual(obs["total_calls"], 1)
         self.assertEqual(obs["max_calls"], 24)
         self.assertEqual(obs["remaining_calls"], 23)
+        self.assertEqual(obs["max_wall_s"], 480.0)
+        self.assertGreaterEqual(obs["wall_time_s"], 0.0)
+        self.assertAlmostEqual(obs["remaining_wall_s"], max(0.0, 480.0 - obs["wall_time_s"]), delta=0.05)
 
-        # Verify action endpoints also return live call budget (without leaking attached_block/blocks/odom)
+        # Verify action endpoints also return live call & wall-time budget (without leaking attached_block/blocks/odom)
         st_arm, res_arm = _http_post_json(
             self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": 100.0, "wait": True}
         )
@@ -259,18 +262,24 @@ class BenchmarkPlatformTests(unittest.TestCase):
         self.assertEqual(res_arm["total_calls"], 2)
         self.assertEqual(res_arm["max_calls"], 24)
         self.assertEqual(res_arm["remaining_calls"], 22)
+        self.assertEqual(res_arm["max_wall_s"], 480.0)
+        self.assertIn("remaining_wall_s", res_arm)
 
         st_vel, res_vel = _http_post_json(self.base_url, "/api/cmd_vel", {"vx": 0.05, "wz": 0.0, "ttl_s": 0.1})
         self.assertEqual(st_vel, 200)
         self.assertEqual(res_vel["total_calls"], 3)
         self.assertEqual(res_vel["max_calls"], 24)
         self.assertEqual(res_vel["remaining_calls"], 21)
+        self.assertEqual(res_vel["max_wall_s"], 480.0)
+        self.assertIn("remaining_wall_s", res_vel)
 
         st_pump, res_pump = _http_post_json(self.base_url, "/api/pump", {"on": False})
         self.assertEqual(st_pump, 200)
         self.assertEqual(res_pump["total_calls"], 4)
         self.assertEqual(res_pump["max_calls"], 24)
         self.assertEqual(res_pump["remaining_calls"], 20)
+        self.assertEqual(res_pump["max_wall_s"], 480.0)
+        self.assertIn("remaining_wall_s", res_pump)
         for forbidden in ("blocks", "odom", "attached_block", "vacuum_sealed"):
             self.assertNotIn(forbidden, res_pump)
 
