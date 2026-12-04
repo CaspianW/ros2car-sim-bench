@@ -805,7 +805,7 @@ class SimEngine:
                     "strict_score": 0,
                     "spl_score": 0.0,
                     "message": (
-                        f"EPISODE TERMINATED ({reason}). STOP IMMEDIATELY — "
+                        f"EPISODE TERMINATED ({reason}). STOP IMMEDIATELY - "
                         "do NOT call any more tools or retry commands."
                     ),
                     "_http_status": 409,
@@ -852,7 +852,7 @@ class SimEngine:
             "strict_score": 0,
             "spl_score": 0.0,
             "message": (
-                f"EPISODE TERMINATED ({reason}). STOP IMMEDIATELY — "
+                f"EPISODE TERMINATED ({reason}). STOP IMMEDIATELY - "
                 "do NOT call any more tools or retry commands."
             ),
             "_http_status": 409,
