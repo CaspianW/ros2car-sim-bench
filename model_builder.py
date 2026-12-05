@@ -594,7 +594,7 @@ def build_mjcf(cfg=None):
     extra_qpos_parts = block_qpos_parts + target_qpos_parts
 
     xml = f'''<mujoco model="crobot_suction_sim">
-  <compiler angle="radian" coordinate="local" inertiafromgeom="true"/>
+  <compiler angle="radian" coordinate="local" inertiafromgeom="auto"/>
   <option timestep="0.004" integrator="implicitfast" iterations="50" cone="pyramidal"/>
 
   <statistic center="0.28 0.0 0.10" extent="1.05"/>
@@ -658,6 +658,7 @@ def build_mjcf(cfg=None):
           contype="1" conaffinity="1"/>
 
     <body name="car_base" pos="0 0 0">
+      <inertial pos="0.005 0.0 0.068" mass="2.5" diaginertia="0.020 0.020 0.032"/>
       <joint name="car_x" type="slide" axis="1 0 0" damping="18"/>
       <joint name="car_y" type="slide" axis="0 1 0" damping="18"/>
       <joint name="car_yaw" type="hinge" axis="0 0 1" damping="4"/>

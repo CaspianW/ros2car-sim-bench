@@ -322,6 +322,8 @@ class BenchmarkPlatformTests(unittest.TestCase):
             with self.subTest(task=task):
                 cfg_name, exp_calls, exp_wall, exp_nopt = expected_budgets[task]
                 cfg_json = json.loads((SIM_DIR / "configs" / cfg_name).read_text(encoding="utf-8"))
+                self.assertEqual(float(cfg_json["camera_pitch_deg"]), 24.0)
+                self.assertEqual(float(cfg_json["noise"]["overpress_reject_mm"]), 25.0)
                 self.assertEqual(cfg_json["eval_rules"]["max_calls"], exp_calls)
                 self.assertEqual(float(cfg_json["eval_rules"]["max_wall_s"]), exp_wall)
                 self.assertEqual(cfg_json["eval_rules"]["n_opt"], exp_nopt)
@@ -390,7 +392,7 @@ class BenchmarkPlatformTests(unittest.TestCase):
         self.assertEqual(ev_l6["strict_score"], 100)
 
     def test_06_physics_hardening_air_gap_no_tactile_overpress_and_wall_us(self):
-        """Reject +3.5mm hover, seal <=10mm spring press, reject/one-shot-kick >10mm overpress with zero idle drift, detect chassis jam & wall US."""
+        """Reject +3.5mm hover, seal <=25mm press, reject/one-shot-kick >25mm overpress with zero idle drift, verify dual-height US & bumper push."""
         base_scene = {
             "task": "custom_physics_test",
             "preset": "custom_physics_test",
@@ -402,7 +404,7 @@ class BenchmarkPlatformTests(unittest.TestCase):
             "noise": {
                 "arm_noise_mm": 0.0, "arm_xy_jitter_mm": 0.0, "arm_z_jitter_mm": 0.0,
                 "arm_deadband_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_z_drift_deg": 0.0,
-                "strict_suction_seal": True, "suction_min_coverage": 0.92, "overpress_reject_mm": 10.0,
+                "strict_suction_seal": True, "suction_min_coverage": 0.92, "overpress_reject_mm": 25.0,
             },
             "eval_rules": {"strict_veto": False, "expose_tactile_stall": False},
         }
@@ -416,8 +418,8 @@ class BenchmarkPlatformTests(unittest.TestCase):
         self.assertIsNone(st_air["attached_block"])
         _http_post_json(self.base_url, "/api/pump", {"on": False})
 
-        # A2. Normal spring compression <= 10.0 mm (Z=24.0 -> 32.0mm goal vs 40mm top = 8.0mm press) MUST seal & lift!
-        _http_post_json(self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": 24.0, "wait": True})
+        # A2. Normal/moderate press <= 25.0 mm (Z=18.0 -> 22.4mm goal vs 40mm top = 17.6mm press) MUST seal & lift!
+        _http_post_json(self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": 18.0, "wait": True})
         _http_post_json(self.base_url, "/api/pump", {"on": True})
         self._wait_sim_time(0.15)
         _http_post_json(self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": 78.0, "wait": True})
@@ -426,30 +428,30 @@ class BenchmarkPlatformTests(unittest.TestCase):
         self.assertEqual(
             st_lifted["attached_block"],
             "air_test",
-            f"8.0mm spring compression (<=10mm) must stably seal & lift: {st_lifted['attached_block']}",
+            f"17.6mm compression (<=25mm) must stably seal & lift: {st_lifted['attached_block']}",
         )
         self.assertGreaterEqual(
             float(st_lifted["blocks"][0]["bottom_z_m"]),
             0.040,
-            f"block should lift >= 40mm under normal 8mm spring press, got {st_lifted['blocks'][0]}",
+            f"block should lift >= 40mm under 17.6mm press, got {st_lifted['blocks'][0]}",
         )
         _http_post_json(self.base_url, "/api/pump", {"on": False})
 
-        # B. Overpress > 10.0 mm (Z=16 -> 19.2mm vs 40mm top = 20.8mm overpress):
-        #    Must NOT report block-top tactile stall, MUST NOT attach, and MUST kick block laterally ONCE!
+        # B. Extreme overpress > 25.0 mm (Z=8 -> 6.4mm vs 40mm top = 33.6mm overpress):
+        #    Must NOT report block-top tactile stall, MUST NOT attach, and MUST visibly kick block laterally ONCE!
         _http_post_json(self.base_url, "/api/scene/import", base_scene)
         _, st_before = _http_get_json(self.base_url, "/api/state")
         p0 = list(st_before["blocks"][0]["pos_m"])
         _http_post_json(self.base_url, "/api/pump", {"on": True})
-        _, res_slam = _http_post_json(self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": 16.0, "wait": True})
+        _, res_slam = _http_post_json(self.base_url, "/api/arm_position", {"x": 250.0, "y": 0.0, "z": 8.0, "wait": True})
         self.assertFalse(res_slam.get("stalled"), f"block press must NOT leak tactile stall: {res_slam}")
         self.assertEqual(res_slam.get("arm_actual_xyz"), res_slam.get("arm_cmd_xyz"))
         self._wait_sim_time(0.25)
         _, st_after = _http_get_json(self.base_url, "/api/state")
-        self.assertIsNone(st_after["attached_block"], "overpress >10mm blind slam must NOT seal!")
+        self.assertIsNone(st_after["attached_block"], "overpress >25mm blind slam must NOT seal!")
         p1 = st_after["blocks"][0]["pos_m"]
         disp_mm = math.hypot(p1[0] - p0[0], p1[1] - p0[1]) * 1000.0
-        self.assertGreater(disp_mm, 2.0, f"overpress blind slam should push/slip block once, disp={disp_mm:.2f}mm")
+        self.assertGreater(disp_mm, 5.0, f"extreme >25mm blind slam should visibly slip block once, disp={disp_mm:.2f}mm")
 
         # B2. Stationary zero-drift check: keep arm motionless with pump_on=True; once settled, block MUST NOT drift!
         self._wait_sim_time(0.50)
@@ -494,7 +496,7 @@ class BenchmarkPlatformTests(unittest.TestCase):
         self.assertTrue(res_jam.get("stalled"))
         self.assertEqual(res_jam.get("stall_reason"), "contact_stall")
 
-        # D. Wall-flush ultrasonic reads ~0.02 m
+        # D. Wall-flush ultrasonic reads ~0.02 m AND dual-height ultrasonic accurately detects 28mm & 50mm blocks
         _http_post_json(
             self.base_url,
             "/api/scene/config",
@@ -509,6 +511,25 @@ class BenchmarkPlatformTests(unittest.TestCase):
         us_m = float(st_wall["ultrasonic_m"])
         self.assertLessEqual(us_m, 0.028)
         self.assertGreaterEqual(us_m, 0.019)
+
+        # D2. Verify dual-height ultrasonic rays detect both 28mm short block and 50mm standard block (not wall at 1.15m)
+        for blk_h_mm in (28.0, 50.0):
+            _http_post_json(
+                self.base_url,
+                "/api/scene/config",
+                {
+                    "wall": {"color": "#ededeb", "x_m": 1.15},
+                    "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0]},
+                    "blocks": [
+                        {"name": "us_blk", "size_mm": [50.0, 50.0, blk_h_mm], "pos_m": [0.32, 0.0], "yaw_deg": 0.0, "color": "#e23c42"}
+                    ],
+                },
+            )
+            st_us_blk = self._wait_sim_time(0.10)
+            us_blk_m = float(st_us_blk["ultrasonic_m"])
+            # Expected front-face distance: (0.32 - 0.025) - 0.112 = 0.183 m
+            self.assertGreater(us_blk_m, 0.14, f"{blk_h_mm}mm block US too close: {us_blk_m}")
+            self.assertLess(us_blk_m, 0.24, f"{blk_h_mm}mm block US missed block & hit wall: {us_blk_m}")
 
         # E. Physical anti-clipping (strict_veto=False): driving into a front block pushes it at real nose edge (+0.1175 m)
         _http_post_json(
@@ -645,7 +666,7 @@ class BenchmarkPlatformTests(unittest.TestCase):
 
     def test_10_strict_veto_enforcement_and_http_409(self):
         """Verify BUDGET_EXCEEDED, TIMEOUT, CONTAINER_DISTURBED, WRONG_OBJECT_GRASPED, MID_AIR_DROP, MISSED_RELEASE -> 409."""
-        # 1. BUDGET_EXCEEDED
+        # 1. BUDGET_EXCEEDED (explicit violation -> 409)
         _http_post_json(
             self.base_url,
             "/api/scene/import",
@@ -663,6 +684,57 @@ class BenchmarkPlatformTests(unittest.TestCase):
         self.assertEqual(b_409["failed_reason"], "BUDGET_EXCEEDED")
         self.assertEqual(b_409["strict_score"], 0)
         self.assertEqual(b_409["spl_score"], 0.0)
+
+        # 1b. BUDGET_EXCEEDED auto-settle when agent stops politely at remaining_calls == 0 (no 3rd call)
+        _http_post_json(
+            self.base_url,
+            "/api/scene/import",
+            {
+                "task": "bench_l1_arm_pick",
+                "seed": 42,
+                "eval_rules": {"max_calls": 2, "max_wall_s": 180.0, "n_opt": 2, "strict_veto": True},
+            },
+        )
+        self.assertEqual(_http_get_json(self.base_url, "/api/agent/observation")[0], 200)
+        st_last, b_last = _http_post_json(self.base_url, "/api/pump", {"on": False})
+        self.assertEqual(st_last, 200)
+        self.assertEqual(b_last["remaining_calls"], 0)
+        self._wait_sim_time(1.75)
+        _, ev_auto = _http_get_json(self.base_url, "/api/eval/status")
+        self.assertTrue(ev_auto["terminated"], f"remaining_calls==0 must auto-settle BUDGET_EXCEEDED: {ev_auto}")
+        self.assertEqual(ev_auto["failed_reason"], "BUDGET_EXCEEDED")
+        self.assertEqual(ev_auto["strict_score"], 0)
+        frozen_wall = float(ev_auto["wall_time_s"])
+        self.assertGreater(frozen_wall, 0.0)
+        time.sleep(0.25)
+        _, ev_auto2 = _http_get_json(self.base_url, "/api/eval/status")
+        self.assertEqual(float(ev_auto2["wall_time_s"]), frozen_wall, "wall_time_s must freeze after auto BUDGET_EXCEEDED")
+
+        # 1c. Buzzer-beater pass on the exact final call (remaining_calls == 0) MUST NOT be killed during 1.5s grace
+        _, r_bb = _http_post_json(
+            self.base_url,
+            "/api/scene/import",
+            {
+                "task": "bench_l1_arm_pick",
+                "seed": 42,
+                "eval_rules": {"max_calls": 3, "max_wall_s": 180.0, "n_opt": 3, "strict_veto": True},
+            },
+        )
+        _, ev_bb0 = _http_get_json(self.base_url, "/api/eval/status")
+        blk_bb = ev_bb0["blocks"][0]
+        x_bb = 250.0 + (blk_bb["pos_m"][0] - 0.185) / 0.0010
+        y_bb = blk_bb["pos_m"][1] / 0.00055
+        z_bb = 4.0 + (blk_bb["size_mm"][2] / 1.6) - 1.0
+        _http_post_json(self.base_url, "/api/arm_position", {"x": x_bb, "y": y_bb, "z": z_bb, "wait": True})
+        _http_post_json(self.base_url, "/api/pump", {"on": True})
+        st_bb3, res_bb3 = _http_post_json(self.base_url, "/api/arm_position", {"x": x_bb, "y": y_bb, "z": 95.0, "wait": True})
+        self.assertEqual(st_bb3, 200)
+        self.assertEqual(res_bb3["remaining_calls"], 0)
+        self._wait_sim_time(0.70)
+        _, ev_bb_done = _http_get_json(self.base_url, "/api/eval/status")
+        self.assertTrue(ev_bb_done["success"], f"final-call buzzer-beater lift must succeed during 1.5s grace: {ev_bb_done}")
+        self.assertFalse(ev_bb_done["terminated"])
+        self.assertEqual(ev_bb_done["strict_score"], 100)
 
         # 2. TIMEOUT (lazy wall_time_s starts on first valid agent call, then expires after 5.0s)
         _http_post_json(
@@ -770,19 +842,33 @@ class BenchmarkPlatformTests(unittest.TestCase):
         self.assertEqual(ev_mr["failed_reason"], "MISSED_RELEASE")
         self.assertEqual(_http_post_json(self.base_url, "/api/pump", {"on": True})[0], 409)
 
-        # 7. CHASSIS_BLOCK_COLLISION (L2: drive forward into red_block -> immediate veto + HTTP 409)
-        _, r_l2 = _http_post_json(self.base_url, "/api/eval/reset", {"task": "bench_l2_approach_pick", "seed": 42})
-        rb = r_l2["eval"]["blocks"][0]
-        aim_yaw = math.degrees(math.atan2(rb["pos_m"][1], rb["pos_m"][0]))
+        # 7. CHASSIS_BLOCK_COLLISION (Scheme 1A: light graze < 80mm logs hit without veto; hard push > 80mm -> veto + 409)
         _http_post_json(
             self.base_url,
-            "/api/scene/config",
-            {"car": {"x": 0.0, "y": 0.0, "yaw_deg": aim_yaw, "arm_xyz": [250.0, 0.0, 110.0]}},
+            "/api/scene/import",
+            {
+                "task": "bench_l2_approach_pick",
+                "seed": 42,
+                "car": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "arm_xyz": [250.0, 0.0, 110.0]},
+                "blocks": [
+                    {"name": "red_block", "size_mm": [54.0, 54.0, 50.0], "pos_m": [0.18, 0.0], "yaw_deg": 0.0, "color": "#e23c42"}
+                ],
+                "noise": {"arm_noise_mm": 0.0, "chassis_slip": 0.0, "chassis_deadband_s": 0.0, "chassis_yaw_drift": 0.0},
+                "eval_rules": {"max_calls": 35, "max_wall_s": 700.0, "n_opt": 12, "strict_veto": True},
+            },
         )
-        _http_post_json(self.base_url, "/api/cmd_vel", {"vx": 0.45, "wz": 0.0, "ttl_s": 1.2})
-        self._wait_sim_time(1.10)
+        # 7a. Light graze (~25-45 mm nudge, upright) -> chassis_block_hits >= 1, NOT terminated!
+        _http_post_json(self.base_url, "/api/cmd_vel", {"vx": 0.16, "wz": 0.0, "ttl_s": 0.42})
+        self._wait_sim_time(0.55)
+        _, ev_graze = _http_get_json(self.base_url, "/api/eval/status")
+        self.assertGreaterEqual(int(ev_graze.get("chassis_block_hits", 0)), 1, f"light graze must increment chassis_block_hits: {ev_graze}")
+        self.assertFalse(ev_graze["terminated"], f"light graze (<80mm, upright) must NOT terminate episode: {ev_graze}")
+
+        # 7b. Hard sustained push (>80 mm) -> CHASSIS_BLOCK_COLLISION veto + HTTP 409
+        _http_post_json(self.base_url, "/api/cmd_vel", {"vx": 0.45, "wz": 0.0, "ttl_s": 0.8})
+        self._wait_sim_time(0.95)
         _, ev_hit = _http_get_json(self.base_url, "/api/eval/status")
-        self.assertTrue(ev_hit["terminated"], f"expected CHASSIS_BLOCK_COLLISION, got {ev_hit}")
+        self.assertTrue(ev_hit["terminated"], f"expected CHASSIS_BLOCK_COLLISION on >80mm hard push, got {ev_hit}")
         self.assertEqual(ev_hit["failed_reason"], "CHASSIS_BLOCK_COLLISION")
         self.assertEqual(ev_hit["strict_score"], 0)
         self.assertEqual(ev_hit["spl_score"], 0.0)

@@ -97,6 +97,7 @@ ORBIT_PRESETS = {
 }
 
 _US_RAY_ANGLES_RAD = tuple(math.radians(deg) for deg in (-6.0, -3.0, 0.0, 3.0, 6.0))
+_US_RAY_HEIGHTS_M = (0.020, 0.038)
 _PERCEIVE_CACHE = None
 
 CUP_MOUTH_RADIUS_M = 0.0105
@@ -1426,6 +1427,10 @@ class SimEngine:
             "reason": "in_progress",
             "oob_blocks": set(),
             "in_collision_prev": False,
+            "chassis_block_hits": 0,
+            "chassis_hit_active_prev": set(),
+            "chassis_hit_anchors": {},
+            "budget_exhausted_idle_s": 0.0,
             "block_track": block_track,
         }
 
@@ -1466,6 +1471,7 @@ class SimEngine:
 
         blocks = []
         block_gids = set()
+        block_gid_to_name = {}
         for idx, b in enumerate(cfg["blocks"]):
             body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, f"block_{idx}")
             geom_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, f"geom_block_{idx}")
@@ -1474,6 +1480,7 @@ class SimEngine:
             dof_adr = int(model.jnt_dofadr[jnt_id]) if jnt_id >= 0 else -1
             if geom_id >= 0:
                 block_gids.add(int(geom_id))
+                block_gid_to_name[int(geom_id)] = b["name"]
             L_mm, W_mm, H_mm = b["size_mm"]
             p_init = data.xpos[body_id]
             blocks.append({
@@ -1580,6 +1587,7 @@ class SimEngine:
             "cam_id": ids["cam_id"],
             "blocks": blocks,
             "block_gids": block_gids,
+            "block_gid_to_name": block_gid_to_name,
             "targets": targets,
             "ep_rgb_gain": ep_rgb_gain,
             "ep_static_grain": ep_static_grain,
@@ -1667,7 +1675,7 @@ class SimEngine:
                         if not was_active:
                             ctx["vel_start_sim_t"] = sim_now
                         ctx["cmd_vel_end_sim_t"] = sim_now + float(ttl_s)
-                        ctx["vel_settle_end_sim_t"] = ctx["cmd_vel_end_sim_t"] + 0.16
+                        ctx["vel_settle_end_sim_t"] = ctx["cmd_vel_end_sim_t"] + 0.45
                     else:
                         ctx["cmd_vel_end_sim_t"] = sim_now
                         ctx["vel_settle_end_sim_t"] = sim_now
@@ -2039,7 +2047,8 @@ class SimEngine:
         arm_hit_table = False
         arm_hit_block = False
         car_hit_wall = False
-        car_hit_block = False
+        car_hit_blocks = set()
+        block_gid_to_name = ctx.get("block_gid_to_name") or {}
 
         for i in range(int(data.ncon)):
             con = data.contact[i]
@@ -2057,8 +2066,10 @@ class SimEngine:
             if (g1 in chassis_gids and g2 in block_gids) or (g2 in chassis_gids and g1 in block_gids):
                 blk_g = g2 if g1 in chassis_gids else g1
                 if attached_gid is None or blk_g != attached_gid:
-                    car_hit_block = True
-        return arm_hit_chassis, arm_hit_wall, arm_hit_table, arm_hit_block, car_hit_wall, car_hit_block
+                    bname = block_gid_to_name.get(blk_g)
+                    if bname is not None:
+                        car_hit_blocks.add(bname)
+        return arm_hit_chassis, arm_hit_wall, arm_hit_table, arm_hit_block, car_hit_wall, car_hit_blocks
 
     def _target_live_pose(self, ctx, t):
         """Return live (pos_m[3], R[3,3], yaw_deg, disp_m, tilt_deg) for a static or movable target."""
@@ -2132,15 +2143,65 @@ class SimEngine:
         ev["reason"] = str(reason)
         ctx["_pending_flush_final_eval"] = True
 
-    def _update_eval_metrics(self, ctx, dt, abnormal_collision, car_hit_block=False):
+    def _check_budget_auto_settle(self, ctx, dt, strict_veto, er):
+        """Auto-settle BUDGET_EXCEEDED after 1.5s idle grace when remaining_calls == 0 without success."""
+        ev = ctx["eval"]
+        if not strict_veto or ev["terminated"] or ev["success"]:
+            ev["budget_exhausted_idle_s"] = 0.0
+            return
+        with self._lock:
+            ep_total_calls = int(self._ep_observe_count + self._ep_action_count)
+        max_calls = int(er.get("max_calls", 64))
+        if ep_total_calls >= max_calls:
+            arm_moving = bool(
+                np.linalg.norm(ctx["arm_goal_m"] - ctx["arm_curr_m"]) > 1e-4
+                or bool(ctx.get("arm_waiters"))
+            )
+            car_moving = bool(ctx.get("vel_active", False))
+            if not arm_moving and not car_moving:
+                ev["budget_exhausted_idle_s"] = float(ev.get("budget_exhausted_idle_s", 0.0)) + dt
+                if ev["budget_exhausted_idle_s"] >= 1.5:
+                    self._trigger_veto(ctx, "BUDGET_EXCEEDED")
+            else:
+                ev["budget_exhausted_idle_s"] = 0.0
+        else:
+            ev["budget_exhausted_idle_s"] = 0.0
+
+    def _update_eval_metrics(self, ctx, dt, abnormal_collision, car_hit_blocks=None):
         """Continuously update L1-L6 milestones, movable container state, and strict veto enforcement."""
         data = ctx["data"]
         ev = ctx["eval"]
         er = ctx["cfg"].get("eval_rules") or DEFAULT_EVAL_RULES
         strict_veto = bool(er.get("strict_veto", False))
 
-        if car_hit_block and strict_veto:
-            self._trigger_veto(ctx, "CHASSIS_BLOCK_COLLISION")
+        # Scheme 1A: track chassis-block grazes; veto only on knock-over (tilt > 25 deg) or hard push (> 80 mm)
+        hit_set = set(car_hit_blocks or ())
+        prev_hits = ev.setdefault("chassis_hit_active_prev", set())
+        anchors = ev.setdefault("chassis_hit_anchors", {})
+        new_hits = hit_set - prev_hits
+        if new_hits:
+            ev["chassis_block_hits"] = int(ev.get("chassis_block_hits", 0)) + len(new_hits)
+            for bname in new_hits:
+                if bname not in anchors:
+                    for b in ctx["blocks"]:
+                        if b["name"] == bname:
+                            p_hit = data.xpos[b["body_id"]]
+                            anchors[bname] = (float(p_hit[0]), float(p_hit[1]))
+                            break
+        ev["chassis_hit_active_prev"] = hit_set
+        if strict_veto and anchors and not ev["terminated"] and not ev["success"]:
+            for b in ctx["blocks"]:
+                bname = b["name"]
+                if bname not in anchors or ctx.get("attached_block") == bname:
+                    continue
+                ax, ay = anchors[bname]
+                p_b = data.xpos[b["body_id"]]
+                R_b = data.xmat[b["body_id"]].reshape(3, 3)
+                disp_m = math.hypot(float(p_b[0]) - ax, float(p_b[1]) - ay)
+                tilt_deg = math.degrees(math.acos(_clamp(float(R_b[2, 2]), -1.0, 1.0)))
+                if tilt_deg > 25.0 or disp_m > 0.080:
+                    self._trigger_veto(ctx, "CHASSIS_BLOCK_COLLISION")
+                    break
 
         if abnormal_collision and not ev["in_collision_prev"]:
             ctx["collision_count"] += 1
@@ -2178,6 +2239,7 @@ class SimEngine:
         task = ev["task"]
         blocks_by_name = {b["name"]: b for b in ctx["blocks"]}
         if not blocks_by_name:
+            self._check_budget_auto_settle(ctx, dt, strict_veto, er)
             return
 
         # Precompute per-block kinematics & check WRONG_OBJECT_GRASPED / BASE_BLOCK_KNOCKED / MID_AIR_DROP / MISSED_RELEASE
@@ -2452,6 +2514,8 @@ class SimEngine:
             else:
                 ev["reason"] = "in_progress"
 
+        self._check_budget_auto_settle(ctx, dt, strict_veto, er)
+
     def _step_physics(self, ctx, dt):
         model = ctx["model"]
         data = ctx["data"]
@@ -2528,7 +2592,7 @@ class SimEngine:
         sim_after = float(data.time)
 
         # 4. Contact scan + suction attachment / violent-impact detach
-        arm_hit_chassis, arm_hit_wall, arm_hit_table, arm_hit_block, car_hit_wall, car_hit_block = self._scan_contacts(ctx)
+        arm_hit_chassis, arm_hit_wall, arm_hit_table, arm_hit_block, car_hit_wall, car_hit_blocks = self._scan_contacts(ctx)
         if car_hit_wall:
             ctx["car_target"][0] = float(data.qpos[car_qpos[0]])
             ctx["car_target"][1] = float(data.qpos[car_qpos[1]])
@@ -2556,7 +2620,7 @@ class SimEngine:
                 ctx["attach_stress_steps"] = 0
 
         abnormal_collision = arm_hit_chassis or arm_hit_wall or car_hit_wall
-        self._update_eval_metrics(ctx, dt, abnormal_collision, car_hit_block=car_hit_block)
+        self._update_eval_metrics(ctx, dt, abnormal_collision, car_hit_blocks=car_hit_blocks)
 
         # 5. Honest arm convergence / stall reporting (never lie arrived=True when jammed into chassis/wall)
         if ctx["arm_waiters"] and ctx["arm_slew_done_sim_t"] is not None:
@@ -2635,7 +2699,7 @@ class SimEngine:
         noise_cfg = ctx["cfg"].get("noise") or {}
         strict = bool(noise_cfg.get("strict_suction_seal", True))
         min_cov = float(noise_cfg.get("suction_min_coverage", 0.92)) if strict else 0.50
-        overpress_limit_m = float(noise_cfg.get("overpress_reject_mm", 10.0)) / 1000.0
+        overpress_limit_m = float(noise_cfg.get("overpress_reject_mm", 25.0)) / 1000.0
         cup_curr_z = float(ctx["arm_curr_m"][2])
         cup_goal_z = float(ctx["arm_goal_m"][2])
         sim_now = float(data.time)
@@ -2656,8 +2720,8 @@ class SimEngine:
             local = R2.T @ (cup_world - p2)
             lu, lv = float(local[u_idx]), float(local[v_idx])
             dz = sign * float(local[axis_idx]) - half_h
-            # Overpress side-slip / tipping penalty: blind-slamming > 10 mm below block top rejects seal;
-            # inject at most ONE lateral slip impulse during active downward press (never when stationary).
+            # Overpress side-slip / tipping penalty: extreme blind-slamming (> 25 mm below block top) rejects seal;
+            # inject at most ONE visible lateral slip impulse during active downward press (never when stationary).
             block_top_z = float(p2[2]) + world_hz
             overpress_m = block_top_z - min(cup_curr_z, cup_goal_z)
             if (
@@ -2678,11 +2742,11 @@ class SimEngine:
                         ux, uy = math.cos(ang), math.sin(ang)
                     else:
                         ux, uy = dx_w / norm_xy, dy_w / norm_xy
-                    kick_v = min(0.28, 0.14 + 6.0 * (overpress_m - overpress_limit_m))
+                    kick_v = min(0.65, 0.42 + 12.0 * (overpress_m - overpress_limit_m))
                     data.qvel[dof + 0] += ux * kick_v
                     data.qvel[dof + 1] += uy * kick_v
-                    data.qvel[dof + 3] += -uy * 2.2
-                    data.qvel[dof + 4] += ux * 2.2
+                    data.qvel[dof + 3] += -uy * 4.5
+                    data.qvel[dof + 4] += ux * 4.5
                 continue
             # Do not initiate a brand-new vacuum seal while actively retracting/lifting far above the block
             if cup_goal_z > block_top_z + 0.0025 and cup_goal_z > cup_curr_z + 1e-4:
@@ -2714,6 +2778,9 @@ class SimEngine:
         ctx["attached_block"] = blk["name"]
         ctx["attach_local_p"] = local_attach
         ctx["attach_stress_steps"] = 0
+        # Clear any prior light chassis-graze anchor once lawfully grasped by the arm
+        if isinstance(ctx.get("eval"), dict):
+            ctx["eval"].get("chassis_hit_anchors", {}).pop(blk["name"], None)
 
     def _detach_suction(self, ctx):
         idx = ctx["attached_idx"]
@@ -2727,25 +2794,28 @@ class SimEngine:
         ctx["attach_stress_steps"] = 0
 
     def _measure_ultrasonic_m(self, ctx):
-        """Cast ultrasonic cone rays from safely inside front bumper and subtract bumper offset."""
+        """Cast dual-height horizontal ultrasonic cone rays (z=20mm & 38mm) and subtract bumper offset."""
         model = ctx["model"]
         data = ctx["data"]
         car_x, car_y, car_yaw = (float(v) for v in data.qpos[ctx["ids"]["car_qpos"]])
         c, s = math.cos(car_yaw), math.sin(car_yaw)
-        ux_bumper, uy, uz = US_BUMPER_LOCAL
+        ux_bumper, uy, _ = US_BUMPER_LOCAL
         ray_x = US_RAY_ORIGIN_X
         bumper_offset = max(0.0, ux_bumper - ray_x)
-        pnt = np.array([car_x + c * ray_x - s * uy, car_y + s * ray_x + c * uy, uz], dtype=np.float64)
+        px = car_x + c * ray_x - s * uy
+        py = car_y + s * ray_x + c * uy
         geomid = np.zeros(1, dtype=np.int32)
         min_d = 4.0
-        for ang in _US_RAY_ANGLES_RAD:
-            ray_yaw = car_yaw + ang
-            vec = np.array([math.cos(ray_yaw), math.sin(ray_yaw), 0.0], dtype=np.float64)
-            d = float(mujoco.mj_ray(model, data, pnt, vec, None, 1, ctx["car_base_id"], geomid))
-            if d >= 0.0:
-                d_bumper = max(0.0, d - bumper_offset)
-                if d_bumper < min_d:
-                    min_d = d_bumper
+        for uz in _US_RAY_HEIGHTS_M:
+            pnt = np.array([px, py, uz], dtype=np.float64)
+            for ang in _US_RAY_ANGLES_RAD:
+                ray_yaw = car_yaw + ang
+                vec = np.array([math.cos(ray_yaw), math.sin(ray_yaw), 0.0], dtype=np.float64)
+                d = float(mujoco.mj_ray(model, data, pnt, vec, None, 1, ctx["car_base_id"], geomid))
+                if d >= 0.0:
+                    d_bumper = max(0.0, d - bumper_offset)
+                    if d_bumper < min_d:
+                        min_d = d_bumper
         return round(_clamp(min_d, 0.02, 4.0), 4)
 
     def _compute_cup_observation(self, ctx):
@@ -3029,6 +3099,7 @@ class SimEngine:
             "observe_count": ep_obs_cnt,
             "total_calls": ep_total_calls,
             "collision_count": int(ctx.get("collision_count", 0)),
+            "chassis_block_hits": int(ctx["eval"].get("chassis_block_hits", 0)),
             "oob_count": int(ctx.get("oob_count", 0)),
             "seed": int(self._seed),
             "tag": self._tag,
@@ -3094,6 +3165,7 @@ class SimEngine:
             "n_opt": int(er.get("n_opt", 20)),
             "sim_time_s": sim_time_s,
             "collision_count": int(ctx.get("collision_count", 0)),
+            "chassis_block_hits": int(ev.get("chassis_block_hits", 0)),
             "oob_count": int(ctx.get("oob_count", 0)),
             "episode_dir": ep_dir,
             "recording": bool(self._recorder.enabled),

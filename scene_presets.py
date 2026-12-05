@@ -87,7 +87,7 @@ REAL_CAR_NOISE = {
     "cam_sensor_noise": 0.0,
     "strict_suction_seal": True,
     "suction_min_coverage": 0.92,
-    "overpress_reject_mm": 10.0,
+    "overpress_reject_mm": 25.0,
 }
 
 REAL_CAR_FULL_NOISE = {
@@ -106,7 +106,7 @@ REAL_CAR_FULL_NOISE = {
     "cam_sensor_noise": 1.2,
     "strict_suction_seal": True,
     "suction_min_coverage": 0.92,
-    "overpress_reject_mm": 10.0,
+    "overpress_reject_mm": 25.0,
 }
 
 ZERO_NOISE = {
@@ -125,7 +125,7 @@ ZERO_NOISE = {
     "cam_sensor_noise": 0.0,
     "strict_suction_seal": True,
     "suction_min_coverage": 0.92,
-    "overpress_reject_mm": 10.0,
+    "overpress_reject_mm": 25.0,
 }
 
 DEFAULT_EVAL_RULES = {
@@ -548,7 +548,7 @@ PRESETS = {
     "bench_l1_arm_pick": {
         "task": "bench_l1_arm_pick",
         "preset": "bench_l1_arm_pick",
-        "camera_pitch_deg": 30.0,
+        "camera_pitch_deg": 24.0,
         "floor": {"color": "#e4e2df", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.05},
         "wall": {"color": "#c8c4c0", "x_m": 1.15},
         "lighting": {"preset": "neutral", **LIGHTING_PRESETS["neutral"]},
@@ -571,7 +571,7 @@ PRESETS = {
     "bench_l2_approach_pick": {
         "task": "bench_l2_approach_pick",
         "preset": "bench_l2_approach_pick",
-        "camera_pitch_deg": 30.0,
+        "camera_pitch_deg": 24.0,
         "floor": {"color": "#e4e2df", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.05},
         "wall": {"color": "#c8c4c0", "x_m": 1.15},
         "lighting": {"preset": "neutral", **LIGHTING_PRESETS["neutral"]},
@@ -594,7 +594,7 @@ PRESETS = {
     "bench_l3_color_place": {
         "task": "bench_l3_color_place",
         "preset": "bench_l3_color_place",
-        "camera_pitch_deg": 30.0,
+        "camera_pitch_deg": 24.0,
         "floor": {"color": "#e6e0dc", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.10},
         "wall": {"color": "#b8afa9", "x_m": 1.10},
         "lighting": {"preset": "lab_overhead_right", **LIGHTING_PRESETS["lab_overhead_right"]},
@@ -647,7 +647,7 @@ PRESETS = {
     "bench_l4_search_noisy": {
         "task": "bench_l4_search_noisy",
         "preset": "bench_l4_search_noisy",
-        "camera_pitch_deg": 30.0,
+        "camera_pitch_deg": 24.0,
         "floor": {"color": "#e6e0dc", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.11},
         "wall": {"color": "#b8afa9", "x_m": 0.98},
         "lighting": {"preset": "lab_shadow_close", **LIGHTING_PRESETS["lab_shadow_close"]},
@@ -679,7 +679,7 @@ PRESETS = {
     "bench_l5_stack_blocks": {
         "task": "bench_l5_stack_blocks",
         "preset": "bench_l5_stack_blocks",
-        "camera_pitch_deg": 30.0,
+        "camera_pitch_deg": 24.0,
         "floor": {"color": "#e6e0dc", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.11},
         "wall": {"color": "#b8afa9", "x_m": 1.10},
         "lighting": {"preset": "lab_shadow_close", **LIGHTING_PRESETS["lab_shadow_close"]},
@@ -711,7 +711,7 @@ PRESETS = {
     "bench_l6_dual_sort": {
         "task": "bench_l6_dual_sort",
         "preset": "bench_l6_dual_sort",
-        "camera_pitch_deg": 30.0,
+        "camera_pitch_deg": 24.0,
         "floor": {"color": "#e6e0dc", "texture": "matte_desk", "reflectance": 0.0, "specular": 0.11},
         "wall": {"color": "#b8afa9", "x_m": 1.12},
         "lighting": {"preset": "lab_shadow_close", **LIGHTING_PRESETS["lab_shadow_close"]},
@@ -1083,7 +1083,7 @@ def normalize_scene_config(cfg=None, base=None):
         if "suction_min_coverage" in nz:
             out["noise"]["suction_min_coverage"] = round(_clamp(nz["suction_min_coverage"], 0.35, 1.0), 3)
         if "overpress_reject_mm" in nz:
-            out["noise"]["overpress_reject_mm"] = round(_clamp(nz["overpress_reject_mm"], 0.0, 30.0), 2)
+            out["noise"]["overpress_reject_mm"] = round(_clamp(nz["overpress_reject_mm"], 0.0, 50.0), 2)
     for k, v in ZERO_NOISE.items():
         out["noise"].setdefault(k, v)
 

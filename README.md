@@ -12,10 +12,10 @@ Cross-platform offline MuJoCo 4.0 physics + camera simulator and strict real-car
 - **Zero Static Camera Jitter & Automatic `./episodes/` Recording**: `cam_jitter_px=0.0` by default (episode-fixed color/grain realism with bit-stable stationary frames); automatic recording to `./episodes/<YYYYMMDD_HHMMSS>__<tag>__<task>__seed<N>/` (`frames/`, `trajectory.jsonl`, `final_eval.json`), toggleable with `--record-dir` / `--no-record`.
 - **Fair Open-Loop Physics & Strict Veto Benchmark (L1–L6)**:
   - Open-loop arm servo by default (`--expose-tactile-stall` OFF: block-top contact never leaks free `stalled: true` or true stopped Z);
-  - Overpress `> 10 mm` blind-slam protection rejects suction and applies a one-shot lateral slip/tipping impulse on downward impact;
+  - Overpress `> 25 mm` blind-slam protection rejects suction and applies a visible one-shot lateral slip/tipping impulse on downward impact;
   - Movable rigid-body bowls in L3/L6;
   - `REAL_CAR_FULL_NOISE` injected on L3–L6 (seeded asymmetric left/right turning `1.5×–1.9×`, chassis deadband & yaw drift, `24°–30°` 4-bar Z-descent drift, XY/Z servo jitter, strong shadows, metallic hex nut);
-  - Server-side strict one-strike veto enforcement (`BUDGET_EXCEEDED`, `TIMEOUT`, `CHASSIS_BLOCK_COLLISION`, `CONTAINER_DISTURBED`, `MID_AIR_DROP`, `MISSED_RELEASE`, `WRONG_OBJECT_GRASPED`, `BASE_BLOCK_KNOCKED`, `OUT_OF_BOUNDS`, `HARD_CRASH`) locking `strict_score=0`, `spl_score=0.0`, and returning **HTTP `409`** on any subsequent control call.
+  - Server-side strict one-strike veto enforcement (`BUDGET_EXCEEDED` [auto-settled after 1.5 s grace when `remaining_calls == 0`], `TIMEOUT`, `CHASSIS_BLOCK_COLLISION` [severe chassis push `> 80 mm` or knock-over `tilt > 25°`; light grazes logged in `chassis_block_hits` without instant termination], `CONTAINER_DISTURBED`, `MID_AIR_DROP`, `MISSED_RELEASE`, `WRONG_OBJECT_GRASPED`, `BASE_BLOCK_KNOCKED`, `OUT_OF_BOUNDS`, `HARD_CRASH`) locking `strict_score=0`, `spl_score=0.0`, and returning **HTTP `409`** on any subsequent control call.
 
 ---
 
@@ -73,7 +73,7 @@ python3 sim_server.py --task bench_l1_arm_pick --seed 42 --port 8765 --headless
 
 ## Benchmark Tasks (L1–L6) · 六档评测任务
 
-All 6 benchmark tasks use real-car camera framing (`camera_pitch_deg=30.0°`), deterministic `--seed` perturbations, strict one-strike veto enforcement, and ready-to-use JSON templates under `configs/`:
+All 6 benchmark tasks use calibrated `camera_pitch_deg=24.0°` framing, deterministic `--seed` perturbations, strict one-strike veto enforcement, and ready-to-use JSON templates under `configs/`:
 
 | Task ID | Noise Profile | Budget (`max_calls` / `max_wall_s` / `n_opt`) | Goal & Strict Success Criterion |
 |---|---|---|---|
@@ -96,7 +96,7 @@ All 6 benchmark tasks use real-car camera framing (`camera_pitch_deg=30.0°`), d
 | `GET` | `/api/agent/observation` | Legal sensors ONLY (`arm_cmd_xyz`, `arm_actual_xyz` [mirrors `arm_cmd_xyz` unless `--expose-tactile-stall`], `pump_on`, `ultrasonic_m`, `sim_time_s`, `action_count`, `total_calls`, `max_calls`, `remaining_calls`, `wall_time_s`, `max_wall_s`, `remaining_wall_s`, `stalled`, `stall_reason`; optional `vacuum_sealed`). Counts toward `total_calls`; returns HTTP `409` if terminated. |
 | `POST` | `/api/cmd_vel` | `{vx, wz, ttl_s}` — integrated strictly in MuJoCo simulation time (`data.time`), returns call & wall-time budget (`total_calls`/`max_calls`/`remaining_calls`, `wall_time_s`/`max_wall_s`/`remaining_wall_s`). Returns HTTP `409` if terminated. |
 | `POST` | `/api/arm_position` | `{x, y, z, wait, timeout_s}` — honest hard-collision `contact_stall`; hides block tactile stall unless `--expose-tactile-stall`, returns call & wall-time budget. Returns HTTP `409` if terminated. |
-| `POST` | `/api/pump` | `{on}` — strict `10.5 mm` cup-mouth coverage (`>= 92%`), flush contact (`dz <= 1.0 mm`), and `> 10 mm` overpress slip rejection; returns call & wall-time budget (no `attached_block` leak). Returns HTTP `409` if terminated. |
+| `POST` | `/api/pump` | `{on}` — strict `10.5 mm` cup-mouth coverage (`>= 92%`), flush contact (`dz <= 1.0 mm`), and `> 25 mm` overpress slip rejection; returns call & wall-time budget (no `attached_block` leak). Returns HTTP `409` if terminated. |
 
 ### Evaluation Judge, Config & Workbench Endpoints
 | Method | Path | Description |

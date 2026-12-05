@@ -3,7 +3,7 @@
   "preset": "bench_l1_arm_pick",
   "seed": 42,
   "tag": "l1_arm_pick",
-  "camera_pitch_deg": 30.0,
+  "camera_pitch_deg": 24.0,
   "floor": {
     "color": "#e4e2df",
     "texture": "matte_desk",
@@ -76,7 +76,7 @@
     "cam_sensor_noise": 0.0,
     "strict_suction_seal": true,
     "suction_min_coverage": 0.92,
-    "overpress_reject_mm": 10.0
+    "overpress_reject_mm": 25.0
   },
   "eval_rules": {
     "max_calls": 24,

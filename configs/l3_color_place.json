@@ -3,7 +3,7 @@
   "preset": "bench_l3_color_place",
   "seed": 42,
   "tag": "l3_color_place",
-  "camera_pitch_deg": 30.0,
+  "camera_pitch_deg": 24.0,
   "floor": {
     "color": "#e6e0dc",
     "texture": "matte_desk",
@@ -134,7 +134,7 @@
     "cam_sensor_noise": 1.2,
     "strict_suction_seal": true,
     "suction_min_coverage": 0.92,
-    "overpress_reject_mm": 10.0
+    "overpress_reject_mm": 25.0
   },
   "eval_rules": {
     "max_calls": 52,
