@@ -7,7 +7,7 @@ Cross-platform offline MuJoCo 4.0 physics + camera simulator and strict real-car
 ## Highlights (v2)
 
 - **Official Crobot CAD 3D Model (`assets/meshes/*.STL`) & HD `1280×960` 4× MSAA Rendering**: Self-contained official chassis, drive wheels, rear caster, lidar, ultrasonic, front-mounted pitched USB camera + upright U-bracket, semi-matte black acrylic top deck (`#161920`) + 6 brass hex standoffs + power/status LEDs, teal shoulder servo accents, full analytical double-parallelogram 4-bar linkage (upper dual parallel pushrods, vertical elbow CNC truss bellcrank, forearm front pull-rod pinned to `end_link.STL`'s front lobe, silver hex pivot bolts, translucent curved silicone air tube), specular metallic hex nut, and translucent white dual-bellows suction cup — rendered at `1280×960` with `4× MSAA` (auto-fallback) and `4096` orthographic shadows while preserving `640×480` Agent camera endpoints and zero-leak `MjrContext` reuse (`< 40 MB` RSS delta over 20 preset swaps).
-- **Modern `100vh` Robotics Workbench UI (`web_ui.html`)**: Zero-build dark Foxglove/Rerun-style viewport-locked layout (`100vw × 100vh`, zero page scroll), live dual views (`3rd-Person 3D` + `1st-Person Robot Camera`), 5 real-time KPI cards (`Episode & Score`, `Calls Budget`, `Wall Time`, `Arm & Pump`, `Ultrasonic & REC`), collapsible `Manual Control (Teleop)` dock (collapsed by default), slide-over `Settings` drawer (4 tabs: `Scene`, `Objects`, `Noise & Eval`, `Config JSON`), and one-click `EN / 中文` toggle (defaults to pure English).
+- **Modern `100vh` Robotics Workbench UI (`web_ui.html`)**: Zero-build dark Foxglove/Rerun-style viewport-locked layout (`100vw × 100vh`, zero page scroll), live dual views (`3rd-Person 3D` + `1st-Person Robot Camera`), 5 real-time KPI cards (`Episode & Score`, `Calls Budget`, `Wall Time`, `Arm & Pump`, `Ultrasonic & REC`), collapsible `Manual Control (Teleop)` dock (collapsed by default), slide-over `Settings` drawer (4 tabs: `Scene`, `Objects`, `Noise & Eval`, `Config JSON`), and one-click English/Chinese UI toggle (defaults to pure English).
 - **Declarative Single-File Config Import / Export**: Launch via `--config configs/<file>.json` or hot-swap via `POST /api/scene/import` & `GET /api/scene/export` (templates included in [`configs/`](configs/)).
 - **Zero Static Camera Jitter & Automatic `./episodes/` Recording**: `cam_jitter_px=0.0` by default (episode-fixed color/grain realism with bit-stable stationary frames); automatic recording to `./episodes/<YYYYMMDD_HHMMSS>__<tag>__<task>__seed<N>/` (`frames/`, `trajectory.jsonl`, `final_eval.json`), toggleable with `--record-dir` / `--no-record`.
 - **Fair Open-Loop Physics & Strict Veto Benchmark (L1–L6)**:
@@ -19,7 +19,18 @@ Cross-platform offline MuJoCo 4.0 physics + camera simulator and strict real-car
 
 ---
 
-## 3-Step Quickstart · 跨平台三步一键部署
+## Dependencies & Self-Contained Assets
+
+- **Python**: `>= 3.9` (verified on Python `3.12.10`)
+- **Required packages** (`requirements.txt` / `pyproject.toml`):
+  - `mujoco>=3.2.0` (verified on `4.0.1`)
+  - `numpy>=1.24.0` (verified on `2.4.6`)
+  - `pillow>=10.0.0` (verified on `12.2.0`)
+- **No external dataset or checkpoint download required**: All official Crobot CAD meshes (`assets/meshes/*.STL`), L1–L6 scene/noise JSON templates (`configs/l1_arm_pick.json` .. `configs/l6_dual_sort.json`), and deterministic server-side evaluation judges are bundled directly inside this repository. The companion minimalist CLI agent skill ([ros2car-sim-skill](https://github.com/CaspianW/ros2car-sim-skill)) uses only the Python 3.9+ standard library (zero external dependencies).
+
+---
+
+## 3-Step Quickstart (Cross-Platform)
 
 ### Windows (PowerShell / CMD)
 ```powershell
@@ -50,7 +61,7 @@ python3 sim_server.py --task bench_l1_arm_pick --seed 42 --port 8765 --headless
 
 ---
 
-## CLI Options · 启动参数
+## CLI Options
 
 | Flag | Default | Description |
 |---|---|---|
@@ -60,7 +71,7 @@ python3 sim_server.py --task bench_l1_arm_pick --seed 42 --port 8765 --headless
 | `--config` | `None` | Load complete declarative JSON/YAML config file (e.g. `configs/l6_dual_sort.json`) |
 | `--seed` | `2026` | Deterministic RNG seed for reproducible poses & noise |
 | `--tag` | `""` | Run tag embedded in `./episodes/` folder name |
-| `--pitch` | Preset default (`30.0°`) | Override camera downward pitch angle (`10°–55°`) |
+| `--pitch` | Preset default (`24.0°` for L1–L6) | Override camera downward pitch angle (`10°–55°`) |
 | `--headless` | `false` | Headless benchmark mode (no browser, skips 3rd-person render unless requested) |
 | `--no-browser` | `false` | Start Web UI without auto-opening browser |
 | `--record-dir` | `./episodes` | Root directory for automatic episode trajectory & frame recording |
@@ -71,7 +82,7 @@ python3 sim_server.py --task bench_l1_arm_pick --seed 42 --port 8765 --headless
 
 ---
 
-## Benchmark Tasks (L1–L6) · 六档评测任务
+## Benchmark Tasks (L1–L6)
 
 All 6 benchmark tasks use calibrated `camera_pitch_deg=24.0°` framing, deterministic `--seed` perturbations, strict one-strike veto enforcement, and ready-to-use JSON templates under `configs/`:
 
@@ -112,7 +123,33 @@ All 6 benchmark tasks use calibrated `camera_pitch_deg=24.0°` framing, determin
 
 ---
 
-## Running Tests · 测试验证
+## Reproducing the DASE7506 Benchmark Results
+
+To reproduce our main L1–L6 evaluation runs using any multimodal LLM agent harness (e.g., Codex, Antigravity, Claude Code, OpenCode, CodeBuddy, dsh, or Kimi Code CLI):
+
+1. **Start the simulator** in headless (or GUI) mode on a clean workspace:
+   ```bash
+   python sim_server.py --task bench_l1_arm_pick --seed 42 --port 8765 --headless
+   ```
+2. **Attach the companion minimal skill** ([ros2car-sim-skill](https://github.com/CaspianW/ros2car-sim-skill), `main` branch) into an isolated evaluation workspace containing only `ros2-car-pick/` (never expose this simulator repository to the evaluated agent), and verify connectivity:
+   ```bash
+   python ros2-car-pick/scripts/car_ctl.py health
+   ```
+3. **Reset each `(task, seed)` episode** across the 6 tasks (`bench_l1_arm_pick` .. `bench_l6_dual_sort`) and 3 fixed benchmark seeds (`42`, `100`, `2026`) via `POST /api/eval/reset` (with `"expose_vacuum_sensor": false, "expose_tactile_stall": false`).
+4. **Run the standardized two-turn agent protocol** from a fresh conversation for every episode:
+   - **Turn 0 (untimed warm-up)**: Instruct the agent to read `ros2-car-pick/SKILL.md` without executing `car_ctl.py` and reply `READY`.
+   - **Turn 1 (timed)**: Send the exact fixed English task prompt for L1–L6 from `ros2car-sim-skill/README.md`.
+5. **Collect ground-truth scores**: Query `GET /api/eval/status` after the agent stops or triggers HTTP `409`, or inspect the auto-saved `./episodes/<timestamp>__<tag>__<task>__seed<N>/final_eval.json` (`strict_score`, `spl_score`, `total_calls`, `wall_time_s`, `failed_reason`, `diagnostic_stage_score`).
+
+### Reproducibility & Non-Determinism Note (Important)
+
+- **Deterministic Simulator Layer**: For any fixed `--task` / `--config` and `--seed` (`42`, `100`, `2026`), the MuJoCo physics engine, object spawns, real-car noise parameters, `640×480` camera renders, and one-strike judge rules are **100% deterministic across Windows, macOS, and Linux** because all drive/arm motions integrate strictly in simulation time (`data.time`) rather than host wall-clock FPS.
+- **Inherently Stochastic LLM Agent Layer**: Because evaluated agents rely on live multimodal LLMs and external CLI harnesses, **repeating the exact same `(model, harness, task, seed)` episode will not guarantee a 100% identical trajectory, call count, SPL, or single-episode pass/fail outcome**. Sources of run-to-run variance include LLM decoding/sampling stochasticity, non-deterministic chain-of-thought and tool-batching choices, upstream model or harness version updates, and real-time API/network latency fluctuations (which can affect `TIMEOUT` outcomes).
+- **Expected Reproduction Behavior**: Independent re-runs are expected to reproduce the **overall performance hierarchy and qualitative findings** rather than bit-for-bit identical rollouts—for example, high reliability on zero-noise L1–L2, a sharp call-efficiency drop once L3–L6 real-car noise activates, and consistent multi-seed stability among top models (in our own independent cross-machine replication of `GPT-6.2 Astra (Low)` on `seed=100` across L1–L6, both testers achieved `6/6` passes with closely matched Mean SPL of `0.7989` vs. `0.7926`).
+
+---
+
+## Running Automated Verification Tests
 
 ```bash
 # Standalone v2 benchmark platform suite (14 tests, no external skill repo required)
