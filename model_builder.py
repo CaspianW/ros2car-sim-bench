@@ -621,6 +621,7 @@ def build_mjcf(cfg=None):
         floor_tex_xml = f'<texture name="floor_tex" type="2d" builtin="checker" rgb1="{_fmt(fl_rgb1)}" rgb2="{_fmt(fl_rgb2)}" width="512" height="512"/>'
 
     lp = light_params_from_config(c["lighting"])
+    shadow_clip = float(c["lighting"].get("shadow_clip", 0.60))
     fill_scale = float(c["lighting"].get("fill_intensity", 0.42))
     fill_diffuse = [round(v * fill_scale, 4) for v in c["lighting"]["tint_rgb"]]
     soft_shadow = bool(c["lighting"].get("soft_shadow", False))
@@ -713,7 +714,7 @@ def build_mjcf(cfg=None):
     <global offwidth="1280" offheight="960"/>
     <headlight active="1" ambient="{_fmt(lp['ambient'])}" diffuse="0 0 0" specular="0 0 0"/>
     <quality shadowsize="{max(int(lp['shadow_size']), 4096)}" offsamples="4"/>
-    <map znear="0.01" zfar="14.0" shadowclip="0.60"/>
+    <map znear="0.01" zfar="14.0" shadowclip="{shadow_clip:.2f}"/>
   </visual>
 
   <asset>

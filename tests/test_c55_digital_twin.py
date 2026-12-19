@@ -537,7 +537,7 @@ class C55DigitalTwinTests(unittest.TestCase):
                 self.assertLess(over_ratio, 0.05, f"pitch={pitch} {smode} overexposed: {over_ratio*100:.2f}%")
 
     def test_13_arm_shadow_modes_tabletop_and_block_top(self):
-        """arm_shadow_mode none / realistic / harsh_overhead produce distinct, quantifiable Lab L arm shadows at (250,0,110)."""
+        """Overhead ceiling lamp (az~12, el~79.5, H~2.5m): standby shadow, (160,0,135) clearing, and hover-over-block top shadow."""
         import cv2
 
         def _cap_bgr():
@@ -545,25 +545,30 @@ class C55DigitalTwinTests(unittest.TestCase):
             rgb = np.asarray(PILImage.open(io.BytesIO(base64.b64decode(cap["frame_png_b64"]))).convert("RGB"), dtype=np.uint8)
             return rgb[:, :, ::-1].copy()
 
-        # Verify default arm_shadow_mode is "realistic"
+        # Verify default arm_shadow_mode is "realistic" and steep near-overhead geometry (~2.5 m)
         _, res_def = _http_post_json(
             self.base_url,
             "/api/scene/c55_random_pick",
             {"seed": 2026, "camera_pitch_deg": 31.0, "empty_table": True},
         )
         self.assertEqual(res_def["spawn"]["arm_shadow_mode"], "realistic")
+        lt_def = res_def["scene_config"]["lighting"]
+        self.assertGreaterEqual(float(lt_def["elevation_deg"]), 75.0)
+        self.assertGreaterEqual(float(lt_def.get("light_dist", 0.0)), 2.0)
 
-        # 1. Tabletop pure arm shadow (arm at (250,0,110) vs arm moved away)
+        # 1. Standby (250,0,110) casts clear tabletop shadow, while retract (160,0,135) clears center sweet spot
         table_dL = {}
+        standby_px = {}
+        retract_px = {}
         for smode in ("none", "realistic", "harsh_overhead"):
             _http_post_json(
                 self.base_url,
                 "/api/scene/c55_random_pick",
                 {
                     "seed": 2026,
-                    "camera_pitch_deg": 31.0,
-                    "camera_yaw_deg": 5.5,
-                    "camera_roll_deg": 0.0,
+                    "camera_pitch_deg": 30.31,
+                    "camera_yaw_deg": 5.55,
+                    "camera_roll_deg": 0.15,
                     "lighting": "c55_warm_wood_night",
                     "arm_shadow_mode": smode,
                     "empty_table": True,
@@ -571,57 +576,122 @@ class C55DigitalTwinTests(unittest.TestCase):
             )
             _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 250.0, "y": 0.0, "z": 110.0}, "wait_settle": True})
             b110 = _cap_bgr()
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 160.0, "y": 0.0, "z": 135.0}, "wait_settle": True})
+            bret = _cap_bgr()
             _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 150.0, "y": 50.0, "z": 130.0}, "wait_settle": True})
             baway = _cap_bgr()
-            L110 = cv2.cvtColor(b110, cv2.COLOR_BGR2LAB)[180:460, 260:620, 0].astype(np.float32)
-            Laway = cv2.cvtColor(baway, cv2.COLOR_BGR2LAB)[180:460, 260:620, 0].astype(np.float32)
-            diff = Laway - L110
-            sm = diff > 10.0
-            table_dL[smode] = float(np.median(diff[sm])) if int(sm.sum()) > 200 else 0.0
+
+            L110 = cv2.cvtColor(b110, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
+            Lret = cv2.cvtColor(bret, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
+            Laway = cv2.cvtColor(baway, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
+
+            diff_sr = (Lret - L110)[160:475, 100:560]
+            sm = diff_sr > 10.0
+            standby_px[smode] = int(sm.sum())
+            table_dL[smode] = float(np.median(diff_sr[sm])) if standby_px[smode] > 200 else 0.0
+            # Center sweet-spot residual shadow when retracted to (160,0,135)
+            retract_px[smode] = int(((Laway - Lret)[180:460, 140:520] > 10.0).sum())
 
         self.assertLess(table_dL["none"], 5.0, f"none mode should have no arm shadow, got dL={table_dL['none']:.1f}")
+        self.assertEqual(standby_px["none"], 0)
+        self.assertGreater(standby_px["realistic"], 2500)
         self.assertGreaterEqual(table_dL["realistic"], 20.0, f"realistic tabletop shadow too weak: dL={table_dL['realistic']:.1f}")
         self.assertLessEqual(table_dL["realistic"], 42.0, f"realistic tabletop shadow too dark: dL={table_dL['realistic']:.1f}")
+        self.assertGreater(standby_px["harsh_overhead"], 2500)
         self.assertGreaterEqual(table_dL["harsh_overhead"], 50.0, f"harsh_overhead tabletop shadow too weak: dL={table_dL['harsh_overhead']:.1f}")
         self.assertLessEqual(table_dL["harsh_overhead"], 80.0, f"harsh_overhead tabletop shadow too extreme: dL={table_dL['harsh_overhead']:.1f}")
         self.assertGreater(table_dL["harsh_overhead"], table_dL["realistic"] + 15.0)
+        # Retract (160,0,135) must eliminate center sweet-spot shadow (matching real trial17b b1)
+        self.assertLess(retract_px["realistic"], 200, f"(160,0,135) retract left shadow px={retract_px['realistic']}")
+        self.assertLess(retract_px["harsh_overhead"], 200, f"(160,0,135) harsh retract left shadow px={retract_px['harsh_overhead']}")
 
-        # 2. Block top-face split shadow under harsh_overhead on yellow cube_40(285,-35)
+        # 2. Hover directly above sweet-spot yellow cube_30(280,-10) at Z=20 casts shadow directly onto top face
+        hover_dL = {}
+        hover_frac = {}
+        for smode in ("none", "realistic", "harsh_overhead"):
+            _http_post_json(
+                self.base_url,
+                "/api/scene/c55_random_pick",
+                {
+                    "seed": 300,
+                    "camera_pitch_deg": 30.31,
+                    "camera_yaw_deg": 5.55,
+                    "camera_roll_deg": 0.15,
+                    "lighting": "c55_warm_wood_night",
+                    "arm_shadow_mode": smode,
+                    "block_type": "cube_30",
+                    "color": "#e6c824",
+                    "arm_xy_cmd": [280.0, -10.0],
+                    "yaw_deg": 0.0,
+                },
+            )
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 160.0, "y": 0.0, "z": 135.0}, "wait_settle": True})
+            b_clean = _cap_bgr()
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 280.0, "y": -10.0, "z": 20.0}, "wait_settle": True})
+            b_hover = _cap_bgr()
+            Lc = cv2.cvtColor(b_clean, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
+            Lh = cv2.cvtColor(b_hover, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
+            hc = cv2.cvtColor(b_clean, cv2.COLOR_BGR2HSV)
+            hh = cv2.cvtColor(b_hover, cv2.COLOR_BGR2HSV)
+            bmc = (hc[:, :, 0] >= 20) & (hc[:, :, 0] <= 34) & (hc[:, :, 1] >= 150)
+            bmh = (hh[:, :, 0] >= 16) & (hh[:, :, 0] <= 38) & (hh[:, :, 1] >= 110)
+            top_c = bmc & (Lc >= np.percentile(Lc[bmc], 45))
+            vis = top_c & bmh
+            self.assertGreater(int(vis.sum()), 1500)
+            tdiff = Lc[vis] - Lh[vis]
+            sm_top = tdiff > 10.0
+            hover_frac[smode] = float(sm_top.mean())
+            hover_dL[smode] = float(np.median(tdiff[sm_top])) if int(sm_top.sum()) > 50 else 0.0
+
+        self.assertLess(hover_frac["none"], 0.05, f"none hover should not shadow top face: frac={hover_frac['none']:.2f}")
+        self.assertGreaterEqual(hover_frac["realistic"], 0.35, f"realistic hover shadow missed block top: frac={hover_frac['realistic']:.2f}")
+        self.assertGreaterEqual(hover_dL["realistic"], 20.0)
+        self.assertLessEqual(hover_dL["realistic"], 48.0)
+        self.assertGreaterEqual(hover_frac["harsh_overhead"], 0.35, f"harsh hover shadow missed block top: frac={hover_frac['harsh_overhead']:.2f}")
+        self.assertGreaterEqual(hover_dL["harsh_overhead"], 50.0)
+        self.assertLessEqual(hover_dL["harsh_overhead"], 85.0)
+        self.assertGreater(hover_dL["harsh_overhead"], hover_dL["realistic"] + 20.0)
+
+        # 3. Also verify hover over blue flat_40x40x20(260,0) at Z=20 covers top face directly underneath
         _http_post_json(
             self.base_url,
             "/api/scene/c55_random_pick",
             {
-                "seed": 300,
-                "camera_pitch_deg": 31.0,
-                "camera_yaw_deg": 5.5,
-                "camera_roll_deg": 0.0,
+                "seed": 301,
+                "camera_pitch_deg": 30.31,
+                "camera_yaw_deg": 5.55,
+                "camera_roll_deg": 0.15,
                 "lighting": "c55_warm_wood_night",
-                "arm_shadow_mode": "harsh_overhead",
-                "block_type": "cube_40",
-                "color": "#e8c838",
-                "arm_xy_cmd": [285.0, -35.0],
+                "arm_shadow_mode": "realistic",
+                "block_type": "flat_40x40x20",
+                "color": "#2b6cb0",
+                "arm_xy_cmd": [260.0, 0.0],
                 "yaw_deg": 0.0,
             },
         )
-        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 250.0, "y": 0.0, "z": 110.0}, "wait_settle": True})
-        b_h = _cap_bgr()
-        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 150.0, "y": 50.0, "z": 130.0}, "wait_settle": True})
-        b_a = _cap_bgr()
-        Lh = cv2.cvtColor(b_h, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
-        La = cv2.cvtColor(b_a, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
-        hsv_a = cv2.cvtColor(b_a, cv2.COLOR_BGR2HSV)
-        ym = (hsv_a[:, :, 0] >= 18) & (hsv_a[:, :, 0] <= 36) & (hsv_a[:, :, 1] >= 80)
-        top_m = ym & (La >= np.percentile(La[ym], 55))
-        tdiff = La[top_m] - Lh[top_m]
-        sm_top = tdiff > 15.0
-        self.assertGreater(float(sm_top.mean()), 0.15, "harsh_overhead arm shadow must cover significant fraction of cube_40 top face")
-        dL_top = float(np.median(tdiff[sm_top]))
-        self.assertGreaterEqual(dL_top, 50.0, f"harsh_overhead block top Lab L drop too small: {dL_top:.1f}")
-        self.assertLessEqual(dL_top, 80.0, f"harsh_overhead block top Lab L drop too large: {dL_top:.1f}")
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 160.0, "y": 0.0, "z": 135.0}, "wait_settle": True})
+        bb_c = _cap_bgr()
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 260.0, "y": 0.0, "z": 20.0}, "wait_settle": True})
+        bb_h = _cap_bgr()
+        Lbc = cv2.cvtColor(bb_c, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
+        Lbh = cv2.cvtColor(bb_h, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
+        hbc = cv2.cvtColor(bb_c, cv2.COLOR_BGR2HSV)
+        hbh = cv2.cvtColor(bb_h, cv2.COLOR_BGR2HSV)
+        bmc_b = (hbc[:, :, 0] >= 95) & (hbc[:, :, 0] <= 125) & (hbc[:, :, 1] >= 70)
+        bmh_b = (hbh[:, :, 0] >= 90) & (hbh[:, :, 0] <= 130) & (hbh[:, :, 1] >= 45)
+        vis_b = bmc_b & (Lbc >= np.percentile(Lbc[bmc_b], 45)) & bmh_b
+        tdiff_b = Lbc[vis_b] - Lbh[vis_b]
+        sm_b = tdiff_b > 10.0
+        self.assertGreaterEqual(float(sm_b.mean()), 0.40, f"blue flat block hover shadow coverage too low: {float(sm_b.mean()):.2f}")
+        self.assertGreaterEqual(float(np.median(tdiff_b[sm_b])), 18.0)
 
-        # 3. Verify DASE7506 default lighting remains unchanged (no ambient_direct override)
-        lp_l1 = model_builder.light_params_from_config(scene_presets.get_preset("bench_l1_arm_pick")["lighting"])
-        self.assertGreaterEqual(lp_l1["ambient"][0], 0.36)
+        # 4. Verify DASE7506 L1-L6 default lighting remains 100% unchanged (no ambient_direct / light_dist)
+        for task in scene_presets.BENCHMARK_TASKS:
+            lt_b = scene_presets.get_preset(task)["lighting"]
+            self.assertNotIn("ambient_direct", lt_b)
+            self.assertNotIn("light_dist", lt_b)
+            lp_b = model_builder.light_params_from_config(lt_b)
+            self.assertGreaterEqual(lp_b["ambient"][0], 0.36)
 
 
 if __name__ == "__main__":
