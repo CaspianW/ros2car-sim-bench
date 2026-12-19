@@ -407,12 +407,13 @@ class C55DigitalTwinTests(unittest.TestCase):
             self.assertEqual(res["blocks"], [])
             self.assertEqual(res["c55_pick_truth"]["verdict"], "EMPTY_TABLE")
 
-        # 2. All 4 real-tested block types spawn cleanly in sweet spot with stationary car & deterministic seed
+        # 2. Exact 4 real-owned block types spawn cleanly in sweet spot with stationary car & deterministic seed
+        self.assertEqual(set(scene_presets.C55_BLOCK_POOL.keys()), {"cube_30", "cube_40", "cube_50", "flat_40x40x20"})
         for btype, expected_sz in (
             ("cube_30", [30.0, 30.0, 30.0]),
+            ("cube_40", [40.0, 40.0, 40.0]),
+            ("cube_50", [50.0, 50.0, 50.0]),
             ("flat_40x40x20", [40.0, 40.0, 20.0]),
-            ("short_30x30x18", [30.0, 30.0, 18.0]),
-            ("rect_46x31x26", [46.0, 31.0, 26.0]),
         ):
             st1, r1 = _http_post_json(
                 self.base_url,
@@ -442,35 +443,40 @@ class C55DigitalTwinTests(unittest.TestCase):
             self.assertEqual((car["x"], car["y"], car["yaw_deg"]), (0.0, 0.0, 0.0))
 
     def test_11_c55_pick_truth_regular_lifted_and_ultrashort_centered(self):
-        """GET /api/eval/c55_pick_truth accurately distinguishes LIFTED_OK vs ULTRA_SHORT_CENTERED_OK."""
-        # A. Regular cube_30 lifted >= 25mm -> LIFTED_OK
+        """GET /api/eval/c55_pick_truth verifies cube_30/cube_40/cube_50 LIFTED_OK and flat_40x40x20 ULTRA_SHORT_CENTERED_OK."""
+        # A. Regular cube_30, cube_40, cube_50 lifted >= 25mm -> LIFTED_OK without camera/retract conflict
+        for idx, (btype, x_cmd, y_cmd, byaw, z_press) in enumerate((
+            ("cube_30", 278.0, 12.0, 18.0, -19.0),
+            ("cube_40", 282.0, -8.0, -15.0, -10.0),
+            ("cube_50", 285.0, 6.0, 25.0, 0.0),
+        )):
+            _http_post_json(
+                self.base_url,
+                "/api/scene/c55_random_pick",
+                {"seed": 801 + idx, "camera_pitch_deg": 27.5, "block_type": btype, "arm_xy_cmd": [x_cmd, y_cmd], "yaw_deg": byaw},
+            )
+            _http_post_json(self.base_url, "/api/scene/config", {"noise": {"arm_y_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}})
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": x_cmd, "y": y_cmd, "z": 65.0}, "wait_settle": True})
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "pump", "payload": {"on": True}, "wait_settle": True})
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": x_cmd, "y": y_cmd, "z": z_press}, "wait_settle": True})
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": x_cmd, "y": y_cmd, "z": z_press}, "wait_settle": True})
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": x_cmd, "y": y_cmd, "z": 90.0}, "wait_settle": True})
+
+            st_t1, tr1 = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
+            self.assertEqual(st_t1, 200)
+            self.assertTrue(tr1["has_block"])
+            self.assertFalse(tr1["is_ultra_short"])
+            self.assertTrue(tr1["attached"], f"{btype} should seal and lift: {tr1}")
+            self.assertTrue(tr1["lifted_25mm"], f"{btype} should lift >=25mm: {tr1}")
+            self.assertGreaterEqual(float(tr1["lifted_mm"]), 25.0)
+            self.assertLess(float(tr1["cup_xy_error_mm"]), 4.0)
+            self.assertEqual(tr1["verdict"], "LIFTED_OK")
+
+        # B. Ultra-short flat_40x40x20 centered at Z=-20 without edge overhang -> ULTRA_SHORT_CENTERED_OK
         _http_post_json(
             self.base_url,
             "/api/scene/c55_random_pick",
-            {"seed": 801, "camera_pitch_deg": 27.5, "block_type": "cube_30", "arm_xy_cmd": [278.0, 12.0], "yaw_deg": 18.0},
-        )
-        _http_post_json(self.base_url, "/api/scene/config", {"noise": {"arm_y_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}})
-        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 278.0, "y": 12.0, "z": 45.0}, "wait_settle": True})
-        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "pump", "payload": {"on": True}, "wait_settle": True})
-        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 278.0, "y": 12.0, "z": -19.0}, "wait_settle": True})
-        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 278.0, "y": 12.0, "z": -19.0}, "wait_settle": True})
-        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 278.0, "y": 12.0, "z": 80.0}, "wait_settle": True})
-
-        st_t1, tr1 = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
-        self.assertEqual(st_t1, 200)
-        self.assertTrue(tr1["has_block"])
-        self.assertFalse(tr1["is_ultra_short"])
-        self.assertTrue(tr1["attached"])
-        self.assertTrue(tr1["lifted_25mm"])
-        self.assertGreaterEqual(float(tr1["lifted_mm"]), 25.0)
-        self.assertLess(float(tr1["cup_xy_error_mm"]), 4.0)
-        self.assertEqual(tr1["verdict"], "LIFTED_OK")
-
-        # B. Ultra-short short_30x30x18 centered at Z=-20 without edge overhang -> ULTRA_SHORT_CENTERED_OK
-        _http_post_json(
-            self.base_url,
-            "/api/scene/c55_random_pick",
-            {"seed": 802, "camera_pitch_deg": 28.5, "block_type": "short_30x30x18", "arm_xy_cmd": [275.0, -10.0], "yaw_deg": -20.0},
+            {"seed": 810, "camera_pitch_deg": 28.5, "block_type": "flat_40x40x20", "arm_xy_cmd": [275.0, -10.0], "yaw_deg": -20.0},
         )
         _http_post_json(self.base_url, "/api/scene/config", {"noise": {"arm_y_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}})
         _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 275.0, "y": -10.0, "z": 30.0}, "wait_settle": True})

@@ -170,29 +170,29 @@ C55_BLOCK_POOL = {
         "mass": 0.035,
         "roughness": 0.56,
     },
+    "cube_40": {
+        "block_type": "cube_40",
+        "size_mm": [40.0, 40.0, 40.0],
+        "colors": ("#d83428", "#2f9e44", "#2b6cb0", "#e69f24"),
+        "is_ultra_short": False,
+        "mass": 0.060,
+        "roughness": 0.56,
+    },
+    "cube_50": {
+        "block_type": "cube_50",
+        "size_mm": [50.0, 50.0, 50.0],
+        "colors": ("#d83428", "#2f9e44", "#2b6cb0", "#e69f24"),
+        "is_ultra_short": False,
+        "mass": 0.095,
+        "roughness": 0.58,
+    },
     "flat_40x40x20": {
         "block_type": "flat_40x40x20",
         "size_mm": [40.0, 40.0, 20.0],
-        "colors": ("#2b8a9e", "#2b6cb0", "#2299aa"),
+        "colors": ("#2b8a9e", "#2b6cb0", "#e8b923", "#e68a24"),
         "is_ultra_short": True,
         "mass": 0.042,
         "roughness": 0.52,
-    },
-    "short_30x30x18": {
-        "block_type": "short_30x30x18",
-        "size_mm": [30.0, 30.0, 18.0],
-        "colors": ("#e8b923", "#e68a24", "#e6c438"),
-        "is_ultra_short": True,
-        "mass": 0.025,
-        "roughness": 0.50,
-    },
-    "rect_46x31x26": {
-        "block_type": "rect_46x31x26",
-        "size_mm": [46.0, 31.0, 26.0],
-        "colors": ("#d83428", "#2f9e44", "#2b6cb0", "#e69f24"),
-        "is_ultra_short": False,
-        "mass": 0.048,
-        "roughness": 0.54,
     },
 }
 
@@ -1842,7 +1842,7 @@ def build_c55_random_pick_config(params=None):
       - `lighting`: "c55_warm_wood_night" | "c55_bright_daylight_wood" | "c55_dim_wood" | "random" | dict
       - `empty_table`: True -> `blocks=[]` (clean wood tabletop for calibrate_probe.sh --force)
       - Single sweet-spot random block (`X in [245, 315], Y in [-60, 60], hypot(X, Y) <= 315`, `yaw_deg in [-45, +45]`)
-        from `C55_BLOCK_POOL` (`cube_30`, `flat_40x40x20`, `short_30x30x18`, `rect_46x31x26`).
+        from `C55_BLOCK_POOL` (`cube_30`, `cube_40`, `cube_50`, `flat_40x40x20`).
     """
     p = params if isinstance(params, dict) else {}
     seed = int(p.get("seed", 2026))
