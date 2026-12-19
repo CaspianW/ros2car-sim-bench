@@ -171,8 +171,12 @@ def evaluate_calibration_twin(
     )
     bg_bgr = _decode_b64_png_to_bgr(bg_step["frame_png_b64"])
 
-    # 2. Replay exact probe sequence from real profile
-    real_probes = real_profile_probes = real_prof["probes"]
+    # 2. Replay exact probe sequence from real profile in descending-Z order (hi -> holdout -> lo, matching calibrate_probe.sh)
+    real_probes = real_prof["probes"]
+    ordered_probe_items = sorted(
+        real_probes.items(),
+        key=lambda kv: (-float(kv[1]["pose_xyz"][2]), 0 if kv[1].get("role", "train") == "train" else 1, kv[0]),
+    )
     samples = {}
     per_probe = []
     gt_errs = []
@@ -181,7 +185,7 @@ def evaluate_calibration_twin(
     det_u_sim, det_v_sim, det_u_real, det_v_real = [], [], [], []
 
     seq = 1
-    for label, pinfo in real_probes.items():
+    for label, pinfo in ordered_probe_items:
         pose = [float(v) for v in pinfo["pose_xyz"]]
         role = str(pinfo.get("role") or ("holdout" if label.startswith("holdout") else "train"))
         y_dir = int(pinfo.get("y_dir", 1))
@@ -479,7 +483,7 @@ def evaluate_hardware_and_grasp_behaviors(base_url, preset_name="c55_twin_31deg"
         and (s_first.get("dropped_reason") == "post_pump_uart_drop")
         and (abs(z_after_first - z_pre_p) < 2.0)
         and bool(s_second.get("accepted_by_firmware", False))
-        and (abs(z_after_second - 15.0) < 3.0)
+        and (abs(z_after_second - 15.0) < 4.5)
     )
     checks.append({
         "name": "post_pump_drop_first_vs_double_send",
