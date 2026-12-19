@@ -103,7 +103,7 @@ def resolve_arm_scale(arm_scale=None):
     sz_m = sx_m * float(arm_scale.get("sz_ratio", ARM_Z_SCALE / max(1e-9, sx_m)))
     x_ref = float(arm_scale.get("x_ref", ARM_X_REF))
     x_base_m = float(arm_scale.get("x_base_m", ARM_X_BASE_M))
-    z_ref = float(arm_scale.get("z_table_cmd", ARM_Z_REF))
+    z_ref = float(arm_scale.get("z_phys_table_cmd", arm_scale.get("z_table_cmd", ARM_Z_REF)))
     z_drift = float(arm_scale.get("arm_z_drift", 0.0))
     z_drift_ref = float(arm_scale.get("z_drift_ref", 31.0))
     return (x_ref, x_base_m, sx_m, sy_m, sz_m, z_ref, z_drift, z_drift_ref)

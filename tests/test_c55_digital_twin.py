@@ -80,8 +80,16 @@ class C55DigitalTwinTests(unittest.TestCase):
             self.assertGreater(float(cfg.get("camera_yaw_deg", 0.0)), 3.0)
             self.assertIsInstance(cfg.get("camera_intrinsics"), dict)
             self.assertIsInstance(cfg["car"].get("arm_scale"), dict)
-            self.assertEqual(float(cfg["car"]["arm_scale"]["z_table_cmd"]), -22.0)
+            asc = cfg["car"]["arm_scale"]
+            self.assertAlmostEqual(float(asc["sx_mm_per_unit"]), 0.567, places=3)
+            self.assertAlmostEqual(float(asc["sy_ratio"]), 1.665, places=3)
+            self.assertAlmostEqual(float(asc["sz_ratio"]), 1.863, places=3)
+            self.assertEqual(float(asc["z_table_cmd"]), -22.0)
+            self.assertAlmostEqual(float(cfg["car"].get("nut_to_cup_mm")), 12.1, places=2)
+            self.assertAlmostEqual(float(cfg["noise"].get("arm_z_backlash_mm")), 5.5, places=2)
+            self.assertAlmostEqual(float(cfg["noise"].get("arm_y_backlash_mm")), 2.8, places=2)
             self.assertTrue(bool((cfg.get("firmware") or {}).get("enabled")))
+            self.assertTrue(bool((cfg.get("firmware") or {}).get("post_pump_drop_first_move")))
 
             # Move arm to mid-workspace Y=0: positive c55 camera_yaw_deg shifts nut u right of center (>345 px)
             st_s, step = _http_post_json(
@@ -96,7 +104,7 @@ class C55DigitalTwinTests(unittest.TestCase):
             self.assertIsNotNone(nut_uv)
             self.assertIsNotNone(cup_uv)
             self.assertGreater(nut_uv[0], 345.0, f"{pname} positive yaw should shift Y=0 right of 320px: {nut_uv}")
-            self.assertGreater(cup_uv[1], nut_uv[1] + 20.0, f"cup mouth must project below nut bottom: cup={cup_uv} nut={nut_uv}")
+            self.assertGreater(cup_uv[1], nut_uv[1] + 15.0, f"cup mouth must project below nut bottom: cup={cup_uv} nut={nut_uv}")
 
     def test_02_firmware_z_floor_and_radial_silent_drop(self):
         """STM32 firmware silently drops Z < -20, R_xy > 345, and low-Z R_xy > 334 without moving arm."""
@@ -189,8 +197,8 @@ class C55DigitalTwinTests(unittest.TestCase):
             _, st0 = _http_get_json(self.base_url, "/api/state")
             asc = st0["scene_config"]["car"]["arm_scale"]
             lx, ly, _ = model_builder.arm_cmd_to_local_m([x_cmd, 0.0, 0.0], arm_scale=asc)
-            _, _, _, _, sz_m, z_tab, _, _ = model_builder.resolve_arm_scale(asc)
-            z_press = max(-19.5, z_tab + (h_mm / 1000.0) / sz_m - 6.0)
+            _, _, _, _, sz_m, z_phys, _, _ = model_builder.resolve_arm_scale(asc)
+            z_press = max(-19.5, z_phys + (h_mm / 1000.0) / sz_m - 5.5)
             _http_post_json(
                 self.base_url,
                 "/api/scene/config",
@@ -201,28 +209,27 @@ class C55DigitalTwinTests(unittest.TestCase):
             )
             _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": x_cmd, "y": 0.0, "z": 45.0}, "wait_settle": True})
             _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "pump", "payload": {"on": True}, "wait_settle": True})
+            # Double-send after pump toggle (default post_pump_drop_first_move=True drops 1st, 2nd executes)
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": x_cmd, "y": 0.0, "z": z_press}, "wait_settle": True})
             _, press_s = _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": x_cmd, "y": 0.0, "z": z_press}, "wait_settle": True})
             _, lift_s = _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": x_cmd, "y": 0.0, "z": 85.0}, "wait_settle": True})
             return press_s, lift_s
 
-        p_sweet, l_sweet = _attempt_pick(280.0, h_mm=35.0, size_xy_mm=36.0)
+        p_sweet, l_sweet = _attempt_pick(280.0, h_mm=30.0, size_xy_mm=34.0)
         self.assertFalse(p_sweet["near_deadzone_active"])
         self.assertEqual(l_sweet["attached_block"], "ab_blk")
 
-        p_near, l_near = _attempt_pick(212.0, h_mm=25.0, size_xy_mm=30.0)
+        p_near, l_near = _attempt_pick(212.0, h_mm=26.0, size_xy_mm=30.0)
         self.assertTrue(p_near["near_deadzone_active"])
         self.assertIsNone(l_near["attached_block"])
 
     def test_05_post_pump_uart_drop_and_double_send(self):
-        """With post_pump_drop_first_move=True, 1st move after pump toggle drops, 2nd identical move succeeds."""
+        """Default c55_twin has post_pump_drop_first_move=True: 1st move after pump toggle drops, 2nd succeeds."""
         _http_post_json(self.base_url, "/api/scene/preset", {"preset": "c55_twin_31deg", "seed": 2026})
         _http_post_json(
             self.base_url,
             "/api/scene/config",
-            {
-                "firmware": {"enabled": True, "post_pump_drop_first_move": True},
-                "noise": {"arm_y_backlash_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0},
-            },
+            {"noise": {"arm_y_backlash_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}},
         )
         _, s0 = _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 260.0, "y": 0.0, "z": 50.0}, "wait_settle": True})
         self.assertTrue(s0["accepted_by_firmware"])
@@ -324,6 +331,166 @@ class C55DigitalTwinTests(unittest.TestCase):
             cfg = scene_presets.load_config_file(SIM_DIR / "configs" / fname)
             self.assertFalse(bool((cfg.get("firmware") or {}).get("enabled", False)), f"{fname} must keep firmware OFF")
             self.assertIsNone((cfg.get("car") or {}).get("arm_scale"), f"{fname} must keep default arm_scale=None")
+
+    def test_09_z_backlash_5p5mm_and_contact_z_window(self):
+        """arm_z_backlash_mm=5.5 reproduces ~5-6 au Z hysteresis; 30mm block contacts in [-18, -12], 20mm hits Z=-20."""
+        _http_post_json(self.base_url, "/api/scene/preset", {"preset": "c55_twin_31deg", "seed": 2026})
+        _http_post_json(
+            self.base_url,
+            "/api/scene/config",
+            {"noise": {"arm_y_backlash_mm": 0.0, "arm_z_backlash_mm": 5.5, "arm_zero_drift_mm": 0.0}},
+        )
+
+        # Descend 60 -> 10 vs ascend -18 -> 10: Z hysteresis should be ~5.2 au (~5.5 mm / 1.056 mm/u)
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 265.0, "y": 0.0, "z": 60.0}, "wait_settle": True})
+        _, s_desc = _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 265.0, "y": 0.0, "z": 10.0}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 265.0, "y": 0.0, "z": -18.0}, "wait_settle": True})
+        _, s_asc = _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 265.0, "y": 0.0, "z": 10.0}, "wait_settle": True})
+        z_hyst_u = float(s_desc["sim_pose_xyz"][2]) - float(s_asc["sim_pose_xyz"][2])
+        self.assertGreater(z_hyst_u, 4.0, f"expected >=4.0u Z backlash split with 5.5mm lash, got {z_hyst_u:.2f}u")
+        self.assertLess(z_hyst_u, 7.0, f"unexpectedly large Z backlash split: {z_hyst_u:.2f}u")
+
+        # Verify 30mm block descending contact_z lies inside [-18, -12] (with 5.5mm Z backlash active)
+        _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {"seed": 101, "camera_pitch_deg": 31.0, "block_type": "cube_30", "arm_xy_cmd": [280.0, 0.0], "yaw_deg": 0.0},
+        )
+        _http_post_json(self.base_url, "/api/scene/config", {"noise": {"arm_y_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 280.0, "y": 0.0, "z": 40.0}, "wait_settle": True})
+        contact_z = None
+        for z_try in (-8.0, -10.0, -12.0, -14.0, -16.0, -18.0, -20.0):
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 280.0, "y": 0.0, "z": z_try}, "wait_settle": True})
+            _, tr = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
+            if float(tr["cup_z_above_top_mm"]) <= 1.0:
+                contact_z = z_try
+                break
+        self.assertIsNotNone(contact_z, "30mm block must be contacted during descent")
+        self.assertGreaterEqual(contact_z, -18.0)
+        self.assertLessEqual(contact_z, -12.0, f"expected 30mm block contact_z in [-18, -12], got {contact_z}")
+
+        # Verify 20mm ultra-short block hits Z=-20 floor limit without sealing
+        _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {"seed": 102, "camera_pitch_deg": 31.0, "block_type": "flat_40x40x20", "arm_xy_cmd": [280.0, 0.0], "yaw_deg": 0.0},
+        )
+        _http_post_json(self.base_url, "/api/scene/config", {"noise": {"arm_y_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 280.0, "y": 0.0, "z": 35.0}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "pump", "payload": {"on": True}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 280.0, "y": 0.0, "z": -20.0}, "wait_settle": True})
+        _, s_floor = _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 280.0, "y": 0.0, "z": -20.0}, "wait_settle": True})
+        self.assertTrue(s_floor["accepted_by_firmware"])
+        self.assertIsNone(s_floor["attached_block"], "20mm ultra-short block should hit Z=-20 floor without sealing")
+        _, s_below = _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 280.0, "y": 0.0, "z": -22.0}, "wait_settle": True})
+        self.assertFalse(s_below["accepted_by_firmware"])
+        self.assertEqual(s_below["dropped_reason"], "z_floor_stop")
+
+    def test_10_multi_pitch_20_to_35_empty_table_and_random_single_block(self):
+        """POST /api/scene/c55_random_pick supports arbitrary pitches [18,38] incl. 27-29deg, empty table, lighting & 4 block types."""
+        # 1. Multi-pitch empty-table mode for re-calibration across 20, 23, 27, 29, 31, 35 deg + 3 lighting presets
+        lights = ("c55_warm_wood_night", "c55_bright_daylight_wood", "c55_dim_wood")
+        for idx, pitch in enumerate((20.0, 23.0, 27.0, 29.0, 31.0, 35.0)):
+            st, res = _http_post_json(
+                self.base_url,
+                "/api/scene/c55_random_pick",
+                {"seed": 500 + idx, "camera_pitch_deg": pitch, "lighting": lights[idx % len(lights)], "empty_table": True},
+            )
+            self.assertEqual(st, 200)
+            self.assertTrue(res["ok"])
+            cfg = res["scene_config"]
+            self.assertAlmostEqual(float(cfg["camera_pitch_deg"]), pitch, places=2)
+            self.assertGreaterEqual(float(cfg["camera_yaw_deg"]), 4.0)
+            self.assertLessEqual(float(cfg["camera_yaw_deg"]), 7.0)
+            self.assertGreaterEqual(float(cfg["camera_roll_deg"]), -1.0)
+            self.assertLessEqual(float(cfg["camera_roll_deg"]), 1.0)
+            self.assertEqual(res["blocks"], [])
+            self.assertEqual(res["c55_pick_truth"]["verdict"], "EMPTY_TABLE")
+
+        # 2. All 4 real-tested block types spawn cleanly in sweet spot with stationary car & deterministic seed
+        for btype, expected_sz in (
+            ("cube_30", [30.0, 30.0, 30.0]),
+            ("flat_40x40x20", [40.0, 40.0, 20.0]),
+            ("short_30x30x18", [30.0, 30.0, 18.0]),
+            ("rect_46x31x26", [46.0, 31.0, 26.0]),
+        ):
+            st1, r1 = _http_post_json(
+                self.base_url,
+                "/api/scene/c55_random_pick",
+                {"seed": 777, "camera_pitch_deg": 28.0, "block_type": btype},
+            )
+            st2, r2 = _http_post_json(
+                self.base_url,
+                "/api/scene/c55_random_pick",
+                {"seed": 777, "camera_pitch_deg": 28.0, "block_type": btype},
+            )
+            self.assertEqual(st1, 200)
+            self.assertEqual(st2, 200)
+            self.assertEqual(r1["spawn"], r2["spawn"], "same seed must yield bit-identical spawn")
+            sp = r1["spawn"]
+            self.assertEqual(sp["block_size_mm"], expected_sz)
+            sx_cmd, sy_cmd = sp["spawn_arm_xy_cmd"]
+            self.assertGreaterEqual(sx_cmd, 245.0)
+            self.assertLessEqual(sx_cmd, 315.0)
+            self.assertGreaterEqual(sy_cmd, -60.0)
+            self.assertLessEqual(sy_cmd, 60.0)
+            self.assertLessEqual(math.hypot(sx_cmd, sy_cmd), 315.01)
+            self.assertGreaterEqual(sp["block_yaw_deg"], -45.0)
+            self.assertLessEqual(sp["block_yaw_deg"], 45.0)
+            self.assertEqual(len(r1["blocks"]), 1)
+            car = r1["scene_config"]["car"]
+            self.assertEqual((car["x"], car["y"], car["yaw_deg"]), (0.0, 0.0, 0.0))
+
+    def test_11_c55_pick_truth_regular_lifted_and_ultrashort_centered(self):
+        """GET /api/eval/c55_pick_truth accurately distinguishes LIFTED_OK vs ULTRA_SHORT_CENTERED_OK."""
+        # A. Regular cube_30 lifted >= 25mm -> LIFTED_OK
+        _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {"seed": 801, "camera_pitch_deg": 27.5, "block_type": "cube_30", "arm_xy_cmd": [278.0, 12.0], "yaw_deg": 18.0},
+        )
+        _http_post_json(self.base_url, "/api/scene/config", {"noise": {"arm_y_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 278.0, "y": 12.0, "z": 45.0}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "pump", "payload": {"on": True}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 278.0, "y": 12.0, "z": -19.0}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 278.0, "y": 12.0, "z": -19.0}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 278.0, "y": 12.0, "z": 80.0}, "wait_settle": True})
+
+        st_t1, tr1 = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
+        self.assertEqual(st_t1, 200)
+        self.assertTrue(tr1["has_block"])
+        self.assertFalse(tr1["is_ultra_short"])
+        self.assertTrue(tr1["attached"])
+        self.assertTrue(tr1["lifted_25mm"])
+        self.assertGreaterEqual(float(tr1["lifted_mm"]), 25.0)
+        self.assertLess(float(tr1["cup_xy_error_mm"]), 4.0)
+        self.assertEqual(tr1["verdict"], "LIFTED_OK")
+
+        # B. Ultra-short short_30x30x18 centered at Z=-20 without edge overhang -> ULTRA_SHORT_CENTERED_OK
+        _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {"seed": 802, "camera_pitch_deg": 28.5, "block_type": "short_30x30x18", "arm_xy_cmd": [275.0, -10.0], "yaw_deg": -20.0},
+        )
+        _http_post_json(self.base_url, "/api/scene/config", {"noise": {"arm_y_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 275.0, "y": -10.0, "z": 30.0}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 275.0, "y": -10.0, "z": -20.0}, "wait_settle": True})
+
+        st_t2, tr2 = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
+        self.assertEqual(st_t2, 200)
+        self.assertTrue(tr2["has_block"])
+        self.assertTrue(tr2["is_ultra_short"])
+        self.assertTrue(tr2["at_z_floor_stop"])
+        self.assertGreaterEqual(float(tr2["cup_top_coverage"]), 0.99)
+        self.assertGreaterEqual(float(tr2["edge_clearance_mm"]), 0.0)
+        self.assertLess(float(tr2["cup_xy_error_mm"]), 3.5)
+        self.assertTrue(tr2["ultra_short_centered_ok"])
+        self.assertEqual(tr2["verdict"], "ULTRA_SHORT_CENTERED_OK")
+
+        # Verify /api/agent/observation still never leaks c55_pick_truth or block coords
+        _, obs = _http_get_json(self.base_url, "/api/agent/observation")
+        self.assertNotIn("c55_pick_truth", obs)
+        self.assertNotIn("blocks", obs)
 
 
 if __name__ == "__main__":

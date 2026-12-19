@@ -75,8 +75,10 @@ from model_builder import (  # noqa: E402
 )
 from scene_presets import (  # noqa: E402
     BENCHMARK_TASKS,
+    C55_BLOCK_POOL,
     DEFAULT_EVAL_RULES,
     PRESETS,
+    build_c55_random_pick_config,
     generate_batch_blocks,
     get_preset,
     load_config_file,
@@ -704,6 +706,8 @@ class SimEngine:
         # Shadow dual-dispatch replay/comparison history (guarded by self._lock)
         self._shadow_history = []
         self._shadow_seq = 0
+        self._c55_spawn_meta = None
+        self._c55_pick_truth = {"ok": True, "has_block": False}
 
     def start(self):
         """Start engine on a background thread (used by unit tests and programmatic callers)."""
@@ -1367,6 +1371,28 @@ class SimEngine:
             raise ValueError(res_box["error"])
         return self.get_state()
 
+    def setup_c55_random_pick(self, params=None):
+        """Generate & load a reproducible c55 multi-pitch empty-table or sweet-spot single-block pick scene."""
+        evt = threading.Event()
+        res_box = {}
+        self._enqueue_cmd("c55_random_pick", (copy.deepcopy(params or {}), res_box), evt)
+        evt.wait(timeout=8.0)
+        if "error" in res_box:
+            raise ValueError(res_box["error"])
+        st = self.get_state()
+        return {
+            "ok": True,
+            "spawn": copy.deepcopy(res_box.get("spawn_meta") or {}),
+            "scene_config": st.get("scene_config", {}),
+            "blocks": st.get("blocks", []),
+            "c55_pick_truth": st.get("c55_pick_truth", {}),
+        }
+
+    def get_c55_pick_truth(self):
+        """Return read-only ground-truth verification metrics for c55 single-block pick & ultra-short alignment."""
+        with self._lock:
+            return copy.deepcopy(self._c55_pick_truth)
+
     def reset_scene(self, seed=None):
         evt = threading.Event()
         res_box = {}
@@ -2002,7 +2028,27 @@ class SimEngine:
                         new_cfg = get_preset(preset_name, seed=self._seed)
                         self._base_scene_config = copy.deepcopy(new_cfg)
                         self._scene_config = copy.deepcopy(new_cfg)
+                        with self._lock:
+                            self._c55_spawn_meta = None
                         self._init_context(ctx, new_cfg, reset_pose=True, reset_episode=True)
+                        force_render = True
+                    except Exception as exc:
+                        res_box["error"] = str(exc)
+                    if evt is not None:
+                        post_render_evts.append(evt)
+
+                elif kind == "c55_random_pick":
+                    params, res_box = payload
+                    try:
+                        new_cfg, spawn_meta = build_c55_random_pick_config(params)
+                        self._seed = int(new_cfg.get("seed", self._seed))
+                        self._rng = np.random.default_rng(self._seed)
+                        self._base_scene_config = copy.deepcopy(new_cfg)
+                        self._scene_config = copy.deepcopy(new_cfg)
+                        with self._lock:
+                            self._c55_spawn_meta = copy.deepcopy(spawn_meta)
+                        self._init_context(ctx, new_cfg, reset_pose=True, reset_episode=True)
+                        res_box["spawn_meta"] = spawn_meta
                         force_render = True
                     except Exception as exc:
                         res_box["error"] = str(exc)
@@ -3301,6 +3347,106 @@ class SimEngine:
             "cup_seal_candidate": best_cov_blk,
         }
 
+    def _compute_c55_pick_truth(self, ctx):
+        """Read-only ground-truth verification metrics for c55 single-block pick & ultra-short alignment."""
+        data = ctx["data"]
+        blocks = ctx.get("blocks") or []
+        with self._lock:
+            spawn_meta = copy.deepcopy(self._c55_spawn_meta)
+        p_cup = data.site_xpos[ctx["cup_site_id"]]
+        cup_world = [round(float(p_cup[0]), 5), round(float(p_cup[1]), 5), round(float(p_cup[2]), 5)]
+        arm_cmd_z = float((ctx.get("arm_cmd_xyz") or [250.0, 0.0, 130.0])[2])
+        fw_cfg = ctx["cfg"].get("firmware") or {}
+        z_floor = fw_cfg.get("z_floor_stop_cmd")
+        at_z_floor = bool(z_floor is not None and arm_cmd_z <= float(z_floor) + 0.5)
+
+        if not blocks:
+            return {
+                "ok": True,
+                "has_block": False,
+                "block_count": 0,
+                "cup_mouth_world_m": cup_world,
+                "arm_cmd_xyz": [round(float(v), 2) for v in ctx["arm_cmd_xyz"]],
+                "at_z_floor_stop": at_z_floor,
+                "camera_pitch_deg": float(ctx["cfg"].get("camera_pitch_deg", 30.0)),
+                "camera_yaw_deg": float(ctx["cfg"].get("camera_yaw_deg", 0.0)),
+                "camera_roll_deg": float(ctx["cfg"].get("camera_roll_deg", 0.0)),
+                "spawn_meta": spawn_meta,
+                "verdict": "EMPTY_TABLE",
+            }
+
+        b = blocks[0]
+        bid = b["body_id"]
+        p_blk = data.xpos[bid]
+        R_blk = data.xmat[bid].reshape(3, 3)
+        quat = data.xquat[bid]
+        _, _, _, half_u, half_v, align, u_idx, v_idx, world_hz = block_upward_face(R_blk, b["size_m"])
+        top_z_m = float(p_blk[2]) + world_hz
+        bottom_z_m = float(p_blk[2]) - world_hz
+        lifted_mm = max(0.0, bottom_z_m * 1000.0)
+        lifted_25mm = bool(lifted_mm >= 25.0)
+        attached = bool(ctx.get("attached_block") == b["name"])
+
+        dx_mm = (float(p_cup[0]) - float(p_blk[0])) * 1000.0
+        dy_mm = (float(p_cup[1]) - float(p_blk[1])) * 1000.0
+        xy_err_mm = math.hypot(dx_mm, dy_mm)
+        loc = R_blk.T @ (p_cup - p_blk)
+        lu = float(loc[u_idx])
+        lv = float(loc[v_idx])
+        car_cfg = ctx["cfg"].get("car") or {}
+        cup_r_m = float(car_cfg.get("cup_lip_radius_mm", CUP_MOUTH_RADIUS_M * 1000.0)) / 1000.0
+        raw_cov = compute_cup_top_coverage(lu, lv, half_u, half_v, radius_m=cup_r_m) if align >= 0.90 else 0.0
+        edge_clear_mm = min(half_u - abs(lu) - cup_r_m, half_v - abs(lv) - cup_r_m) * 1000.0
+
+        h_mm = float(b["size_mm"][2])
+        is_ultra_short = bool(h_mm <= 20.5)
+        max_center_tol_mm = max(4.0, min(half_u, half_v) * 1000.0 - cup_r_m * 1000.0 + 1.0)
+        ultra_short_centered_ok = bool(
+            is_ultra_short
+            and at_z_floor
+            and align >= 0.95
+            and raw_cov >= 0.99
+            and edge_clear_mm >= 0.0
+            and xy_err_mm <= max_center_tol_mm
+        )
+        if lifted_25mm and attached:
+            verdict = "LIFTED_OK"
+        elif ultra_short_centered_ok:
+            verdict = "ULTRA_SHORT_CENTERED_OK"
+        else:
+            verdict = "NOT_YET"
+
+        return {
+            "ok": True,
+            "has_block": True,
+            "block_count": len(blocks),
+            "block_name": b["name"],
+            "block_size_mm": list(b["size_mm"]),
+            "is_ultra_short": is_ultra_short,
+            "block_center_world_m": [round(float(p_blk[0]), 5), round(float(p_blk[1]), 5), round(top_z_m, 5)],
+            "block_top_z_m": round(top_z_m, 5),
+            "block_bottom_z_m": round(bottom_z_m, 5),
+            "block_yaw_deg": round(_quat_to_yaw_deg(quat), 2),
+            "cup_mouth_world_m": cup_world,
+            "cup_offset_world_mm": [round(dx_mm, 2), round(dy_mm, 2)],
+            "cup_offset_block_local_mm": [round(lu * 1000.0, 2), round(lv * 1000.0, 2)],
+            "cup_xy_error_mm": round(xy_err_mm, 2),
+            "cup_z_above_top_mm": round((float(p_cup[2]) - top_z_m) * 1000.0, 2),
+            "lifted_mm": round(lifted_mm, 2),
+            "lifted_25mm": lifted_25mm,
+            "attached": attached,
+            "pump_on": bool(ctx.get("pump_on", False)),
+            "cup_top_coverage": round(raw_cov, 4),
+            "edge_clearance_mm": round(edge_clear_mm, 2),
+            "at_z_floor_stop": at_z_floor,
+            "ultra_short_centered_ok": ultra_short_centered_ok,
+            "camera_pitch_deg": float(ctx["cfg"].get("camera_pitch_deg", 30.0)),
+            "camera_yaw_deg": float(ctx["cfg"].get("camera_yaw_deg", 0.0)),
+            "camera_roll_deg": float(ctx["cfg"].get("camera_roll_deg", 0.0)),
+            "spawn_meta": spawn_meta,
+            "verdict": verdict,
+        }
+
     def _update_perceive_cup(self, ctx, rgb_fp, now, force=False):
         """Optional live CV suction-cup detection (OFF by default to decouple external skills & keep FPS high)."""
         if not self._enable_perceive_overlay:
@@ -3467,6 +3613,7 @@ class SimEngine:
         )
         us_m = self._measure_ultrasonic_m(ctx)
         cup_obs = self._compute_cup_observation(ctx)
+        c55_pick_truth = self._compute_c55_pick_truth(ctx)
         perceive_cup = self._update_perceive_cup(ctx, rgb_fp, now, force=force_perceive)
         sim_time_s = round(float(data.time), 4)
 
@@ -3550,6 +3697,7 @@ class SimEngine:
             "recording": bool(self._recorder.enabled),
             "episode_dir": ep_dir,
             "cup_observation": cup_obs,
+            "c55_pick_truth": c55_pick_truth,
             "perceive_cup": perceive_cup,
             "blocks": blocks_state,
             "targets": targets_state,
@@ -3664,3 +3812,4 @@ class SimEngine:
             self._state = state_snap
             self._agent_obs = agent_obs
             self._eval_status = eval_snap
+            self._c55_pick_truth = c55_pick_truth

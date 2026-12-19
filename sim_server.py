@@ -125,6 +125,11 @@ class SimRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, ev if isinstance(ev, dict) else {})
                 return
 
+            if path == "/api/eval/c55_pick_truth":
+                truth = engine.get_c55_pick_truth()
+                self._send_json(200, truth if isinstance(truth, dict) else {"ok": False})
+                return
+
             if path == "/api/shadow/report":
                 rep = engine.get_shadow_report()
                 self._send_json(200, rep if isinstance(rep, dict) else {"ok": False})
@@ -314,6 +319,11 @@ class SimRequestHandler(BaseHTTPRequestHandler):
                 state = res if isinstance(res, dict) else engine.get_state()
                 cfg = state.get("scene_config", state) if isinstance(state, dict) else {}
                 self._send_json(200, {"ok": True, "seed": state.get("seed"), "scene_config": cfg})
+                return
+
+            if path == "/api/scene/c55_random_pick":
+                res = engine.setup_c55_random_pick(body)
+                self._send_json(200, res if isinstance(res, dict) else {"ok": False})
                 return
 
             if path == "/api/scene/reset":

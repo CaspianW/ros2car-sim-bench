@@ -91,6 +91,18 @@ LIGHTING_PRESETS = {
         "fill_intensity": 0.38,
         "soft_shadow": False,
     },
+    "c55_dim_wood": {
+        "azimuth_deg": 58.0,
+        "elevation_deg": 38.0,
+        "intensity": 0.68,
+        "ambient": 0.14,
+        "tint_rgb": [0.96, 0.94, 0.90],
+        "cast_shadow": True,
+        "shadow_size": 2048,
+        "key_diffuse_scale": 0.22,
+        "fill_intensity": 0.12,
+        "soft_shadow": False,
+    },
 }
 
 DEFAULT_FIRMWARE_CONFIG = {
@@ -128,8 +140,72 @@ C55_FIRMWARE_CONFIG = {
     "near_deadzone_dx_mm": -5.5,
     "near_deadzone_dz_mm": -3.5,
     "near_deadzone_seal_penalty": 0.35,
-    "post_pump_drop_first_move": False,
+    "post_pump_drop_first_move": True,
 }
+
+C55_ARM_SCALE_TRIAL15 = {
+    "sx_mm_per_unit": 0.567,
+    "sy_ratio": 1.665,
+    "sz_ratio": 1.863,
+    "x_ref": 250.0,
+    "x_base_m": 0.185,
+    "z_table_cmd": -22.0,
+    "z_phys_table_cmd": -40.0,
+    "arm_z_drift": 0.0322,
+    "z_drift_ref": 31.0,
+    "x_min_cmd": 100.0,
+    "x_max_cmd": 360.0,
+    "y_min_cmd": -85.0,
+    "y_max_cmd": 85.0,
+    "z_min_cmd": -30.0,
+    "z_max_cmd": 140.0,
+}
+
+C55_BLOCK_POOL = {
+    "cube_30": {
+        "block_type": "cube_30",
+        "size_mm": [30.0, 30.0, 30.0],
+        "colors": ("#d83428", "#2f9e44", "#2b6cb0", "#e69f24"),
+        "is_ultra_short": False,
+        "mass": 0.035,
+        "roughness": 0.56,
+    },
+    "flat_40x40x20": {
+        "block_type": "flat_40x40x20",
+        "size_mm": [40.0, 40.0, 20.0],
+        "colors": ("#2b8a9e", "#2b6cb0", "#2299aa"),
+        "is_ultra_short": True,
+        "mass": 0.042,
+        "roughness": 0.52,
+    },
+    "short_30x30x18": {
+        "block_type": "short_30x30x18",
+        "size_mm": [30.0, 30.0, 18.0],
+        "colors": ("#e8b923", "#e68a24", "#e6c438"),
+        "is_ultra_short": True,
+        "mass": 0.025,
+        "roughness": 0.50,
+    },
+    "rect_46x31x26": {
+        "block_type": "rect_46x31x26",
+        "size_mm": [46.0, 31.0, 26.0],
+        "colors": ("#d83428", "#2f9e44", "#2b6cb0", "#e69f24"),
+        "is_ultra_short": False,
+        "mass": 0.048,
+        "roughness": 0.54,
+    },
+}
+
+C55_COLOR_NAMES = {
+    "red": "#d83428",
+    "green": "#2f9e44",
+    "blue": "#2b6cb0",
+    "yellow": "#e8b923",
+    "orange": "#e68a24",
+    "cyan": "#2b8a9e",
+}
+
+C55_DEFAULT_PITCHES_DEG = (20.0, 23.0, 27.0, 31.0, 35.0)
 
 NUT_STYLES = ("matte_cyl", "metallic_hex")
 
@@ -837,10 +913,10 @@ PRESETS = {
     "c55_twin_31deg": {
         "preset": "c55_twin_31deg",
         "task": "c55_twin_31deg",
-        "camera_pitch_deg": 30.88,
-        "camera_yaw_deg": 4.50,
-        "camera_roll_deg": -0.08,
-        "camera_offset_mm": [28.0, 0.4, -51.6],
+        "camera_pitch_deg": 30.31,
+        "camera_yaw_deg": 5.55,
+        "camera_roll_deg": 0.15,
+        "camera_offset_mm": [29.2, -1.8, -34.7],
         "camera_intrinsics": copy.deepcopy(C55_CAMERA_INTRINSICS),
         "floor": {"color": "#b5895d", "texture": "wood", "reflectance": 0.05, "specular": 0.14},
         "wall": {"color": "#d8ccb8", "x_m": 1.45},
@@ -851,24 +927,9 @@ PRESETS = {
             "yaw_deg": 0.0,
             "arm_xyz": [250.0, 0.0, 130.0],
             "nut_style": "metallic_hex",
-            "nut_to_cup_mm": 14.9,
+            "nut_to_cup_mm": 12.1,
             "cup_lip_radius_mm": 10.0,
-            "arm_scale": {
-                "sx_mm_per_unit": 0.605,
-                "sy_ratio": 1.620,
-                "sz_ratio": 1.690,
-                "x_ref": 250.0,
-                "x_base_m": 0.185,
-                "z_table_cmd": -22.0,
-                "arm_z_drift": 0.032,
-                "z_drift_ref": 31.0,
-                "x_min_cmd": 100.0,
-                "x_max_cmd": 360.0,
-                "y_min_cmd": -85.0,
-                "y_max_cmd": 85.0,
-                "z_min_cmd": -30.0,
-                "z_max_cmd": 140.0,
-            },
+            "arm_scale": copy.deepcopy(C55_ARM_SCALE_TRIAL15),
         },
         "blocks": [],
         "targets": [],
@@ -876,7 +937,7 @@ PRESETS = {
         "noise": {
             **copy.deepcopy(ZERO_NOISE),
             "arm_y_backlash_mm": 2.8,
-            "arm_z_backlash_mm": 1.5,
+            "arm_z_backlash_mm": 5.5,
             "arm_zero_drift_mm": 0.4,
             "strict_suction_seal": True,
             "suction_min_coverage": 0.92,
@@ -887,10 +948,10 @@ PRESETS = {
     "c55_twin_23deg": {
         "preset": "c55_twin_23deg",
         "task": "c55_twin_23deg",
-        "camera_pitch_deg": 23.45,
+        "camera_pitch_deg": 23.26,
         "camera_yaw_deg": 5.55,
         "camera_roll_deg": -0.08,
-        "camera_offset_mm": [25.5, -0.85, -52.2],
+        "camera_offset_mm": [26.8, -1.2, -33.8],
         "camera_intrinsics": copy.deepcopy(C55_CAMERA_INTRINSICS),
         "floor": {"color": "#c99c6b", "texture": "wood", "reflectance": 0.08, "specular": 0.20},
         "wall": {"color": "#e5dfd4", "x_m": 1.45},
@@ -901,23 +962,12 @@ PRESETS = {
             "yaw_deg": 0.0,
             "arm_xyz": [250.0, 0.0, 130.0],
             "nut_style": "metallic_hex",
-            "nut_to_cup_mm": 15.2,
+            "nut_to_cup_mm": 12.1,
             "cup_lip_radius_mm": 10.0,
             "arm_scale": {
-                "sx_mm_per_unit": 0.645,
-                "sy_ratio": 1.525,
-                "sz_ratio": 1.565,
-                "x_ref": 250.0,
-                "x_base_m": 0.185,
-                "z_table_cmd": -22.0,
+                **copy.deepcopy(C55_ARM_SCALE_TRIAL15),
                 "arm_z_drift": 0.0164,
                 "z_drift_ref": 34.0,
-                "x_min_cmd": 100.0,
-                "x_max_cmd": 360.0,
-                "y_min_cmd": -85.0,
-                "y_max_cmd": 85.0,
-                "z_min_cmd": -30.0,
-                "z_max_cmd": 140.0,
             },
         },
         "blocks": [],
@@ -926,7 +976,7 @@ PRESETS = {
         "noise": {
             **copy.deepcopy(ZERO_NOISE),
             "arm_y_backlash_mm": 2.8,
-            "arm_z_backlash_mm": 1.5,
+            "arm_z_backlash_mm": 5.5,
             "arm_zero_drift_mm": 0.4,
             "usb_cam_brightness_bias": 26.0,
             "strict_suction_seal": True,
@@ -1174,6 +1224,7 @@ def normalize_scene_config(cfg=None, base=None):
                     ("x_ref", 100.0, 350.0, 3),
                     ("x_base_m", 0.05, 0.35, 5),
                     ("z_table_cmd", -80.0, 40.0, 3),
+                    ("z_phys_table_cmd", -80.0, 40.0, 3),
                     ("arm_z_drift", -0.5, 0.5, 5),
                     ("z_drift_ref", -40.0, 120.0, 3),
                     ("x_min_cmd", 50.0, 250.0, 2),
@@ -1767,3 +1818,191 @@ def generate_batch_blocks(
         blk["stack_on"] = ""
 
     return _norm_blocks_only(base_blocks + new_blocks)
+
+
+def _c55_arm_xy_to_world_m(x_cmd, y_cmd, z_cmd, arm_scale):
+    """Map c55 arm command `(X, Y, Z)` to car-local/world `(x_m, y_m)` meters (stationary car at origin)."""
+    sx_m = float(arm_scale.get("sx_mm_per_unit", 0.567)) / 1000.0
+    sy_m = sx_m * float(arm_scale.get("sy_ratio", 1.665))
+    x_ref = float(arm_scale.get("x_ref", 250.0))
+    x_base_m = float(arm_scale.get("x_base_m", 0.185))
+    z_drift = float(arm_scale.get("arm_z_drift", 0.0322))
+    z_drift_ref = float(arm_scale.get("z_drift_ref", 31.0))
+    x_m = x_base_m + sx_m * ((float(x_cmd) - x_ref) + z_drift * (float(z_cmd) - z_drift_ref))
+    y_m = sy_m * float(y_cmd)
+    return round(x_m, 4), round(y_m, 4)
+
+
+def build_c55_random_pick_config(params=None):
+    """Build a reproducible c55 digital-twin config for arbitrary pitch + empty-table or sweet-spot single-block pick.
+
+    Supports:
+      - `camera_pitch_deg` in [18.0, 38.0] (or sampled from C55_DEFAULT_PITCHES_DEG)
+      - `camera_yaw_deg` (default seeded in [4.0, 7.0]) & `camera_roll_deg` (default seeded in [-1.0, 1.0])
+      - `lighting`: "c55_warm_wood_night" | "c55_bright_daylight_wood" | "c55_dim_wood" | "random" | dict
+      - `empty_table`: True -> `blocks=[]` (clean wood tabletop for calibrate_probe.sh --force)
+      - Single sweet-spot random block (`X in [245, 315], Y in [-60, 60], hypot(X, Y) <= 315`, `yaw_deg in [-45, +45]`)
+        from `C55_BLOCK_POOL` (`cube_30`, `flat_40x40x20`, `short_30x30x18`, `rect_46x31x26`).
+    """
+    p = params if isinstance(params, dict) else {}
+    seed = int(p.get("seed", 2026))
+    rng = random.Random(seed)
+
+    cfg = copy.deepcopy(PRESETS["c55_twin_31deg"])
+    cfg["seed"] = seed
+
+    # 1. Camera orientation (arbitrary pitch in [18, 38] + realistic small yaw & roll)
+    raw_pitch = p.get("camera_pitch_deg")
+    if raw_pitch is None:
+        pitch_deg = float(rng.choice(C55_DEFAULT_PITCHES_DEG))
+    else:
+        pitch_deg = round(_clamp(raw_pitch, 18.0, 38.0), 2)
+    cfg["camera_pitch_deg"] = pitch_deg
+
+    raw_yaw = p.get("camera_yaw_deg")
+    cfg["camera_yaw_deg"] = round(_clamp(raw_yaw, -25.0, 25.0), 2) if raw_yaw is not None else round(rng.uniform(4.0, 7.0), 2)
+
+    raw_roll = p.get("camera_roll_deg")
+    cfg["camera_roll_deg"] = round(_clamp(raw_roll, -15.0, 15.0), 2) if raw_roll is not None else round(rng.uniform(-1.0, 1.0), 2)
+
+    # Smoothly interpolate camera mount offset between 23deg and 31deg physical measurements
+    t_pitch = _clamp((pitch_deg - 23.26) / max(1e-6, 30.31 - 23.26), -0.5, 1.5)
+    cfg["camera_offset_mm"] = [
+        round(26.8 + t_pitch * (29.2 - 26.8), 2),
+        round(-1.2 + t_pitch * (-1.8 - (-1.2)), 2),
+        round(-33.8 + t_pitch * (-34.7 - (-33.8)), 2),
+    ]
+    if isinstance(p.get("camera_offset_mm"), (list, tuple)) and len(p["camera_offset_mm"]) == 3:
+        cfg["camera_offset_mm"] = [float(v) for v in p["camera_offset_mm"]]
+
+    # 2. Lighting preset & matched wood floor tone / optional brightness bias
+    raw_light = p.get("lighting")
+    if isinstance(raw_light, dict):
+        cfg["lighting"] = copy.deepcopy(raw_light)
+        lp_name = str(raw_light.get("preset") or "custom")
+    else:
+        if raw_light is None:
+            lp_name = "c55_bright_daylight_wood" if pitch_deg <= 24.5 else "c55_warm_wood_night"
+        elif str(raw_light).strip().lower() == "random":
+            lp_name = rng.choice(("c55_warm_wood_night", "c55_bright_daylight_wood", "c55_dim_wood"))
+        else:
+            lp_name = str(raw_light).strip()
+            if lp_name not in LIGHTING_PRESETS:
+                raise ValueError(f"unknown lighting preset '{lp_name}'; expected one of {list(LIGHTING_PRESETS.keys())}")
+        cfg["lighting"] = {"preset": lp_name, **copy.deepcopy(LIGHTING_PRESETS[lp_name])}
+
+    if lp_name == "c55_bright_daylight_wood":
+        cfg["floor"] = {"color": "#c99c6b", "texture": "wood", "reflectance": 0.08, "specular": 0.20}
+        default_bias = 24.0
+    elif lp_name == "c55_dim_wood":
+        cfg["floor"] = {"color": "#9b734c", "texture": "wood", "reflectance": 0.04, "specular": 0.12}
+        default_bias = -8.0
+    else:
+        cfg["floor"] = {"color": "#b5895d", "texture": "wood", "reflectance": 0.05, "specular": 0.14}
+        default_bias = 0.0
+
+    if p.get("usb_cam_brightness_bias") is not None:
+        cfg["noise"]["usb_cam_brightness_bias"] = round(_clamp(p["usb_cam_brightness_bias"], -64.0, 64.0), 2)
+    else:
+        cfg["noise"]["usb_cam_brightness_bias"] = default_bias
+
+    if p.get("post_pump_drop_first_move") is not None:
+        cfg["firmware"]["post_pump_drop_first_move"] = bool(p["post_pump_drop_first_move"])
+
+    # Stationary chassis at origin, arm retracted for clean observation / calibration
+    cfg["car"]["x"] = 0.0
+    cfg["car"]["y"] = 0.0
+    cfg["car"]["yaw_deg"] = 0.0
+    cfg["car"]["arm_xyz"] = [250.0, 0.0, 130.0]
+
+    # 3. Empty-table calibration mode vs single sweet-spot random block mode
+    empty_table = bool(p.get("empty_table", False))
+    spawn_meta = {
+        "seed": seed,
+        "empty_table": empty_table,
+        "camera_pitch_deg": cfg["camera_pitch_deg"],
+        "camera_yaw_deg": cfg["camera_yaw_deg"],
+        "camera_roll_deg": cfg["camera_roll_deg"],
+        "lighting_preset": lp_name,
+        "block_type": None,
+        "is_ultra_short": False,
+        "spawn_arm_xy_cmd": None,
+        "spawn_world_xy_m": None,
+        "block_yaw_deg": None,
+        "block_size_mm": None,
+        "block_color": None,
+    }
+
+    if empty_table:
+        cfg["blocks"] = []
+        cfg["preset"] = "c55_twin_empty"
+        cfg["task"] = "c55_twin_empty"
+    else:
+        req_btype = p.get("block_type")
+        if req_btype is None or str(req_btype).strip().lower() in ("", "random"):
+            btype = rng.choice(list(C55_BLOCK_POOL.keys()))
+        else:
+            btype = str(req_btype).strip()
+            if btype not in C55_BLOCK_POOL:
+                raise ValueError(f"unknown c55 block_type '{btype}'; expected one of {list(C55_BLOCK_POOL.keys())}")
+        spec = C55_BLOCK_POOL[btype]
+        size_mm = list(spec["size_mm"])
+
+        # Sweet-spot command XY sampling: X in [245, 315], Y in [-60, 60], hypot(X, Y) <= 315
+        arm_xy_override = p.get("arm_xy_cmd") or p.get("arm_xyz_cmd")
+        if isinstance(arm_xy_override, (list, tuple)) and len(arm_xy_override) >= 2:
+            x_cmd = round(_clamp(arm_xy_override[0], 235.0, 325.0), 2)
+            y_cmd = round(_clamp(arm_xy_override[1], -70.0, 70.0), 2)
+        else:
+            x_cmd, y_cmd = 275.0, 0.0
+            for _ in range(200):
+                cx = rng.uniform(245.0, 315.0)
+                cy = rng.uniform(-60.0, 60.0)
+                if math.hypot(cx, cy) <= 315.0:
+                    x_cmd, y_cmd = round(cx, 2), round(cy, 2)
+                    break
+
+        # Compute approximate contact Z for accurate arm_z_drift world placement
+        arm_scale = cfg["car"]["arm_scale"]
+        sz_mm = float(arm_scale["sx_mm_per_unit"]) * float(arm_scale["sz_ratio"])
+        z_phys = float(arm_scale.get("z_phys_table_cmd", arm_scale.get("z_table_cmd", -22.0)))
+        z_top_est = max(-20.0, z_phys + float(size_mm[2]) / max(1e-6, sz_mm))
+        wx_m, wy_m = _c55_arm_xy_to_world_m(x_cmd, y_cmd, z_top_est, arm_scale)
+
+        raw_byaw = p.get("yaw_deg")
+        byaw_deg = round(_clamp(raw_byaw, -180.0, 180.0), 2) if raw_byaw is not None else round(rng.uniform(-45.0, 45.0), 2)
+
+        raw_col = p.get("color")
+        if raw_col is None or str(raw_col).strip() == "":
+            bcolor = rng.choice(spec["colors"])
+        else:
+            cs = str(raw_col).strip().lower()
+            bcolor = C55_COLOR_NAMES.get(cs, normalize_hex(raw_col, spec["colors"][0]))
+
+        cfg["blocks"] = [
+            {
+                "name": f"c55_{btype}",
+                "size_mm": size_mm,
+                "pos_m": [wx_m, wy_m],
+                "z_m": 0.0,
+                "stack_on": "",
+                "yaw_deg": byaw_deg,
+                "color": bcolor,
+                "roughness": float(spec["roughness"]),
+                "mass": float(spec["mass"]),
+            }
+        ]
+        cfg["preset"] = "c55_twin_random_pick"
+        cfg["task"] = "c55_twin_random_pick"
+        spawn_meta.update({
+            "block_type": btype,
+            "is_ultra_short": bool(spec["is_ultra_short"]),
+            "spawn_arm_xy_cmd": [x_cmd, y_cmd],
+            "spawn_world_xy_m": [wx_m, wy_m],
+            "block_yaw_deg": byaw_deg,
+            "block_size_mm": size_mm,
+            "block_color": bcolor,
+        })
+
+    norm_cfg = normalize_scene_config(cfg, base=DEFAULT_SCENE_CONFIG)
+    return norm_cfg, spawn_meta
