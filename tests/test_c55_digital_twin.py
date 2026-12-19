@@ -799,6 +799,93 @@ class C55DigitalTwinTests(unittest.TestCase):
         wb_rb = float(wb_rgb[:, :, 0].mean() / max(1.0, wb_rgb[:, :, 2].mean()))
         self.assertGreater(wb_rb, base_rb * 1.25)
 
+    def test_15_c55_real_acrylic_end_effector_and_legacy_isolation(self):
+        """c55_real_acrylic remodels wrist/spring/nut/bell-cup with zero site drift & keeps DASE7506 strictly on legacy."""
+        # 1. DASE7506 L1-L6 strictly stay on "legacy" with original cad_end_link and zero c55 procedural meshes
+        for task in scene_presets.BENCHMARK_TASKS:
+            cfg_t = scene_presets.get_preset(task, seed=2026)
+            self.assertEqual(cfg_t["car"].get("end_effector_style"), "legacy")
+            xml_t = model_builder.build_mjcf(cfg_t)
+            self.assertIn('name="cad_end_link"', xml_t)
+            self.assertNotIn("mesh_c55_bell_cup", xml_t)
+            self.assertNotIn("c55_bot_plate", xml_t)
+            self.assertNotIn("c55_pneu_red_collar", xml_t)
+
+        # 2. c55_twin_* presets & c55_random_pick default to "c55_real_acrylic" with non-emissive frosted bell cup
+        for pname in ("c55_twin", "c55_twin_31deg", "c55_twin_23deg"):
+            cfg_c = scene_presets.get_preset(pname, seed=2026)
+            self.assertEqual(cfg_c["car"].get("end_effector_style"), "c55_real_acrylic")
+            xml_c = model_builder.build_mjcf(cfg_c)
+            for token in (
+                "mesh_c55_bell_cup",
+                "mesh_c55_spring_coil",
+                "mesh_c55_hex_nut",
+                "c55_bot_plate",
+                "c55_brass_rear_h0",
+                "c55_brass_front_h0",
+                "c55_pneu_red_collar",
+                "c55_white_spacer_l",
+                'name="mat_c55_cup"',
+                'emission="0.16"',
+            ):
+                self.assertIn(token, xml_c, f"Missing {token} in c55_real_acrylic MJCF for {pname}")
+            self.assertNotIn('name="cad_end_link"', xml_c)
+
+        # 3. Exact geometric site equivalence (cup_mouth_site & nut_bottom_site) between legacy and c55_real_acrylic
+        for xyz in ((270.0, 0.0, 15.0), (270.0, 0.0, -10.0)):
+            uvs = {}
+            for style in ("legacy", "c55_real_acrylic"):
+                _http_post_json(
+                    self.base_url,
+                    "/api/scene/c55_random_pick",
+                    {
+                        "seed": 2026,
+                        "empty_table": True,
+                        "camera_pitch_deg": 30.31,
+                        "camera_yaw_deg": 5.55,
+                        "camera_roll_deg": 0.15,
+                        "end_effector_style": style,
+                    },
+                )
+                _, r = _http_post_json(
+                    self.base_url,
+                    "/api/shadow/step",
+                    {"cmd_type": "arm", "payload": {"x": xyz[0], "y": xyz[1], "z": xyz[2]}, "wait_settle": True},
+                )
+                uvs[style] = (r["sim_nut_uv"], r["sim_cup_uv"])
+            duv_nut = math.hypot(
+                uvs["legacy"][0][0] - uvs["c55_real_acrylic"][0][0],
+                uvs["legacy"][0][1] - uvs["c55_real_acrylic"][0][1],
+            )
+            duv_cup = math.hypot(
+                uvs["legacy"][1][0] - uvs["c55_real_acrylic"][1][0],
+                uvs["legacy"][1][1] - uvs["c55_real_acrylic"][1][1],
+            )
+            self.assertLess(duv_nut, 0.5, f"nut_bottom_site drifted by {duv_nut:.3f} px at {xyz}")
+            self.assertLess(duv_cup, 0.5, f"cup_mouth_site drifted by {duv_cup:.3f} px at {xyz}")
+
+        # 4. Verify physical suction grasp & lift still succeeds cleanly under c55_real_acrylic
+        _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {
+                "seed": 505,
+                "camera_pitch_deg": 31.0,
+                "block_type": "cube_30",
+                "color": "blue",
+                "arm_xy_cmd": [275.0, 0.0],
+                "yaw_deg": 0.0,
+                "post_pump_drop_first_move": False,
+            },
+        )
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 275.0, "y": 0.0, "z": 20.0}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "pump", "payload": {"on": True}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 275.0, "y": 0.0, "z": -16.0}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 275.0, "y": 0.0, "z": 65.0}, "wait_settle": True})
+        _, truth = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
+        self.assertEqual(truth.get("verdict"), "LIFTED_OK", f"c55_real_acrylic failed to lift sweet-spot cube_30: {truth}")
+        self.assertTrue(truth.get("lifted_25mm"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -259,6 +259,7 @@ def _resolve_sim_ids(model):
         "chassis_gids": chassis_gids,
         "wall_gid": wall_gid,
         "table_gid": table_gid,
+        "is_c55_acrylic": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "c55_bot_plate") >= 0,
     }
 
 
@@ -354,9 +355,14 @@ def _sync_fourbar_visual_links(model, data, ids=None):
         _place_rz_bar(model, fb.get("par_fore_r", -1), e_fr_r, e_fr_z, w_fr_r, w_fr_z, -PAR_FORE_Y)
 
         # 5. Soft curved translucent silicone air tube arching smoothly in 3D from elbow to wrist fitting
-        p0 = (er - 0.006, 0.011, ez + 0.014)
-        p2 = (wr + 0.028, 0.002, wz - 0.032)
-        p1 = (0.5 * (p0[0] + p2[0]) + 0.022, 0.014, 0.5 * (p0[2] + p2[2]) + 0.042)
+        if ids.get("is_c55_acrylic"):
+            p0 = (er - 0.004, 0.002, ez + 0.012)
+            p2 = (wr + 0.030, 0.000, wz - 0.0215)
+            p1 = (0.5 * (p0[0] + p2[0]) + 0.014, 0.004, 0.5 * (p0[2] + p2[2]) + 0.044)
+        else:
+            p0 = (er - 0.006, 0.011, ez + 0.014)
+            p2 = (wr + 0.028, 0.002, wz - 0.032)
+            p1 = (0.5 * (p0[0] + p2[0]) + 0.022, 0.014, 0.5 * (p0[2] + p2[2]) + 0.042)
         n_seg = 6
         pts = []
         for k in range(n_seg + 1):
@@ -371,7 +377,7 @@ def _sync_fourbar_visual_links(model, data, ids=None):
             _place_3d_capsule(model, fb.get(f"arm_tube_{k}", -1), pts[k], pts[k + 1])
 
     q_spring = _clamp(data.qpos[jq["cup_spring"]], 0.0, 0.014)
-    z_wrist_bot = -0.0325
+    z_wrist_bot = -0.0315 if ids.get("is_c55_acrylic") else -0.0325
     z_nut_top = -0.0480 + q_spring
     ring_ids = ids["spring_ring_ids"]
     n_rings = len(ring_ids)

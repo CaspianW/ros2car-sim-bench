@@ -250,6 +250,7 @@ C55_ISP_PROFILES = {
 C55_DEFAULT_PITCHES_DEG = (20.0, 23.0, 27.0, 31.0, 35.0)
 
 NUT_STYLES = ("matte_cyl", "metallic_hex")
+END_EFFECTOR_STYLES = ("legacy", "c55_real_acrylic")
 
 REAL_CAR_NOISE = {
     "arm_noise_mm": 3.2,
@@ -969,6 +970,7 @@ PRESETS = {
             "yaw_deg": 0.0,
             "arm_xyz": [250.0, 0.0, 130.0],
             "nut_style": "metallic_hex",
+            "end_effector_style": "c55_real_acrylic",
             "nut_to_cup_mm": 12.1,
             "cup_lip_radius_mm": 10.0,
             "arm_scale": copy.deepcopy(C55_ARM_SCALE_TRIAL15),
@@ -1005,6 +1007,7 @@ PRESETS = {
             "yaw_deg": 0.0,
             "arm_xyz": [250.0, 0.0, 130.0],
             "nut_style": "metallic_hex",
+            "end_effector_style": "c55_real_acrylic",
             "nut_to_cup_mm": 12.1,
             "cup_lip_radius_mm": 10.0,
             "arm_scale": {
@@ -1313,7 +1316,10 @@ def normalize_scene_config(cfg=None, base=None):
             ]
         if car.get("nut_style") in NUT_STYLES:
             out["car"]["nut_style"] = car["nut_style"]
+        if car.get("end_effector_style") in END_EFFECTOR_STYLES:
+            out["car"]["end_effector_style"] = car["end_effector_style"]
     out["car"].setdefault("nut_style", "matte_cyl")
+    out["car"].setdefault("end_effector_style", "legacy")
 
     if isinstance(cfg.get("blocks"), list):
         used = set()
@@ -2059,6 +2065,10 @@ def build_c55_random_pick_config(params=None):
     cfg["car"]["y"] = 0.0
     cfg["car"]["yaw_deg"] = 0.0
     cfg["car"]["arm_xyz"] = [250.0, 0.0, 130.0]
+    if p.get("end_effector_style") in END_EFFECTOR_STYLES:
+        cfg["car"]["end_effector_style"] = p["end_effector_style"]
+    else:
+        cfg["car"]["end_effector_style"] = "c55_real_acrylic"
 
     # 3. Empty-table calibration mode vs single sweet-spot random block mode
     empty_table = bool(p.get("empty_table", False))
