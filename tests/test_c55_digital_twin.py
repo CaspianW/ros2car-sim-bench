@@ -498,6 +498,131 @@ class C55DigitalTwinTests(unittest.TestCase):
         self.assertNotIn("c55_pick_truth", obs)
         self.assertNotIn("blocks", obs)
 
+    def test_12_bright_daylight_wood_exposure_and_no_blowout(self):
+        """20deg & 23deg empty wood table under c55_bright_daylight_wood has mean_gray in [165, 205] and overexposed_ratio < 5%."""
+        import cv2
+
+        for pitch in (20.0, 23.0):
+            for smode in ("none", "realistic", "harsh_overhead"):
+                st, res = _http_post_json(
+                    self.base_url,
+                    "/api/scene/c55_random_pick",
+                    {
+                        "seed": 2026,
+                        "camera_pitch_deg": pitch,
+                        "lighting": "c55_bright_daylight_wood",
+                        "arm_shadow_mode": smode,
+                        "empty_table": True,
+                    },
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(res["spawn"]["arm_shadow_mode"], smode)
+                _, cap = _http_post_json(
+                    self.base_url,
+                    "/api/shadow/step",
+                    {"cmd_type": "capture", "capture_frame": "full"},
+                )
+                rgb = np.asarray(PILImage.open(io.BytesIO(base64.b64decode(cap["frame_png_b64"]))).convert("RGB"), dtype=np.uint8)
+                bgr = rgb[:, :, ::-1].copy()
+                H, W = bgr.shape[:2]
+                roi = bgr[int(0.15 * H) : int(0.95 * H), int(0.05 * W) : int(0.95 * W)]
+                gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+                hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+                lab = cv2.cvtColor(roi, cv2.COLOR_BGR2LAB)
+                over_m = (lab[:, :, 0] > 245) | ((hsv[:, :, 2] > 250) & (hsv[:, :, 1] < 35))
+                mean_gray = float(gray.mean())
+                over_ratio = float(over_m.mean())
+                self.assertGreaterEqual(mean_gray, 165.0, f"pitch={pitch} {smode} too dark: mean_gray={mean_gray:.2f}")
+                self.assertLessEqual(mean_gray, 205.0, f"pitch={pitch} {smode} too bright: mean_gray={mean_gray:.2f}")
+                self.assertLess(over_ratio, 0.05, f"pitch={pitch} {smode} overexposed: {over_ratio*100:.2f}%")
+
+    def test_13_arm_shadow_modes_tabletop_and_block_top(self):
+        """arm_shadow_mode none / realistic / harsh_overhead produce distinct, quantifiable Lab L arm shadows at (250,0,110)."""
+        import cv2
+
+        def _cap_bgr():
+            _, cap = _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "capture", "capture_frame": "full"})
+            rgb = np.asarray(PILImage.open(io.BytesIO(base64.b64decode(cap["frame_png_b64"]))).convert("RGB"), dtype=np.uint8)
+            return rgb[:, :, ::-1].copy()
+
+        # Verify default arm_shadow_mode is "realistic"
+        _, res_def = _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {"seed": 2026, "camera_pitch_deg": 31.0, "empty_table": True},
+        )
+        self.assertEqual(res_def["spawn"]["arm_shadow_mode"], "realistic")
+
+        # 1. Tabletop pure arm shadow (arm at (250,0,110) vs arm moved away)
+        table_dL = {}
+        for smode in ("none", "realistic", "harsh_overhead"):
+            _http_post_json(
+                self.base_url,
+                "/api/scene/c55_random_pick",
+                {
+                    "seed": 2026,
+                    "camera_pitch_deg": 31.0,
+                    "camera_yaw_deg": 5.5,
+                    "camera_roll_deg": 0.0,
+                    "lighting": "c55_warm_wood_night",
+                    "arm_shadow_mode": smode,
+                    "empty_table": True,
+                },
+            )
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 250.0, "y": 0.0, "z": 110.0}, "wait_settle": True})
+            b110 = _cap_bgr()
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 150.0, "y": 50.0, "z": 130.0}, "wait_settle": True})
+            baway = _cap_bgr()
+            L110 = cv2.cvtColor(b110, cv2.COLOR_BGR2LAB)[180:460, 260:620, 0].astype(np.float32)
+            Laway = cv2.cvtColor(baway, cv2.COLOR_BGR2LAB)[180:460, 260:620, 0].astype(np.float32)
+            diff = Laway - L110
+            sm = diff > 10.0
+            table_dL[smode] = float(np.median(diff[sm])) if int(sm.sum()) > 200 else 0.0
+
+        self.assertLess(table_dL["none"], 5.0, f"none mode should have no arm shadow, got dL={table_dL['none']:.1f}")
+        self.assertGreaterEqual(table_dL["realistic"], 20.0, f"realistic tabletop shadow too weak: dL={table_dL['realistic']:.1f}")
+        self.assertLessEqual(table_dL["realistic"], 42.0, f"realistic tabletop shadow too dark: dL={table_dL['realistic']:.1f}")
+        self.assertGreaterEqual(table_dL["harsh_overhead"], 50.0, f"harsh_overhead tabletop shadow too weak: dL={table_dL['harsh_overhead']:.1f}")
+        self.assertLessEqual(table_dL["harsh_overhead"], 80.0, f"harsh_overhead tabletop shadow too extreme: dL={table_dL['harsh_overhead']:.1f}")
+        self.assertGreater(table_dL["harsh_overhead"], table_dL["realistic"] + 15.0)
+
+        # 2. Block top-face split shadow under harsh_overhead on yellow cube_40(285,-35)
+        _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {
+                "seed": 300,
+                "camera_pitch_deg": 31.0,
+                "camera_yaw_deg": 5.5,
+                "camera_roll_deg": 0.0,
+                "lighting": "c55_warm_wood_night",
+                "arm_shadow_mode": "harsh_overhead",
+                "block_type": "cube_40",
+                "color": "#e8c838",
+                "arm_xy_cmd": [285.0, -35.0],
+                "yaw_deg": 0.0,
+            },
+        )
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 250.0, "y": 0.0, "z": 110.0}, "wait_settle": True})
+        b_h = _cap_bgr()
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 150.0, "y": 50.0, "z": 130.0}, "wait_settle": True})
+        b_a = _cap_bgr()
+        Lh = cv2.cvtColor(b_h, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
+        La = cv2.cvtColor(b_a, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
+        hsv_a = cv2.cvtColor(b_a, cv2.COLOR_BGR2HSV)
+        ym = (hsv_a[:, :, 0] >= 18) & (hsv_a[:, :, 0] <= 36) & (hsv_a[:, :, 1] >= 80)
+        top_m = ym & (La >= np.percentile(La[ym], 55))
+        tdiff = La[top_m] - Lh[top_m]
+        sm_top = tdiff > 15.0
+        self.assertGreater(float(sm_top.mean()), 0.15, "harsh_overhead arm shadow must cover significant fraction of cube_40 top face")
+        dL_top = float(np.median(tdiff[sm_top]))
+        self.assertGreaterEqual(dL_top, 50.0, f"harsh_overhead block top Lab L drop too small: {dL_top:.1f}")
+        self.assertLessEqual(dL_top, 80.0, f"harsh_overhead block top Lab L drop too large: {dL_top:.1f}")
+
+        # 3. Verify DASE7506 default lighting remains unchanged (no ambient_direct override)
+        lp_l1 = model_builder.light_params_from_config(scene_presets.get_preset("bench_l1_arm_pick")["lighting"])
+        self.assertGreaterEqual(lp_l1["ambient"][0], 0.36)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

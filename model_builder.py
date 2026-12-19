@@ -264,20 +264,32 @@ def cam_head_quat_for_pitch(pitch_deg):
 
 
 def light_params_from_config(lighting):
-    """Compute key light world position, unit direction, diffuse RGB, and ambient RGB."""
+    """Compute key light world position, unit direction, diffuse RGB, and ambient RGB.
+
+    When optional `ambient_direct` / `light_target_xyz` keys are omitted, output is
+    byte-for-byte identical to the frozen DASE7506 lighting model.
+    """
     az = math.radians(float(lighting.get("azimuth_deg", 35.0)))
     el = math.radians(float(lighting.get("elevation_deg", 52.0)))
-    dist = 1.15
-    lx = min(1.18, 0.35 + dist * math.cos(el) * math.cos(az))
-    ly = dist * math.cos(el) * math.sin(az)
-    lz = max(0.85, dist * math.sin(el))
-    dx, dy, dz = 0.35 - lx, 0.0 - ly, 0.0 - lz
+    dist = float(lighting.get("light_dist", 1.15))
+    tgt = lighting.get("light_target_xyz")
+    if isinstance(tgt, (list, tuple)) and len(tgt) == 3:
+        tx, ty, tz = float(tgt[0]), float(tgt[1]), float(tgt[2])
+    else:
+        tx, ty, tz = 0.35, 0.0, 0.0
+    lx = min(1.18, tx + dist * math.cos(el) * math.cos(az))
+    ly = ty + dist * math.cos(el) * math.sin(az)
+    lz = max(0.85, tz + dist * math.sin(el))
+    dx, dy, dz = tx - lx, ty - ly, tz - lz
     norm = math.sqrt(dx * dx + dy * dy + dz * dz) or 1.0
     dx, dy, dz = dx / norm, dy / norm, dz / norm
 
     intensity = float(lighting.get("intensity", 0.95))
     raw_ambient = float(lighting.get("ambient", 0.30))
-    ambient = max(0.36, min(0.88, 0.36 + max(0.0, raw_ambient - 0.22) * 2.5))
+    if lighting.get("ambient_direct") is not None:
+        ambient = max(0.02, min(0.90, float(lighting["ambient_direct"])))
+    else:
+        ambient = max(0.36, min(0.88, 0.36 + max(0.0, raw_ambient - 0.22) * 2.5))
     tint = lighting.get("tint_rgb", [1.0, 1.0, 1.0])
     key_scale = float(lighting.get("key_diffuse_scale", 0.20))
     diffuse = [round(max(0.0, min(2.0, float(t) * intensity * key_scale)), 4) for t in tint]

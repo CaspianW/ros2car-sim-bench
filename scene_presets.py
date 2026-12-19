@@ -68,42 +68,50 @@ LIGHTING_PRESETS = {
         "soft_shadow": True,
     },
     "c55_warm_wood_night": {
-        "azimuth_deg": 64.0,
-        "elevation_deg": 34.0,
-        "intensity": 1.08,
-        "ambient": 0.25,
-        "tint_rgb": [1.08, 0.91, 0.72],
+        "azimuth_deg": 152.0,
+        "elevation_deg": 66.0,
+        "intensity": 1.00,
+        "ambient": 0.24,
+        "ambient_direct": 0.38,
+        "tint_rgb": [1.05, 0.93, 0.78],
         "cast_shadow": True,
-        "shadow_size": 2048,
-        "key_diffuse_scale": 0.34,
-        "fill_intensity": 0.22,
+        "shadow_size": 4096,
+        "key_diffuse_scale": 0.24,
+        "fill_intensity": 0.32,
         "soft_shadow": False,
+        "light_target_xyz": [0.22, -0.02, 0.0],
     },
     "c55_bright_daylight_wood": {
-        "azimuth_deg": 52.0,
-        "elevation_deg": 44.0,
-        "intensity": 1.32,
-        "ambient": 0.48,
-        "tint_rgb": [1.03, 0.99, 0.92],
+        "azimuth_deg": 152.0,
+        "elevation_deg": 66.0,
+        "intensity": 1.00,
+        "ambient": 0.28,
+        "ambient_direct": 0.44,
+        "tint_rgb": [1.02, 0.98, 0.92],
         "cast_shadow": True,
-        "shadow_size": 2048,
-        "key_diffuse_scale": 0.36,
+        "shadow_size": 4096,
+        "key_diffuse_scale": 0.26,
         "fill_intensity": 0.38,
         "soft_shadow": False,
+        "light_target_xyz": [0.22, -0.02, 0.0],
     },
     "c55_dim_wood": {
-        "azimuth_deg": 58.0,
-        "elevation_deg": 38.0,
-        "intensity": 0.68,
-        "ambient": 0.14,
+        "azimuth_deg": 152.0,
+        "elevation_deg": 66.0,
+        "intensity": 0.85,
+        "ambient": 0.16,
+        "ambient_direct": 0.26,
         "tint_rgb": [0.96, 0.94, 0.90],
         "cast_shadow": True,
-        "shadow_size": 2048,
+        "shadow_size": 4096,
         "key_diffuse_scale": 0.22,
-        "fill_intensity": 0.12,
+        "fill_intensity": 0.22,
         "soft_shadow": False,
+        "light_target_xyz": [0.22, -0.02, 0.0],
     },
 }
+
+C55_ARM_SHADOW_MODES = ("none", "realistic", "harsh_overhead")
 
 DEFAULT_FIRMWARE_CONFIG = {
     "enabled": False,
@@ -978,7 +986,7 @@ PRESETS = {
             "arm_y_backlash_mm": 2.8,
             "arm_z_backlash_mm": 5.5,
             "arm_zero_drift_mm": 0.4,
-            "usb_cam_brightness_bias": 26.0,
+            "usb_cam_brightness_bias": 10.0,
             "strict_suction_seal": True,
             "suction_min_coverage": 0.92,
             "overpress_reject_mm": 25.0,
@@ -1199,11 +1207,20 @@ def normalize_scene_config(cfg=None, base=None):
             ss = int(lt["shadow_size"])
             out["lighting"]["shadow_size"] = ss if ss in (1024, 2048, 4096) else 4096
         if "key_diffuse_scale" in lt:
-            out["lighting"]["key_diffuse_scale"] = round(_clamp(lt["key_diffuse_scale"], 0.05, 1.2), 3)
+            out["lighting"]["key_diffuse_scale"] = round(_clamp(lt["key_diffuse_scale"], 0.05, 1.5), 3)
         if "fill_intensity" in lt:
             out["lighting"]["fill_intensity"] = round(_clamp(lt["fill_intensity"], 0.0, 1.0), 3)
         if "soft_shadow" in lt:
             out["lighting"]["soft_shadow"] = bool(lt["soft_shadow"])
+        if "ambient_direct" in lt:
+            if lt["ambient_direct"] is None:
+                out["lighting"].pop("ambient_direct", None)
+            else:
+                out["lighting"]["ambient_direct"] = round(_clamp(lt["ambient_direct"], 0.02, 0.90), 3)
+        if isinstance(lt.get("light_target_xyz"), (list, tuple)) and len(lt["light_target_xyz"]) == 3:
+            out["lighting"]["light_target_xyz"] = [round(_clamp(v, -2.0, 2.0), 4) for v in lt["light_target_xyz"]]
+        if "light_dist" in lt and lt["light_dist"] is not None:
+            out["lighting"]["light_dist"] = round(_clamp(lt["light_dist"], 0.4, 4.0), 3)
 
     if isinstance(cfg.get("car"), dict):
         car = cfg["car"]
@@ -1892,14 +1909,75 @@ def build_c55_random_pick_config(params=None):
         cfg["lighting"] = {"preset": lp_name, **copy.deepcopy(LIGHTING_PRESETS[lp_name])}
 
     if lp_name == "c55_bright_daylight_wood":
-        cfg["floor"] = {"color": "#c99c6b", "texture": "wood", "reflectance": 0.08, "specular": 0.20}
-        default_bias = 24.0
+        cfg["floor"] = {"color": "#c99c6b", "texture": "wood", "reflectance": 0.06, "specular": 0.12}
+        default_bias = 10.0
     elif lp_name == "c55_dim_wood":
-        cfg["floor"] = {"color": "#9b734c", "texture": "wood", "reflectance": 0.04, "specular": 0.12}
-        default_bias = -8.0
+        cfg["floor"] = {"color": "#9b734c", "texture": "wood", "reflectance": 0.04, "specular": 0.10}
+        default_bias = -4.0
     else:
-        cfg["floor"] = {"color": "#b5895d", "texture": "wood", "reflectance": 0.05, "specular": 0.14}
+        cfg["floor"] = {"color": "#b5895d", "texture": "wood", "reflectance": 0.05, "specular": 0.12}
         default_bias = 0.0
+
+    # 2b. Optional arm_shadow_mode: "none" | "realistic" (default) | "harsh_overhead"
+    raw_shadow_mode = p.get("arm_shadow_mode")
+    shadow_mode = "realistic" if raw_shadow_mode is None else str(raw_shadow_mode).strip().lower()
+    if shadow_mode not in C55_ARM_SHADOW_MODES:
+        raise ValueError(f"unknown arm_shadow_mode '{shadow_mode}'; expected one of {C55_ARM_SHADOW_MODES}")
+
+    lt_cur = cfg["lighting"]
+    if not isinstance(raw_light, dict):
+        if shadow_mode == "none":
+            lt_cur["cast_shadow"] = False
+            if lp_name == "c55_bright_daylight_wood":
+                lt_cur["ambient_direct"] = 0.48
+                lt_cur["fill_intensity"] = 0.42
+                lt_cur["key_diffuse_scale"] = 0.16
+            elif lp_name == "c55_dim_wood":
+                lt_cur["ambient_direct"] = 0.30
+                lt_cur["fill_intensity"] = 0.26
+                lt_cur["key_diffuse_scale"] = 0.14
+            else:
+                lt_cur["ambient_direct"] = 0.42
+                lt_cur["fill_intensity"] = 0.36
+                lt_cur["key_diffuse_scale"] = 0.16
+        elif shadow_mode == "realistic":
+            # Rear-left overhead indoor ceiling lamp: natural arm shadow (Lab L drop ~20-40)
+            lt_cur["cast_shadow"] = True
+            lt_cur["shadow_size"] = 4096
+            lt_cur["azimuth_deg"] = 152.0
+            lt_cur["elevation_deg"] = 66.0
+            lt_cur["light_target_xyz"] = [0.22, -0.02, 0.0]
+            if lp_name == "c55_bright_daylight_wood":
+                lt_cur["ambient_direct"] = 0.44
+                lt_cur["fill_intensity"] = 0.38
+                lt_cur["key_diffuse_scale"] = 0.26
+            elif lp_name == "c55_dim_wood":
+                lt_cur["ambient_direct"] = 0.26
+                lt_cur["fill_intensity"] = 0.22
+                lt_cur["key_diffuse_scale"] = 0.22
+            else:
+                lt_cur["ambient_direct"] = 0.38
+                lt_cur["fill_intensity"] = 0.32
+                lt_cur["key_diffuse_scale"] = 0.24
+        elif shadow_mode == "harsh_overhead":
+            # Strong directional rear-left overhead ceiling lamp reproducing trial17 split-top arm shadow (Lab L drop ~50-80)
+            lt_cur["cast_shadow"] = True
+            lt_cur["shadow_size"] = 4096
+            lt_cur["azimuth_deg"] = 154.0
+            lt_cur["elevation_deg"] = 67.0
+            lt_cur["light_target_xyz"] = [0.22, -0.02, 0.0]
+            if lp_name == "c55_bright_daylight_wood":
+                lt_cur["ambient_direct"] = 0.35
+                lt_cur["fill_intensity"] = 0.30
+                lt_cur["key_diffuse_scale"] = 0.44
+            elif lp_name == "c55_dim_wood":
+                lt_cur["ambient_direct"] = 0.21
+                lt_cur["fill_intensity"] = 0.18
+                lt_cur["key_diffuse_scale"] = 0.38
+            else:
+                lt_cur["ambient_direct"] = 0.30
+                lt_cur["fill_intensity"] = 0.26
+                lt_cur["key_diffuse_scale"] = 0.42
 
     if p.get("usb_cam_brightness_bias") is not None:
         cfg["noise"]["usb_cam_brightness_bias"] = round(_clamp(p["usb_cam_brightness_bias"], -64.0, 64.0), 2)
@@ -1924,6 +2002,7 @@ def build_c55_random_pick_config(params=None):
         "camera_yaw_deg": cfg["camera_yaw_deg"],
         "camera_roll_deg": cfg["camera_roll_deg"],
         "lighting_preset": lp_name,
+        "arm_shadow_mode": shadow_mode,
         "block_type": None,
         "is_ultra_short": False,
         "spawn_arm_xy_cmd": None,
