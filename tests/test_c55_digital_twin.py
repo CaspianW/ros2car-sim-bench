@@ -595,12 +595,12 @@ class C55DigitalTwinTests(unittest.TestCase):
         self.assertLess(table_dL["none"], 5.0, f"none mode should have no arm shadow, got dL={table_dL['none']:.1f}")
         self.assertEqual(standby_px["none"], 0)
         self.assertGreater(standby_px["realistic"], 2500)
-        self.assertGreaterEqual(table_dL["realistic"], 20.0, f"realistic tabletop shadow too weak: dL={table_dL['realistic']:.1f}")
-        self.assertLessEqual(table_dL["realistic"], 42.0, f"realistic tabletop shadow too dark: dL={table_dL['realistic']:.1f}")
+        self.assertGreaterEqual(table_dL["realistic"], 50.0, f"realistic tabletop shadow too weak: dL={table_dL['realistic']:.1f}")
+        self.assertLessEqual(table_dL["realistic"], 85.0, f"realistic tabletop shadow too dark: dL={table_dL['realistic']:.1f}")
         self.assertGreater(standby_px["harsh_overhead"], 2500)
-        self.assertGreaterEqual(table_dL["harsh_overhead"], 50.0, f"harsh_overhead tabletop shadow too weak: dL={table_dL['harsh_overhead']:.1f}")
-        self.assertLessEqual(table_dL["harsh_overhead"], 80.0, f"harsh_overhead tabletop shadow too extreme: dL={table_dL['harsh_overhead']:.1f}")
-        self.assertGreater(table_dL["harsh_overhead"], table_dL["realistic"] + 15.0)
+        self.assertGreaterEqual(table_dL["harsh_overhead"], 70.0, f"harsh_overhead tabletop shadow too weak: dL={table_dL['harsh_overhead']:.1f}")
+        self.assertLessEqual(table_dL["harsh_overhead"], 110.0, f"harsh_overhead tabletop shadow too extreme: dL={table_dL['harsh_overhead']:.1f}")
+        self.assertGreater(table_dL["harsh_overhead"], table_dL["realistic"] + 10.0)
         # Retract (160,0,135) must eliminate center sweet-spot shadow (matching real trial17b b1)
         self.assertLess(retract_px["realistic"], 200, f"(160,0,135) retract left shadow px={retract_px['realistic']}")
         self.assertLess(retract_px["harsh_overhead"], 200, f"(160,0,135) harsh retract left shadow px={retract_px['harsh_overhead']}")
@@ -620,7 +620,7 @@ class C55DigitalTwinTests(unittest.TestCase):
                     "lighting": "c55_warm_wood_night",
                     "arm_shadow_mode": smode,
                     "block_type": "cube_30",
-                    "color": "#e6c824",
+                    "color": scene_presets.C55_COLOR_NAMES["yellow"],
                     "arm_xy_cmd": [280.0, -10.0],
                     "yaw_deg": 0.0,
                 },
@@ -633,26 +633,26 @@ class C55DigitalTwinTests(unittest.TestCase):
             Lh = cv2.cvtColor(b_hover, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
             hc = cv2.cvtColor(b_clean, cv2.COLOR_BGR2HSV)
             hh = cv2.cvtColor(b_hover, cv2.COLOR_BGR2HSV)
-            bmc = (hc[:, :, 0] >= 20) & (hc[:, :, 0] <= 34) & (hc[:, :, 1] >= 150)
-            bmh = (hh[:, :, 0] >= 16) & (hh[:, :, 0] <= 38) & (hh[:, :, 1] >= 110)
+            bmc = (hc[:, :, 0] >= 18) & (hc[:, :, 0] <= 36) & (hc[:, :, 1] >= 150)
+            bmh = (hh[:, :, 0] >= 14) & (hh[:, :, 0] <= 40) & (hh[:, :, 1] >= 100)
             top_c = bmc & (Lc >= np.percentile(Lc[bmc], 45))
             vis = top_c & bmh
             self.assertGreater(int(vis.sum()), 1500)
             tdiff = Lc[vis] - Lh[vis]
-            sm_top = tdiff > 10.0
+            sm_top = tdiff > 15.0
             hover_frac[smode] = float(sm_top.mean())
             hover_dL[smode] = float(np.median(tdiff[sm_top])) if int(sm_top.sum()) > 50 else 0.0
 
         self.assertLess(hover_frac["none"], 0.05, f"none hover should not shadow top face: frac={hover_frac['none']:.2f}")
         self.assertGreaterEqual(hover_frac["realistic"], 0.35, f"realistic hover shadow missed block top: frac={hover_frac['realistic']:.2f}")
-        self.assertGreaterEqual(hover_dL["realistic"], 20.0)
-        self.assertLessEqual(hover_dL["realistic"], 48.0)
+        self.assertGreaterEqual(hover_dL["realistic"], 50.0)
+        self.assertLessEqual(hover_dL["realistic"], 90.0)
         self.assertGreaterEqual(hover_frac["harsh_overhead"], 0.35, f"harsh hover shadow missed block top: frac={hover_frac['harsh_overhead']:.2f}")
-        self.assertGreaterEqual(hover_dL["harsh_overhead"], 50.0)
-        self.assertLessEqual(hover_dL["harsh_overhead"], 85.0)
-        self.assertGreater(hover_dL["harsh_overhead"], hover_dL["realistic"] + 20.0)
+        self.assertGreaterEqual(hover_dL["harsh_overhead"], 70.0)
+        self.assertLessEqual(hover_dL["harsh_overhead"], 115.0)
+        self.assertGreater(hover_dL["harsh_overhead"], hover_dL["realistic"] + 12.0)
 
-        # 3. Also verify hover over blue flat_40x40x20(260,0) at Z=20 covers top face directly underneath
+        # 3. Verify bright sky-blue flat_40x40x20(260,0) lit top Lab L >= 150 & hover shadow ~32-48% atten
         _http_post_json(
             self.base_url,
             "/api/scene/c55_random_pick",
@@ -664,7 +664,7 @@ class C55DigitalTwinTests(unittest.TestCase):
                 "lighting": "c55_warm_wood_night",
                 "arm_shadow_mode": "realistic",
                 "block_type": "flat_40x40x20",
-                "color": "#2b6cb0",
+                "color": scene_presets.C55_COLOR_NAMES["blue"],
                 "arm_xy_cmd": [260.0, 0.0],
                 "yaw_deg": 0.0,
             },
@@ -677,13 +677,19 @@ class C55DigitalTwinTests(unittest.TestCase):
         Lbh = cv2.cvtColor(bb_h, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
         hbc = cv2.cvtColor(bb_c, cv2.COLOR_BGR2HSV)
         hbh = cv2.cvtColor(bb_h, cv2.COLOR_BGR2HSV)
-        bmc_b = (hbc[:, :, 0] >= 95) & (hbc[:, :, 0] <= 125) & (hbc[:, :, 1] >= 70)
-        bmh_b = (hbh[:, :, 0] >= 90) & (hbh[:, :, 0] <= 130) & (hbh[:, :, 1] >= 45)
+        bmc_b = (hbc[:, :, 0] >= 90) & (hbc[:, :, 0] <= 125) & (hbc[:, :, 1] >= 80)
+        bmh_b = (hbh[:, :, 0] >= 88) & (hbh[:, :, 0] <= 130) & (hbh[:, :, 1] >= 45)
         vis_b = bmc_b & (Lbc >= np.percentile(Lbc[bmc_b], 45)) & bmh_b
+        lit_L_b = float(np.median(Lbc[vis_b]))
+        self.assertGreaterEqual(lit_L_b, 150.0, f"sky-blue block lit top still too dark: Lab L={lit_L_b:.1f}")
         tdiff_b = Lbc[vis_b] - Lbh[vis_b]
-        sm_b = tdiff_b > 10.0
+        sm_b = tdiff_b > 15.0
         self.assertGreaterEqual(float(sm_b.mean()), 0.40, f"blue flat block hover shadow coverage too low: {float(sm_b.mean()):.2f}")
-        self.assertGreaterEqual(float(np.median(tdiff_b[sm_b])), 18.0)
+        dL_b = float(np.median(tdiff_b[sm_b]))
+        atten_b = dL_b / max(1.0, lit_L_b)
+        self.assertGreaterEqual(dL_b, 50.0, f"realistic blue hover shadow too weak: dL={dL_b:.1f}")
+        self.assertGreaterEqual(atten_b, 0.30, f"realistic blue hover attenuation too low: {atten_b*100:.1f}%")
+        self.assertLessEqual(atten_b, 0.50, f"realistic blue hover attenuation too extreme: {atten_b*100:.1f}%")
 
         # 4. Verify DASE7506 L1-L6 default lighting remains 100% unchanged (no ambient_direct / light_dist)
         for task in scene_presets.BENCHMARK_TASKS:
@@ -692,6 +698,106 @@ class C55DigitalTwinTests(unittest.TestCase):
             self.assertNotIn("light_dist", lt_b)
             lp_b = model_builder.light_params_from_config(lt_b)
             self.assertGreaterEqual(lp_b["ambient"][0], 0.36)
+
+    def test_14_usb_cam_isp_pipeline_and_dase7506_byte_compat(self):
+        """USB camera ISP params (gamma/contrast/s_curve/saturation/wb_gains) work cleanly and default to byte-exact no-op on DASE7506."""
+        import types
+        import sim_engine
+
+        # 1. Verify DASE7506 L1-L6 presets carry ZERO usb_cam_* ISP overrides and default/identity ISP is zero-copy byte-exact
+        raw = np.random.default_rng(2026).integers(0, 256, (480, 640, 3), dtype=np.uint8)
+        dummy_data = types.SimpleNamespace(qvel=np.zeros(6))
+        dummy_ids = {"car_dof": [0, 1, 2]}
+        eng_dummy = object.__new__(sim_engine.SimEngine)
+        for task in scene_presets.BENCHMARK_TASKS:
+            cfg_t = scene_presets.get_preset(task, seed=2026)
+            nz = cfg_t["noise"]
+            for k in (
+                "usb_cam_brightness_bias",
+                "usb_cam_gamma",
+                "usb_cam_contrast",
+                "usb_cam_s_curve",
+                "usb_cam_saturation",
+                "usb_cam_wb_gains",
+            ):
+                self.assertNotIn(k, nz, f"DASE7506 {task} must not carry optional ISP key {k}")
+            # Verify omitted ISP & explicit identity ISP are both byte-for-byte identical (no-op fast path)
+            out_omit = eng_dummy._apply_camera_realism({"cfg": cfg_t, "data": dummy_data, "ids": dummy_ids}, raw)
+            cfg_ident = scene_presets.normalize_scene_config(
+                {
+                    "noise": {
+                        "usb_cam_brightness_bias": 0.0,
+                        "usb_cam_gamma": 1.0,
+                        "usb_cam_contrast": 1.0,
+                        "usb_cam_s_curve": 0.0,
+                        "usb_cam_saturation": 1.0,
+                        "usb_cam_wb_gains": [1.0, 1.0, 1.0],
+                    }
+                },
+                base=cfg_t,
+            )
+            out_ident = eng_dummy._apply_camera_realism({"cfg": cfg_ident, "data": dummy_data, "ids": dummy_ids}, raw)
+            self.assertIs(out_omit, raw, f"Omitted ISP on {task} must be zero-copy identity")
+            self.assertIs(out_ident, raw, f"Explicit identity ISP on {task} must be zero-copy identity")
+            self.assertEqual(out_omit.tobytes(), raw.tobytes())
+            self.assertEqual(out_ident.tobytes(), raw.tobytes())
+
+        # 2. Verify each ISP control visibly modulates rendered HTTP output in expected direction
+        _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {
+                "seed": 42,
+                "camera_pitch_deg": 30.31,
+                "lighting": "c55_warm_wood_night",
+                "arm_shadow_mode": "realistic",
+                "block_type": "cube_30",
+                "color": "blue",
+                "arm_xy_cmd": [270.0, 0.0],
+                "usb_cam_brightness_bias": 0.0,
+                "usb_cam_gamma": 1.0,
+                "usb_cam_contrast": 1.0,
+                "usb_cam_s_curve": 0.0,
+                "usb_cam_saturation": 1.0,
+                "usb_cam_wb_gains": [1.0, 1.0, 1.0],
+            },
+        )
+
+        def _cap_rgb():
+            _, cap = _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "capture", "capture_frame": "full"})
+            return np.asarray(PILImage.open(io.BytesIO(base64.b64decode(cap["frame_png_b64"]))).convert("RGB"), dtype=np.float32)
+
+        base_rgb = _cap_rgb()
+        # Gamma > 1 brightens midtones, Gamma < 1 darkens midtones
+        _http_post_json(self.base_url, "/api/scene/config", {"noise": {"usb_cam_gamma": 1.40}})
+        g_hi = _cap_rgb()
+        self.assertGreater(float(g_hi.mean()), float(base_rgb.mean()) + 15.0)
+        _http_post_json(self.base_url, "/api/scene/config", {"noise": {"usb_cam_gamma": 0.70}})
+        g_lo = _cap_rgb()
+        self.assertLess(float(g_lo.mean()), float(base_rgb.mean()) - 15.0)
+
+        # Reset gamma, test contrast > 1 & s_curve > 0 increase dynamic range (std)
+        _http_post_json(self.base_url, "/api/scene/config", {"noise": {"usb_cam_gamma": 1.0, "usb_cam_contrast": 1.30}})
+        c_rgb = _cap_rgb()
+        self.assertGreater(float(c_rgb.std()), float(base_rgb.std()) + 3.0)
+
+        _http_post_json(self.base_url, "/api/scene/config", {"noise": {"usb_cam_contrast": 1.0, "usb_cam_s_curve": 1.0}})
+        s_rgb = _cap_rgb()
+        self.assertGreater(float(s_rgb.std()), float(base_rgb.std()) + 4.0)
+
+        # Reset s_curve, test saturation > 1 boosts chroma spread (max-min per pixel)
+        _http_post_json(self.base_url, "/api/scene/config", {"noise": {"usb_cam_s_curve": 0.0, "usb_cam_saturation": 1.5}})
+        sat_rgb = _cap_rgb()
+        base_chroma = float((base_rgb.max(axis=2) - base_rgb.min(axis=2)).mean())
+        sat_chroma = float((sat_rgb.max(axis=2) - sat_rgb.min(axis=2)).mean())
+        self.assertGreater(sat_chroma, base_chroma * 1.25)
+
+        # Reset saturation, test wb_gains shifts R/B ratio
+        _http_post_json(self.base_url, "/api/scene/config", {"noise": {"usb_cam_saturation": 1.0, "usb_cam_wb_gains": [1.18, 1.0, 0.84]}})
+        wb_rgb = _cap_rgb()
+        base_rb = float(base_rgb[:, :, 0].mean() / max(1.0, base_rgb[:, :, 2].mean()))
+        wb_rb = float(wb_rgb[:, :, 0].mean() / max(1.0, wb_rgb[:, :, 2].mean()))
+        self.assertGreater(wb_rb, base_rb * 1.25)
 
 
 if __name__ == "__main__":

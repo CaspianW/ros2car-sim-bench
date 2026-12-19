@@ -3504,6 +3504,17 @@ class SimEngine:
             img = np.asarray(pil_img, dtype=np.uint8)
 
         brightness_bias = float(noise_cfg.get("usb_cam_brightness_bias", 0.0))
+        gamma = float(noise_cfg.get("usb_cam_gamma", 1.0))
+        contrast = float(noise_cfg.get("usb_cam_contrast", 1.0))
+        s_curve = float(noise_cfg.get("usb_cam_s_curve", 0.0))
+        saturation = float(noise_cfg.get("usb_cam_saturation", 1.0))
+        wb_raw = noise_cfg.get("usb_cam_wb_gains")
+        wb_gains = None
+        if isinstance(wb_raw, (list, tuple)) and len(wb_raw) == 3:
+            wb_arr = np.array([float(wb_raw[0]), float(wb_raw[1]), float(wb_raw[2])], dtype=np.float32)
+            if np.any(np.abs(wb_arr - 1.0) > 1e-4):
+                wb_gains = wb_arr
+
         dist_maps = ctx.get("dist_maps")
         if dist_maps is not None and img.shape[0] == FP_HEIGHT and img.shape[1] == FP_WIDTH:
             try:
@@ -3519,16 +3530,51 @@ class SimEngine:
             except Exception:
                 pass
 
-        if ep_gain is None and ep_grain is None and abs(brightness_bias) <= 1e-4:
+        has_isp = (
+            abs(brightness_bias) > 1e-4
+            or abs(gamma - 1.0) > 1e-4
+            or abs(contrast - 1.0) > 1e-4
+            or abs(s_curve) > 1e-4
+            or abs(saturation - 1.0) > 1e-4
+            or wb_gains is not None
+        )
+        if ep_gain is None and ep_grain is None and not has_isp:
             return img
 
         out = img.astype(np.float32)
         if ep_gain is not None:
             out = out * ep_gain[None, None, :]
+        if wb_gains is not None:
+            out = out * wb_gains[None, None, :]
         if abs(brightness_bias) > 1e-4:
             # Simulates factory usb_cam V4L2 brightness=+50 lift & highlight washout on sunlit targets
             gain_b = 1.0 + 0.0042 * brightness_bias
             out = out * gain_b + 0.92 * brightness_bias
+
+        if abs(gamma - 1.0) > 1e-4 or abs(contrast - 1.0) > 1e-4 or abs(s_curve) > 1e-4 or abs(saturation - 1.0) > 1e-4:
+            x = np.clip(out * (1.0 / 255.0), 0.0, 1.0)
+            if abs(gamma - 1.0) > 1e-4:
+                x = np.power(x, np.float32(1.0 / max(0.2, gamma)))
+            if abs(contrast - 1.0) > 1e-4:
+                x = np.clip(0.5 + (x - 0.5) * np.float32(contrast), 0.0, 1.0)
+            if abs(s_curve) > 1e-4:
+                # Smooth monotonic normalized logistic S-curve around 0.5 with natural highlight roll-off
+                a = np.float32(4.0 * abs(s_curve))
+                sig_0 = 1.0 / (1.0 + math.exp(0.5 * float(a)))
+                sig_1 = 1.0 / (1.0 + math.exp(-0.5 * float(a)))
+                denom = max(1e-6, sig_1 - sig_0)
+                sig_x = 1.0 / (1.0 + np.exp(-a * (x - np.float32(0.5))))
+                y_sig = (sig_x - np.float32(sig_0)) * np.float32(1.0 / denom)
+                x = np.clip(y_sig if s_curve > 0.0 else (np.float32(2.0) * x - y_sig), 0.0, 1.0)
+            if abs(saturation - 1.0) > 1e-4:
+                luma = (
+                    np.float32(0.299) * x[:, :, 0]
+                    + np.float32(0.587) * x[:, :, 1]
+                    + np.float32(0.114) * x[:, :, 2]
+                )[:, :, None]
+                x = np.clip(luma + (x - luma) * np.float32(saturation), 0.0, 1.0)
+            out = x * np.float32(255.0)
+
         if ep_grain is not None and ep_grain.shape == out.shape:
             out = out + ep_grain
         return np.clip(out, 0.0, 255.0).astype(np.uint8)
