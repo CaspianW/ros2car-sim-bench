@@ -93,13 +93,35 @@ def load_mesh_assets():
     return _MESH_ASSETS_CACHE
 
 
-def arm_cmd_to_local_m(arm_xyz):
+def resolve_arm_scale(arm_scale=None):
+    """Return `(x_ref, x_base_m, sx_m, sy_m, sz_m, z_ref, z_drift, z_drift_ref)` in meters/unit."""
+    if not isinstance(arm_scale, dict):
+        return (ARM_X_REF, ARM_X_BASE_M, ARM_X_SCALE, ARM_Y_SCALE, ARM_Z_SCALE, ARM_Z_REF, 0.0, 31.0)
+    sx_mm = float(arm_scale.get("sx_mm_per_unit", ARM_X_SCALE * 1000.0))
+    sx_m = sx_mm / 1000.0
+    sy_m = sx_m * float(arm_scale.get("sy_ratio", ARM_Y_SCALE / max(1e-9, sx_m)))
+    sz_m = sx_m * float(arm_scale.get("sz_ratio", ARM_Z_SCALE / max(1e-9, sx_m)))
+    x_ref = float(arm_scale.get("x_ref", ARM_X_REF))
+    x_base_m = float(arm_scale.get("x_base_m", ARM_X_BASE_M))
+    z_ref = float(arm_scale.get("z_table_cmd", ARM_Z_REF))
+    z_drift = float(arm_scale.get("arm_z_drift", 0.0))
+    z_drift_ref = float(arm_scale.get("z_drift_ref", 31.0))
+    return (x_ref, x_base_m, sx_m, sy_m, sz_m, z_ref, z_drift, z_drift_ref)
+
+
+def arm_cmd_to_local_m(arm_xyz, arm_scale=None):
     x_arm, y_arm, z_arm = (float(v) for v in arm_xyz[:3])
-    return (
-        ARM_X_BASE_M + ARM_X_SCALE * (x_arm - ARM_X_REF),
-        ARM_Y_SCALE * y_arm,
-        max(0.0, (z_arm - ARM_Z_REF) * ARM_Z_SCALE),
-    )
+    if not isinstance(arm_scale, dict):
+        return (
+            ARM_X_BASE_M + ARM_X_SCALE * (x_arm - ARM_X_REF),
+            ARM_Y_SCALE * y_arm,
+            max(0.0, (z_arm - ARM_Z_REF) * ARM_Z_SCALE),
+        )
+    x_ref, x_base_m, sx_m, sy_m, sz_m, z_ref, z_drift, z_drift_ref = resolve_arm_scale(arm_scale)
+    x_m = x_base_m + sx_m * ((x_arm - x_ref) + z_drift * (z_arm - z_drift_ref))
+    y_m = sy_m * y_arm
+    z_m = max(0.0, (z_arm - z_ref) * sz_m)
+    return (x_m, y_m, z_m)
 
 
 def apply_z_drift_to_local_m(pos_local_m, drift_deg=0.0):
@@ -113,13 +135,19 @@ def apply_z_drift_to_local_m(pos_local_m, drift_deg=0.0):
     return (x_m, y_m, z_m)
 
 
-def local_m_to_arm_cmd(pos_local_m):
+def local_m_to_arm_cmd(pos_local_m, arm_scale=None):
     x_m, y_m, z_m = (float(v) for v in pos_local_m[:3])
-    return [
-        round(ARM_X_REF + (x_m - ARM_X_BASE_M) / ARM_X_SCALE, 2),
-        round(y_m / ARM_Y_SCALE, 2),
-        round(ARM_Z_REF + z_m / ARM_Z_SCALE, 2),
-    ]
+    if not isinstance(arm_scale, dict):
+        return [
+            round(ARM_X_REF + (x_m - ARM_X_BASE_M) / ARM_X_SCALE, 2),
+            round(y_m / ARM_Y_SCALE, 2),
+            round(ARM_Z_REF + z_m / ARM_Z_SCALE, 2),
+        ]
+    x_ref, x_base_m, sx_m, sy_m, sz_m, z_ref, z_drift, z_drift_ref = resolve_arm_scale(arm_scale)
+    z_cmd = z_ref + z_m / max(1e-9, sz_m)
+    x_cmd = x_ref + (x_m - x_base_m) / max(1e-9, sx_m) - z_drift * (z_cmd - z_drift_ref)
+    y_cmd = y_m / max(1e-9, sy_m)
+    return [round(x_cmd, 2), round(y_cmd, 2), round(z_cmd, 2)]
 
 
 def arm_rz_to_sh_el(r_w, z_rel):
@@ -187,17 +215,46 @@ def arm_ik_from_local_m(pos_local_m):
     return (q_yaw, q_sh, q_el, q_wrist)
 
 
-def camera_quat_for_pitch(pitch_deg):
-    """Compute MuJoCo camera quaternion `[w, x, y, z]` looking forward & down by `pitch_deg`."""
-    th = math.radians(float(pitch_deg))
-    mat = np.array([
-        [0.0, math.sin(th), -math.cos(th)],
-        [-1.0, 0.0, 0.0],
-        [0.0, math.cos(th), math.sin(th)],
-    ], dtype=np.float64).ravel()
+def camera_cv_rot_from_rpy(pitch_deg, yaw_deg=0.0, roll_deg=0.0):
+    """3x3 matrix mapping car_base (X_fwd, Y_left, Z_up) -> OpenCV camera (X_right, Y_down, Z_fwd).
+
+    Matches `calibrate_probe._compose_arm_cam_R(pitch, yaw, roll)` identically.
+    """
+    r_base = np.array([
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, -1.0],
+        [1.0, 0.0, 0.0],
+    ], dtype=np.float64)
+    cp, sp = math.cos(math.radians(float(pitch_deg))), math.sin(math.radians(float(pitch_deg)))
+    cy, sy = math.cos(math.radians(float(yaw_deg))), math.sin(math.radians(float(yaw_deg)))
+    cr, sr = math.cos(math.radians(float(roll_deg))), math.sin(math.radians(float(roll_deg)))
+    rx = np.array([[1.0, 0.0, 0.0], [0.0, cp, -sp], [0.0, sp, cp]], dtype=np.float64)
+    ry = np.array([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]], dtype=np.float64)
+    rz = np.array([[cr, -sr, 0.0], [sr, cr, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    return rz @ ry @ rx @ r_base
+
+
+def camera_xyaxes_from_rpy(pitch_deg, yaw_deg=0.0, roll_deg=0.0):
+    """Return MuJoCo 6-element camera `xyaxes` matching OpenCV `(pitch, yaw, roll)` in car_base frame."""
+    R_cv = camera_cv_rot_from_rpy(pitch_deg, yaw_deg=yaw_deg, roll_deg=roll_deg)
+    x_mj = R_cv[0]
+    y_mj = -R_cv[1]
+    return [float(x_mj[0]), float(x_mj[1]), float(x_mj[2]), float(y_mj[0]), float(y_mj[1]), float(y_mj[2])]
+
+
+def camera_quat_from_rpy(pitch_deg, yaw_deg=0.0, roll_deg=0.0):
+    """Compute MuJoCo camera quaternion `[w, x, y, z]` for `(pitch_deg, yaw_deg, roll_deg)`."""
+    R_cv = camera_cv_rot_from_rpy(pitch_deg, yaw_deg=yaw_deg, roll_deg=roll_deg)
+    # Columns of R_car_from_mj are [x_mj, y_mj, z_mj] = [R_cv[0], -R_cv[1], -R_cv[2]]
+    mat = np.column_stack([R_cv[0], -R_cv[1], -R_cv[2]]).astype(np.float64).ravel()
     quat = np.zeros(4, dtype=np.float64)
     mujoco.mju_mat2Quat(quat, mat)
     return quat
+
+
+def camera_quat_for_pitch(pitch_deg):
+    """Compute MuJoCo camera quaternion `[w, x, y, z]` looking forward & down by `pitch_deg`."""
+    return camera_quat_from_rpy(pitch_deg, yaw_deg=0.0, roll_deg=0.0)
 
 
 def cam_head_quat_for_pitch(pitch_deg):
@@ -422,26 +479,37 @@ def _target_zone_geoms(targets):
     return "\n".join(assets), "\n".join(bodies), target_qpos_parts
 
 
-def _hex_nut_geoms(nut_style="matte_cyl"):
+def _hex_nut_geoms(nut_style="matte_cyl", nut_to_cup_mm=13.5):
     """Build either legacy matte dark cylinder nut or realistic specular metallic 6-faceted hex nut."""
+    nut_bottom_z = -WRIST_DROP_M + float(nut_to_cup_mm) / 1000.0
+    nut_center_z = nut_bottom_z + 0.00300
+    chamfer_z = nut_center_z + 0.00295
+    site_line = (
+        f'            <site name="nut_bottom_site" pos="0 0.00025 {nut_bottom_z:.5f}" '
+        f'size="0.0015" rgba="0 0 0 0"/>'
+    )
     if str(nut_style or "matte_cyl") == "metallic_hex":
         lines = [
-            '            <geom name="hex_nut" type="box" pos="0 0.00025 -0.05150" euler="0 0 0.00000" '
+            f'            <geom name="hex_nut" type="box" pos="0 0.00025 {nut_center_z:.5f}" euler="0 0 0.00000" '
             'size="0.00537 0.00310 0.00300" material="mat_nut_metal" mass="0.010" contype="4" conaffinity="1"/>',
-            '            <geom name="hex_nut_f1" type="box" pos="0 0.00025 -0.05150" euler="0 0 1.04720" '
+            f'            <geom name="hex_nut_f1" type="box" pos="0 0.00025 {nut_center_z:.5f}" euler="0 0 1.04720" '
             'size="0.00537 0.00310 0.00300" material="mat_nut_metal" mass="0.008" contype="0" conaffinity="0"/>',
-            '            <geom name="hex_nut_f2" type="box" pos="0 0.00025 -0.05150" euler="0 0 2.09440" '
+            f'            <geom name="hex_nut_f2" type="box" pos="0 0.00025 {nut_center_z:.5f}" euler="0 0 2.09440" '
             'size="0.00537 0.00310 0.00300" material="mat_nut_metal" mass="0.007" contype="0" conaffinity="0"/>',
-            '            <geom name="hex_nut_chamfer" type="cylinder" pos="0 0.00025 -0.04855" '
+            f'            <geom name="hex_nut_chamfer" type="cylinder" pos="0 0.00025 {chamfer_z:.5f}" '
             'size="0.00515 0.00025" material="mat_nut_glint" contype="0" conaffinity="0"/>',
-            '            <geom name="hex_nut_glint" type="box" pos="-0.0045 -0.0022 -0.05150" euler="0 0 0.52360" '
+            f'            <geom name="hex_nut_glint" type="box" pos="-0.0045 -0.0022 {nut_center_z:.5f}" euler="0 0 0.52360" '
             'size="0.00028 0.00180 0.00240" material="mat_nut_glint" contype="0" conaffinity="0"/>',
+            f'            <geom name="hex_nut_shade" type="box" pos="-0.0044 0.0026 {nut_center_z:.5f}" euler="0 0 -0.52360" '
+            'size="0.00028 0.00190 0.00245" material="mat_nut" contype="0" conaffinity="0"/>',
+            site_line,
         ]
         return "\n".join(lines)
     return (
         '            <!-- Dark metallic hex nut (z_from_cup = 0.0135 .. 0.0195 -> z_local = -0.0545 .. -0.0485, diameter 12.4 mm) -->\n'
-        '            <geom name="hex_nut" type="cylinder" pos="0 0.00025 -0.05150" size="0.00620 0.00300"\n'
-        '                  material="mat_nut" mass="0.025" contype="4" conaffinity="1"/>'
+        f'            <geom name="hex_nut" type="cylinder" pos="0 0.00025 {nut_center_z:.5f}" size="0.00620 0.00300"\n'
+        '                  material="mat_nut" mass="0.025" contype="4" conaffinity="1"/>\n'
+        + site_line
     )
 
 
@@ -490,8 +558,33 @@ def build_mjcf(cfg=None):
     """Generate complete MuJoCo 4.0 MJCF XML string with official CAD Crobot STL meshes."""
     c = normalize_scene_config(cfg)
     pitch = float(c["camera_pitch_deg"])
+    yaw_deg = float(c.get("camera_yaw_deg", 0.0))
+    roll_deg = float(c.get("camera_roll_deg", 0.0))
     th = math.radians(pitch)
-    cam_xyaxes = [0.0, -1.0, 0.0, math.sin(th), 0.0, math.cos(th)]
+    cam_xyaxes = camera_xyaxes_from_rpy(pitch, yaw_deg=yaw_deg, roll_deg=roll_deg)
+    cam_off_mm = c.get("camera_offset_mm") or [0.0, 0.0, 0.0]
+    cam_pos = (
+        CAM_POS_LOCAL[0] + float(cam_off_mm[0]) / 1000.0,
+        CAM_POS_LOCAL[1] + float(cam_off_mm[1]) / 1000.0,
+        CAM_POS_LOCAL[2] + float(cam_off_mm[2]) / 1000.0,
+    )
+    cam_intr = c.get("camera_intrinsics")
+    if isinstance(cam_intr, dict) and all(k in cam_intr for k in ("fx", "fy", "cx", "cy")):
+        iw, ih = (int(cam_intr.get("image_wh", [640, 480])[0]), int(cam_intr.get("image_wh", [640, 480])[1]))
+        fx_v = float(cam_intr["fx"])
+        fy_v = float(cam_intr["fy"])
+        ppx = 0.5 * iw - float(cam_intr["cx"])
+        ppy = 0.5 * ih - float(cam_intr["cy"])
+        robot_cam_xml = (
+            f'<camera name="robot_cam" pos="{_fmt(cam_pos)}" xyaxes="{_fmt(cam_xyaxes)}" '
+            f'resolution="{iw} {ih}" sensorsize="{iw * 1e-5:.5f} {ih * 1e-5:.5f}" '
+            f'focalpixel="{fx_v:.6f} {fy_v:.6f}" principalpixel="{ppx:.6f} {ppy:.6f}"/>'
+        )
+    else:
+        robot_cam_xml = (
+            f'<camera name="robot_cam" pos="{_fmt(cam_pos)}" xyaxes="{_fmt(cam_xyaxes)}" '
+            f'fovy="{CAM_FOVY_DEG:.4f}"/>'
+        )
 
     fl_cfg = c["floor"]
     fl_rgb1, fl_rgb2 = floor_texture_colors(fl_cfg)
@@ -525,15 +618,20 @@ def build_mjcf(cfg=None):
     car_y = float(car_cfg.get("y", 0.0))
     car_yaw_rad = math.radians(float(car_cfg.get("yaw_deg", 0.0)))
     nut_style = str(car_cfg.get("nut_style", "matte_cyl"))
+    nut_to_cup_mm = float(car_cfg.get("nut_to_cup_mm", 13.5))
+    cup_lip_radius_mm = float(car_cfg.get("cup_lip_radius_mm", 10.5))
+    cup_mouth_r_m = 0.01100 if abs(cup_lip_radius_mm - 10.5) < 1e-6 else (cup_lip_radius_mm / 1000.0)
+    cup_mouth_rim_r_m = cup_mouth_r_m + 0.00040
+    arm_scale = car_cfg.get("arm_scale") if isinstance(car_cfg.get("arm_scale"), dict) else None
     z_drift_deg = float((c.get("noise") or {}).get("arm_z_drift_deg", 0.0))
     arm_local_m = apply_z_drift_to_local_m(
-        arm_cmd_to_local_m(car_cfg.get("arm_xyz", [250.0, 0.0, 62.0])),
+        arm_cmd_to_local_m(car_cfg.get("arm_xyz", [250.0, 0.0, 62.0]), arm_scale=arm_scale),
         drift_deg=z_drift_deg,
     )
     q_yaw, r_w, z_rel = arm_local_m_to_turret_rz(arm_local_m)
     q_sh, q_el = arm_rz_to_sh_el(r_w, z_rel)
     lights_xml = _lights_xml(lp, fill_diffuse, soft_shadow=soft_shadow, metallic_nut=(nut_style == "metallic_hex"))
-    hex_nut_xml = _hex_nut_geoms(nut_style)
+    hex_nut_xml = _hex_nut_geoms(nut_style, nut_to_cup_mm=nut_to_cup_mm)
     cad_meshes_xml = _cad_mesh_assets_xml()
 
     block_assets = []
@@ -735,8 +833,8 @@ def build_mjcf(cfg=None):
         <geom name="cam_usb_strain" type="cylinder" pos="-0.00950 0.00000 -0.00400" euler="0 1.5708 0"
               size="0.00240 0.00300" material="mat_anodized" group="3" contype="0" conaffinity="0"/>
       </body>
-      <!-- Optical robot_cam stays fixed at calibrated CAM_POS_LOCAL for 100% calibration & test compatibility -->
-      <camera name="robot_cam" pos="{_fmt(CAM_POS_LOCAL)}" xyaxes="{_fmt(cam_xyaxes)}" fovy="{CAM_FOVY_DEG:.4f}"/>
+      <!-- Optical robot_cam stays fixed at calibrated CAM_POS_LOCAL unless camera_offset_mm / intrinsics specified -->
+      {robot_cam_xml}
 
       <!-- Articulated Waist-Yaw + Official CAD Double-Parallelogram 4-Bar Linkage + Spring/Hex-Nut/Bellows Cup -->
       <body name="arm_turret" pos="{ARM_TURRET_X:.5f} 0.00000 {ARM_TURRET_Z:.5f}" gravcomp="1">
@@ -789,10 +887,10 @@ def build_mjcf(cfg=None):
                   material="mat_cup" mass="0.01" contype="4" conaffinity="1"/>
             <geom name="cup_bellows_rim" type="cylinder" pos="0 0 -0.06130" size="0.00940 0.00055"
                   material="mat_cup_rim" mass="0.001" contype="0" conaffinity="0"/>
-            <geom name="cup_mouth" type="cylinder" pos="0 0 -0.06575" size="0.01100 0.00225"
+            <geom name="cup_mouth" type="cylinder" pos="0 0 -0.06575" size="{cup_mouth_r_m:.5f} 0.00225"
                   material="mat_cup" mass="0.02" friction="0.02 0.001 0.0001" condim="4"
                   contype="4" conaffinity="1" solimp="0.95 0.99 0.001" solref="0.01 1"/>
-            <geom name="cup_mouth_rim" type="cylinder" pos="0 0 -0.06720" size="0.01140 0.00055"
+            <geom name="cup_mouth_rim" type="cylinder" pos="0 0 -0.06720" size="{cup_mouth_rim_r_m:.5f} 0.00055"
                   material="mat_cup_rim" mass="0.001" contype="0" conaffinity="0"/>
             <site name="cup_mouth_site" pos="0 0 -0.06800" size="0.002" rgba="0 0 0 0"/>
           </body>

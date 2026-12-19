@@ -125,6 +125,11 @@ class SimRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, ev if isinstance(ev, dict) else {})
                 return
 
+            if path == "/api/shadow/report":
+                rep = engine.get_shadow_report()
+                self._send_json(200, rep if isinstance(rep, dict) else {"ok": False})
+                return
+
             if path == "/api/scene/export":
                 cfg = engine.export_scene_config()
                 task_slug = str(cfg.get("task") or cfg.get("preset") or "scene").replace('"', "")
@@ -266,6 +271,14 @@ class SimRequestHandler(BaseHTTPRequestHandler):
                 if isinstance(res, dict):
                     out.update(res)
                 self._send_json(200, out)
+                return
+
+            if path == "/api/shadow/step":
+                res = engine.shadow_step(body)
+                if isinstance(res, dict) and res.get("_http_status") == 409:
+                    self._send_json(409, {k: v for k, v in res.items() if k != "_http_status"})
+                    return
+                self._send_json(200, res if isinstance(res, dict) else {"ok": False})
                 return
 
             if path == "/api/scene/import":

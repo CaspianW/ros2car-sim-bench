@@ -1,4 +1,5 @@
 """Thread-safe MuJoCo 4.0 simulation engine for the Crobot suction car and benchmark platform."""
+import base64
 import copy
 import ctypes
 import gc
@@ -67,8 +68,10 @@ from model_builder import (  # noqa: E402
     build_mjcf,
     cam_head_quat_for_pitch,
     camera_quat_for_pitch,
+    camera_quat_from_rpy,
     load_mesh_assets,
     local_m_to_arm_cmd,
+    resolve_arm_scale,
 )
 from scene_presets import (  # noqa: E402
     BENCHMARK_TASKS,
@@ -229,6 +232,7 @@ def _resolve_sim_ids(model):
         "cup_plunger_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "cup_plunger"),
         "cam_head_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "cam_head"),
         "cup_site_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "cup_mouth_site"),
+        "nut_site_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "nut_bottom_site"),
         "cam_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, "robot_cam"),
         "spring_core_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "spring_core"),
         "spring_ring_ids": [
@@ -697,6 +701,10 @@ class SimEngine:
         self._cmd_wz = 0.0
         self._tp_render_requested = not self._headless
 
+        # Shadow dual-dispatch replay/comparison history (guarded by self._lock)
+        self._shadow_history = []
+        self._shadow_seq = 0
+
     def start(self):
         """Start engine on a background thread (used by unit tests and programmatic callers)."""
         with self._lock:
@@ -1063,13 +1071,29 @@ class SimEngine:
             budget = self._call_budget_snapshot_locked()
         return {"ok": True, "vx": round(vx_c, 4), "wz": round(wz_c, 4), "ttl_s": round(ttl_c, 3), **budget}
 
+    def _arm_cmd_bounds_locked(self):
+        car_cfg = self._scene_config.get("car") or {}
+        asc = car_cfg.get("arm_scale") if isinstance(car_cfg.get("arm_scale"), dict) else None
+        if not asc:
+            return (100.0, 300.0, -40.0, 40.0, 0.0, 140.0)
+        return (
+            float(asc.get("x_min_cmd", 100.0)),
+            float(asc.get("x_max_cmd", 360.0)),
+            float(asc.get("y_min_cmd", -85.0)),
+            float(asc.get("y_max_cmd", 85.0)),
+            float(asc.get("z_min_cmd", -30.0)),
+            float(asc.get("z_max_cmd", 140.0)),
+        )
+
     def set_arm_position(self, x, y, z, wait=False, timeout_s=4.0):
         allowed, rejected = self._gate_agent_call("arm_position")
         if not allowed:
             return rejected
-        tx = _clamp(x, 100.0, 300.0)
-        ty = _clamp(y, -40.0, 40.0)
-        tz = _clamp(z, 0.0, 140.0)
+        with self._lock:
+            x_lo, x_hi, y_lo, y_hi, z_lo, z_hi = self._arm_cmd_bounds_locked()
+        tx = _clamp(x, x_lo, x_hi)
+        ty = _clamp(y, y_lo, y_hi)
+        tz = _clamp(z, z_lo, z_hi)
         before_png = self.get_frame_png() if self._recorder.enabled else None
         evt = threading.Event() if wait else None
         res_box = {}
@@ -1087,6 +1111,8 @@ class SimEngine:
                     "arrived": False,
                     "stalled": True,
                     "stall_reason": "timeout",
+                    "accepted_by_firmware": bool(res_box.get("accepted_by_firmware", True)),
+                    "dropped_reason": res_box.get("dropped_reason"),
                     "arm_cmd_xyz": cmd_list,
                     "arm_actual_xyz": true_actual if expose_tactile else cmd_list,
                     **budget,
@@ -1095,11 +1121,15 @@ class SimEngine:
                 arrived = bool(res_box.get("arrived", True))
                 stalled = bool(res_box.get("stalled", not arrived))
                 stall_reason = res_box.get("stall_reason")
+                accepted_fw = bool(res_box.get("accepted_by_firmware", True))
+                dropped_reason = res_box.get("dropped_reason")
                 out = {
                     "ok": True,
                     "arrived": arrived,
                     "stalled": stalled,
                     "stall_reason": stall_reason,
+                    "accepted_by_firmware": accepted_fw,
+                    "dropped_reason": dropped_reason,
                     "arm_cmd_xyz": cmd_list,
                     "arm_actual_xyz": true_actual if expose_tactile else cmd_list,
                     **budget,
@@ -1126,6 +1156,8 @@ class SimEngine:
             "arrived": False,
             "stalled": False,
             "stall_reason": None,
+            "accepted_by_firmware": True,
+            "dropped_reason": None,
             "arm_cmd_xyz": cmd_list,
             **budget,
         }
@@ -1155,6 +1187,165 @@ class SimEngine:
             after_png=after_png,
         )
         return out
+
+    def shadow_step(self, req):
+        """Synchronous shadow dual-dispatch step for real-to-sim comparison and log replay.
+
+        Accepts `{seq, ts_ms, cmd_type: "arm"|"pump"|"cmd_vel"|"capture", payload, wait_settle, capture_frame}`.
+        """
+        if not isinstance(req, dict):
+            raise ValueError("shadow_step request must be a JSON object")
+        cmd_type = str(req.get("cmd_type") or "capture").strip().lower()
+        if cmd_type not in ("arm", "pump", "cmd_vel", "capture"):
+            raise ValueError(f"unsupported shadow cmd_type '{cmd_type}'; expected arm|pump|cmd_vel|capture")
+        payload = req.get("payload") if isinstance(req.get("payload"), dict) else {}
+        wait_settle = bool(req.get("wait_settle", True))
+        capture_frame = req.get("capture_frame", False)
+        timeout_s = float(req.get("timeout_s", 5.0))
+
+        with self._lock:
+            self._shadow_seq += 1
+            seq = int(req["seq"]) if "seq" in req and req["seq"] is not None else int(self._shadow_seq)
+        ts_ms = float(req["ts_ms"]) if "ts_ms" in req and req["ts_ms"] is not None else round(time.time() * 1000.0, 2)
+
+        accepted_by_firmware = True
+        dropped_reason = None
+        arrived = True
+        stalled = False
+        stall_reason = None
+
+        if cmd_type == "arm":
+            if "xyz" in payload and isinstance(payload["xyz"], (list, tuple)) and len(payload["xyz"]) >= 3:
+                ax, ay, az = float(payload["xyz"][0]), float(payload["xyz"][1]), float(payload["xyz"][2])
+            elif all(k in payload for k in ("x", "y", "z")):
+                ax, ay, az = float(payload["x"]), float(payload["y"]), float(payload["z"])
+            else:
+                raise ValueError("shadow cmd_type='arm' requires payload.x/y/z or payload.xyz")
+            res = self.set_arm_position(ax, ay, az, wait=wait_settle, timeout_s=timeout_s)
+            if isinstance(res, dict) and res.get("_http_status") == 409:
+                return res
+            accepted_by_firmware = bool(res.get("accepted_by_firmware", True))
+            dropped_reason = res.get("dropped_reason")
+            arrived = bool(res.get("arrived", True))
+            stalled = bool(res.get("stalled", False))
+            stall_reason = res.get("stall_reason")
+            if wait_settle:
+                evt_sync = threading.Event()
+                self._enqueue_cmd("shadow_sync", None, evt_sync)
+                evt_sync.wait(timeout=1.5)
+
+        elif cmd_type == "pump":
+            on = bool(payload.get("on", payload.get("pump_on", False)))
+            res = self.set_pump(on)
+            if isinstance(res, dict) and res.get("_http_status") == 409:
+                return res
+            if wait_settle:
+                st0 = self.get_state()
+                target_t = float(st0.get("sim_time_s", 0.0)) + 0.08
+                dl = time.monotonic() + min(2.0, timeout_s)
+                while time.monotonic() < dl:
+                    if float(self.get_state().get("sim_time_s", 0.0)) >= target_t:
+                        break
+                    time.sleep(0.015)
+
+        elif cmd_type == "cmd_vel":
+            vx = float(payload.get("vx", 0.0))
+            wz = float(payload.get("wz", 0.0))
+            ttl_s = float(payload.get("ttl_s", 0.45))
+            res = self.set_cmd_vel(vx, wz, ttl_s=ttl_s)
+            if isinstance(res, dict) and res.get("_http_status") == 409:
+                return res
+            if wait_settle:
+                st0 = self.get_state()
+                target_t = float(st0.get("sim_time_s", 0.0)) + max(0.05, ttl_s + 0.25)
+                dl = time.monotonic() + max(2.0, ttl_s + 3.0)
+                while time.monotonic() < dl:
+                    if float(self.get_state().get("sim_time_s", 0.0)) >= target_t:
+                        break
+                    time.sleep(0.02)
+
+        else:  # "capture"
+            evt_sync = threading.Event()
+            self._enqueue_cmd("shadow_sync", None, evt_sync)
+            evt_sync.wait(timeout=1.5)
+
+        st = self.get_state()
+        cup_obs = st.get("cup_observation") or {}
+        record = {
+            "ok": True,
+            "seq": seq,
+            "ts_ms": ts_ms,
+            "cmd_type": cmd_type,
+            "payload": copy.deepcopy(payload),
+            "accepted_by_firmware": bool(accepted_by_firmware),
+            "dropped_reason": dropped_reason,
+            "sim_cmd_xyz": list(st.get("arm_cmd_xyz") or []),
+            "sim_pose_xyz": list(st.get("arm_actual_xyz") or []),
+            "sim_nut_uv": cup_obs.get("nut_uv_640"),
+            "sim_cup_uv": cup_obs.get("cup_uv_640"),
+            "sim_nut_cam_xyz_mm": cup_obs.get("nut_cam_xyz_mm"),
+            "sim_cup_cam_xyz_mm": cup_obs.get("cup_cam_xyz_mm"),
+            "cup_seal_coverage": float(cup_obs.get("cup_seal_coverage", 0.0)),
+            "cup_seal_candidate": cup_obs.get("cup_seal_candidate"),
+            "pump_on": bool(st.get("pump_on", False)),
+            "attached_block": st.get("attached_block"),
+            "near_deadzone_active": bool(st.get("near_deadzone_active", False)),
+            "odom": st.get("odom"),
+            "ultrasonic_m": st.get("ultrasonic_m"),
+            "sim_time_s": st.get("sim_time_s"),
+            "arrived": bool(arrived),
+            "stalled": bool(stalled),
+            "stall_reason": stall_reason,
+        }
+        with self._lock:
+            self._shadow_history.append(copy.deepcopy(record))
+            if len(self._shadow_history) > 500:
+                self._shadow_history = self._shadow_history[-500:]
+
+        out_step = copy.deepcopy(record)
+        if capture_frame:
+            mode = str(capture_frame).strip().lower() if isinstance(capture_frame, str) else "full"
+            if mode == "thumb":
+                with self._lock:
+                    rgb = None if self._frame_fp_rgb is None else self._frame_fp_rgb.copy()
+                if rgb is not None:
+                    pil_th = PILImage.fromarray(rgb, mode="RGB").resize((320, 240), PILImage.Resampling.BILINEAR)
+                    buf = io.BytesIO()
+                    pil_th.save(buf, format="JPEG", quality=82)
+                    out_step["frame_thumb_jpg_b64"] = base64.b64encode(buf.getvalue()).decode("ascii")
+            else:
+                png_bytes = self.get_frame_png()
+                if png_bytes:
+                    out_step["frame_png_b64"] = base64.b64encode(png_bytes).decode("ascii")
+        return out_step
+
+    def get_shadow_report(self):
+        """Return structured summary of all shadow steps executed in the current episode."""
+        with self._lock:
+            steps = copy.deepcopy(self._shadow_history)
+            preset = str(self._scene_config.get("preset", "custom"))
+            seed = int(self._seed)
+        dropped_by_reason = {}
+        accepted_cnt = 0
+        dropped_cnt = 0
+        for s in steps:
+            if s.get("accepted_by_firmware", True):
+                accepted_cnt += 1
+            else:
+                dropped_cnt += 1
+                r = str(s.get("dropped_reason") or "unknown")
+                dropped_by_reason[r] = dropped_by_reason.get(r, 0) + 1
+        return {
+            "ok": True,
+            "preset": preset,
+            "seed": seed,
+            "step_count": len(steps),
+            "accepted_count": accepted_cnt,
+            "dropped_count": dropped_cnt,
+            "dropped_by_reason": dropped_by_reason,
+            "last_step": steps[-1] if steps else None,
+            "steps": steps,
+        }
 
     def update_scene_config(self, partial_cfg):
         evt = threading.Event()
@@ -1537,21 +1728,66 @@ class SimEngine:
         else:
             ep_static_grain = None
         turn_asym_sign = 1.0 if float(self._rng.random()) < 0.5 else -1.0
+        zero_drift_mm = float(noise_cfg.get("arm_zero_drift_mm", 0.0))
+        if zero_drift_mm > 0.0:
+            arm_zero_drift_xy_mm = (
+                float(_clamp(self._rng.normal(0.0, 0.65 * zero_drift_mm), -zero_drift_mm, zero_drift_mm)),
+                float(_clamp(self._rng.normal(0.0, 0.65 * zero_drift_mm), -zero_drift_mm, zero_drift_mm)),
+            )
+        else:
+            arm_zero_drift_xy_mm = (0.0, 0.0)
+
+        # Optional precomputed OpenCV radial/tangential distortion remap LUT (built once per scene)
+        dist_maps = None
+        cam_intr = cfg.get("camera_intrinsics")
+        if (
+            isinstance(cam_intr, dict)
+            and bool(cam_intr.get("apply_lens_distortion", True))
+            and isinstance(cam_intr.get("dist_coeffs"), (list, tuple))
+            and any(abs(float(v)) > 1e-7 for v in cam_intr["dist_coeffs"])
+            and all(k in cam_intr for k in ("fx", "fy", "cx", "cy"))
+        ):
+            try:
+                import cv2  # type: ignore
+
+                K_mat = np.array(
+                    [
+                        [float(cam_intr["fx"]), 0.0, float(cam_intr["cx"])],
+                        [0.0, float(cam_intr["fy"]), float(cam_intr["cy"])],
+                        [0.0, 0.0, 1.0],
+                    ],
+                    dtype=np.float64,
+                )
+                D_vec = np.array([float(v) for v in cam_intr["dist_coeffs"][:5]], dtype=np.float64)
+                gx, gy = np.meshgrid(
+                    np.arange(FP_WIDTH, dtype=np.float32),
+                    np.arange(FP_HEIGHT, dtype=np.float32),
+                )
+                pts = np.stack([gx.ravel(), gy.ravel()], axis=1).reshape(-1, 1, 2).astype(np.float64)
+                undist = cv2.undistortPoints(pts, K_mat, D_vec, P=K_mat).reshape(FP_HEIGHT, FP_WIDTH, 2)
+                dist_maps = (undist[:, :, 0].astype(np.float32), undist[:, :, 1].astype(np.float32))
+            except Exception:
+                dist_maps = None
 
         mjv_cam = mujoco.MjvCamera()
         mujoco.mjv_defaultFreeCamera(model, mjv_cam)
         mjv_cam.type = mujoco.mjtCamera.mjCAMERA_FREE
 
+        car_cfg = cfg["car"]
+        arm_scale = car_cfg.get("arm_scale") if isinstance(car_cfg.get("arm_scale"), dict) else None
         if reset_pose or prev_arm_m is None:
-            arm_init_cmd = [float(v) for v in cfg["car"]["arm_xyz"]]
+            arm_init_cmd = [float(v) for v in car_cfg["arm_xyz"]]
             z_drift_deg = float((cfg.get("noise") or {}).get("arm_z_drift_deg", 0.0))
             arm_init_m = np.array(
-                apply_z_drift_to_local_m(arm_cmd_to_local_m(arm_init_cmd), drift_deg=z_drift_deg),
+                apply_z_drift_to_local_m(
+                    arm_cmd_to_local_m(arm_init_cmd, arm_scale=arm_scale),
+                    drift_deg=z_drift_deg,
+                ),
                 dtype=np.float64,
             )
         else:
             arm_init_m = np.array(prev_arm_m, dtype=np.float64)
-            arm_init_cmd = local_m_to_arm_cmd(arm_init_m)
+            arm_init_cmd = local_m_to_arm_cmd(arm_init_m, arm_scale=arm_scale)
 
         if reset_episode:
             with self._lock:
@@ -1562,6 +1798,8 @@ class SimEngine:
                 self._ep_terminated = False
                 self._ep_failed_reason = None
                 self._ep_success = False
+                self._shadow_history = []
+                self._shadow_seq = 0
 
         er = cfg.get("eval_rules") or DEFAULT_EVAL_RULES
         self._expose_vacuum_sensor = bool(er.get("expose_vacuum_sensor", self._expose_vacuum_sensor))
@@ -1584,6 +1822,7 @@ class SimEngine:
             "cup_plunger_id": ids["cup_plunger_id"],
             "cam_head_id": ids["cam_head_id"],
             "cup_site_id": ids["cup_site_id"],
+            "nut_site_id": ids["nut_site_id"],
             "cam_id": ids["cam_id"],
             "blocks": blocks,
             "block_gids": block_gids,
@@ -1591,13 +1830,20 @@ class SimEngine:
             "targets": targets,
             "ep_rgb_gain": ep_rgb_gain,
             "ep_static_grain": ep_static_grain,
+            "dist_maps": dist_maps,
             "turn_asym_sign": turn_asym_sign,
+            "arm_zero_drift_xy_mm": arm_zero_drift_xy_mm,
             "arm_move_seq": 0,
             "arm_press_descending": False,
             "overpress_kicked_keys": set(),
+            "post_pump_drop_armed": False,
+            "last_fw_accepted": True,
+            "last_fw_dropped_reason": None,
+            "near_deadzone_active": False,
             "car_target": np.array(data.qpos[ids["car_qpos"]], dtype=np.float64),
             "arm_cmd_xyz": [float(v) for v in arm_init_cmd],
             "arm_eff_cmd_xyz": [float(v) for v in arm_init_cmd],
+            "arm_y_eff_mm": float(arm_init_m[1]) * 1000.0,
             "arm_z_eff_mm": float(arm_init_m[2]) * 1000.0,
             "arm_curr_m": arm_init_m.copy(),
             "arm_goal_m": arm_init_m.copy(),
@@ -1687,29 +1933,56 @@ class SimEngine:
                 elif kind == "arm_pos":
                     tx, ty, tz, res_box = payload
                     ctx["action_count"] += 1
-                    noisy_xyz = self._apply_arm_noise_and_deadband(ctx, [tx, ty, tz])
-                    ctx["arm_cmd_xyz"] = [round(tx, 2), round(ty, 2), round(tz, 2)]
-                    z_drift_deg = float((ctx["cfg"].get("noise") or {}).get("arm_z_drift_deg", 0.0))
-                    prev_arm_z = float(ctx["arm_curr_m"][2])
-                    new_goal_m = apply_z_drift_to_local_m(
-                        arm_cmd_to_local_m(noisy_xyz), drift_deg=z_drift_deg
-                    )
-                    ctx["arm_move_seq"] = int(ctx.get("arm_move_seq", 0)) + 1
-                    ctx["arm_press_descending"] = bool(float(new_goal_m[2]) < prev_arm_z - 1e-4)
-                    ctx["overpress_kicked_keys"] = set()
-                    ctx["arm_goal_m"][:] = new_goal_m
-                    ctx["arm_slew_done_sim_t"] = None
-                    if evt is not None:
-                        ctx["arm_waiters"].append((evt, res_box, float(ctx["data"].time)))
+                    fw_ok, drop_reason = self._check_firmware_arm_gate(ctx, tx, ty, tz)
+                    ctx["last_fw_accepted"] = bool(fw_ok)
+                    ctx["last_fw_dropped_reason"] = drop_reason
+                    if not fw_ok:
+                        # STM32 silently drops out-of-envelope / post-pump command: arm stays in place
+                        res_box["arrived"] = True
+                        res_box["stalled"] = False
+                        res_box["stall_reason"] = None
+                        res_box["accepted_by_firmware"] = False
+                        res_box["dropped_reason"] = drop_reason
+                        force_render = True
+                        if evt is not None:
+                            post_render_evts.append(evt)
+                    else:
+                        res_box["accepted_by_firmware"] = True
+                        res_box["dropped_reason"] = None
+                        arm_scale = (ctx["cfg"].get("car") or {}).get("arm_scale")
+                        noisy_xyz = self._apply_arm_noise_and_deadband(ctx, [tx, ty, tz])
+                        ctx["arm_cmd_xyz"] = [round(tx, 2), round(ty, 2), round(tz, 2)]
+                        z_drift_deg = float((ctx["cfg"].get("noise") or {}).get("arm_z_drift_deg", 0.0))
+                        prev_arm_z = float(ctx["arm_curr_m"][2])
+                        new_goal_m = apply_z_drift_to_local_m(
+                            arm_cmd_to_local_m(noisy_xyz, arm_scale=arm_scale),
+                            drift_deg=z_drift_deg,
+                        )
+                        new_goal_m = self._apply_near_deadzone_kink(ctx, tx, tz, new_goal_m)
+                        ctx["arm_move_seq"] = int(ctx.get("arm_move_seq", 0)) + 1
+                        ctx["arm_press_descending"] = bool(float(new_goal_m[2]) < prev_arm_z - 1e-4)
+                        ctx["overpress_kicked_keys"] = set()
+                        ctx["arm_goal_m"][:] = new_goal_m
+                        ctx["arm_slew_done_sim_t"] = None
+                        if evt is not None:
+                            ctx["arm_waiters"].append((evt, res_box, float(ctx["data"].time)))
 
                 elif kind == "pump":
                     on = bool(payload)
                     ctx["action_count"] += 1
                     ctx["pump_on"] = on
+                    fw_cfg = ctx["cfg"].get("firmware") or {}
+                    if bool(fw_cfg.get("enabled", False)) and bool(fw_cfg.get("post_pump_drop_first_move", False)):
+                        ctx["post_pump_drop_armed"] = True
                     if not on:
                         self._detach_suction(ctx)
                     else:
                         self._try_attach_suction(ctx)
+                    force_render = True
+                    if evt is not None:
+                        post_render_evts.append(evt)
+
+                elif kind == "shadow_sync":
                     force_render = True
                     if evt is not None:
                         post_render_evts.append(evt)
@@ -1885,18 +2158,85 @@ class SimEngine:
                     evt.set()
         return force_render, post_render_evts, orbit_evts, has_orbit_update, orbit_interactive
 
+    def _check_firmware_arm_gate(self, ctx, tx, ty, tz):
+        """Simulate real STM32 firmware silent-drop rules when `cfg.firmware.enabled` is True."""
+        fw = ctx["cfg"].get("firmware") or {}
+        if not bool(fw.get("enabled", False)):
+            return True, None
+        # 1. Optional post-pump UART 1st-move drop bug (validates downstream 0.3s double-send fix)
+        if bool(fw.get("post_pump_drop_first_move", False)) and bool(ctx.get("post_pump_drop_armed", False)):
+            ctx["post_pump_drop_armed"] = False
+            return False, "post_pump_uart_drop"
+        # 2. Hard Z floor limit (e.g. c55 Z < -20.0 silently ignored by STM32)
+        z_floor = fw.get("z_floor_stop_cmd")
+        if z_floor is not None and float(tz) < float(z_floor) - 1e-6:
+            return False, "z_floor_stop"
+        # 3. Radial XY IK hard limits (general and low-Z tight envelope)
+        r_xy = math.hypot(float(tx), float(ty))
+        r_hard = fw.get("max_radial_xy_hard")
+        if r_hard is not None and r_xy > float(r_hard) + 1e-6:
+            return False, "radial_ik_limit"
+        r_low = fw.get("low_z_radial_xy_hard")
+        z_thr = float(fw.get("low_z_radial_z_thresh", 10.0))
+        if r_low is not None and float(tz) <= z_thr and r_xy > float(r_low) + 1e-6:
+            return False, "radial_ik_limit_low_z"
+        return True, None
+
+    def _apply_near_deadzone_kink(self, ctx, tx, tz, pos_local_m):
+        """Apply c55 4-bar near-elbow-fold low-Z sag/inward-retract bias when X < near_deadzone_x."""
+        fw = ctx["cfg"].get("firmware") or {}
+        if not bool(fw.get("enabled", False)):
+            ctx["near_deadzone_active"] = False
+            return pos_local_m
+        x_lim = fw.get("near_deadzone_x")
+        z_lim = float(fw.get("near_deadzone_z", 22.0))
+        if x_lim is None or float(tx) >= float(x_lim) or float(tz) > z_lim:
+            ctx["near_deadzone_active"] = False
+            return pos_local_m
+        # Smooth severity factor in (0, 1] deepening as arm moves closer to chassis & lower in Z
+        fx = _clamp((float(x_lim) - float(tx)) / 30.0, 0.25, 1.0)
+        fz = _clamp((z_lim - float(tz)) / max(1.0, z_lim + 20.0), 0.25, 1.0)
+        sev = 0.5 * fx + 0.5 * fz
+        dx_m = (float(fw.get("near_deadzone_dx_mm", 0.0)) / 1000.0) * sev
+        dz_m = (float(fw.get("near_deadzone_dz_mm", 0.0)) / 1000.0) * sev
+        ctx["near_deadzone_active"] = True
+        x_m, y_m, z_m = (float(v) for v in pos_local_m[:3])
+        return (max(0.05, x_m + dx_m), y_m, max(0.0, z_m + dz_m))
+
     def _apply_arm_noise_and_deadband(self, ctx, cmd_xyz):
         noise_cfg = ctx["cfg"].get("noise") or {}
+        car_cfg = ctx["cfg"].get("car") or {}
+        arm_scale = car_cfg.get("arm_scale") if isinstance(car_cfg.get("arm_scale"), dict) else None
+        _, _, sx_m, sy_m, sz_m, z_ref, _, _ = resolve_arm_scale(arm_scale)
+        sx_mm = sx_m * 1000.0
+        sy_mm = sy_m * 1000.0
+        sz_mm = sz_m * 1000.0
+
         deadband_mm = float(noise_cfg.get("arm_deadband_mm", 0.0))
+        y_backlash_mm = float(noise_cfg.get("arm_y_backlash_mm", 0.0))
         backlash_mm = float(noise_cfg.get("arm_z_backlash_mm", 0.0))
         noise_mm = float(noise_cfg.get("arm_noise_mm", 0.0))
 
         prev_eff = ctx.get("arm_eff_cmd_xyz") or ctx["arm_cmd_xyz"]
         eff = [float(cmd_xyz[0]), float(cmd_xyz[1]), float(cmd_xyz[2])]
 
+        # 0. Waist-turret Y-axis directional backlash (gear hysteresis on Y reversals)
+        if y_backlash_mm > 0.0:
+            y_cmd_mm = eff[1] * sy_mm
+            y_eff_mm = float(ctx.get("arm_y_eff_mm", y_cmd_mm))
+            half_ylash = 0.5 * y_backlash_mm
+            if y_cmd_mm > y_eff_mm + half_ylash:
+                y_eff_mm = y_cmd_mm - half_ylash
+            elif y_cmd_mm < y_eff_mm - half_ylash:
+                y_eff_mm = y_cmd_mm + half_ylash
+            ctx["arm_y_eff_mm"] = y_eff_mm
+            eff[1] = y_eff_mm / max(1e-9, sy_mm)
+        else:
+            ctx["arm_y_eff_mm"] = eff[1] * sy_mm
+
         # 1. Mechanical Z-axis directional backlash (gear play operator)
         if backlash_mm > 0.0:
-            z_cmd_mm = max(0.0, (eff[2] - ARM_Z_REF) * ARM_Z_SCALE * 1000.0)
+            z_cmd_mm = max(0.0, (eff[2] - z_ref) * sz_mm)
             z_eff_mm = float(ctx.get("arm_z_eff_mm", z_cmd_mm))
             half_lash = 0.5 * backlash_mm
             if z_cmd_mm > z_eff_mm + half_lash:
@@ -1904,36 +2244,49 @@ class SimEngine:
             elif z_cmd_mm < z_eff_mm - half_lash:
                 z_eff_mm = z_cmd_mm + half_lash
             ctx["arm_z_eff_mm"] = z_eff_mm
-            eff[2] = ARM_Z_REF + z_eff_mm / (ARM_Z_SCALE * 1000.0)
+            eff[2] = z_ref + z_eff_mm / max(1e-9, sz_mm)
         else:
-            ctx["arm_z_eff_mm"] = max(0.0, (eff[2] - ARM_Z_REF) * ARM_Z_SCALE * 1000.0)
+            ctx["arm_z_eff_mm"] = max(0.0, (eff[2] - z_ref) * sz_mm)
 
         # 2. Per-axis servo deadband
         if deadband_mm > 0.0:
-            scales = (1.0, ARM_Y_SCALE * 1000.0, ARM_Z_SCALE * 1000.0)
+            scales = (sx_mm, sy_mm, sz_mm)
             for i in range(3):
                 if abs(eff[i] - prev_eff[i]) * scales[i] < deadband_mm:
                     eff[i] = float(prev_eff[i])
         ctx["arm_eff_cmd_xyz"] = list(eff)
 
+        # 2b. Episode-level waist zero-point drift (small constant offset per run)
+        zdrift_x, zdrift_y = ctx.get("arm_zero_drift_xy_mm") or (0.0, 0.0)
+        if abs(zdrift_x) > 1e-6 or abs(zdrift_y) > 1e-6:
+            eff[0] += float(zdrift_x) / max(1e-9, sx_mm)
+            eff[1] += float(zdrift_y) / max(1e-9, sy_mm)
+
         # 3. Servo placement noise (supports both legacy arm_noise_mm and explicit XY/Z jitter)
         xy_jit = float(noise_cfg.get("arm_xy_jitter_mm", 0.0))
         z_jit = float(noise_cfg.get("arm_z_jitter_mm", 0.0))
         if noise_mm > 0.0:
-            eff[0] += float(self._rng.normal(0.0, noise_mm * 0.72))
-            eff[1] += float(self._rng.normal(0.0, (noise_mm * 0.72) / (ARM_Y_SCALE * 1000.0)))
-            eff[2] += float(self._rng.normal(0.0, (noise_mm * 0.55) / (ARM_Z_SCALE * 1000.0)))
+            eff[0] += float(self._rng.normal(0.0, noise_mm * 0.72)) / max(1e-9, sx_mm)
+            eff[1] += float(self._rng.normal(0.0, noise_mm * 0.72)) / max(1e-9, sy_mm)
+            eff[2] += float(self._rng.normal(0.0, noise_mm * 0.55)) / max(1e-9, sz_mm)
         if xy_jit > 0.0:
             dx_mm = _clamp(float(self._rng.normal(0.0, 0.55 * xy_jit)), -xy_jit, xy_jit)
             dy_mm = _clamp(float(self._rng.normal(0.0, 0.55 * xy_jit)), -xy_jit, xy_jit)
-            eff[0] += dx_mm
-            eff[1] += dy_mm / (ARM_Y_SCALE * 1000.0)
+            eff[0] += dx_mm / max(1e-9, sx_mm)
+            eff[1] += dy_mm / max(1e-9, sy_mm)
         if z_jit > 0.0:
             dz_mm = _clamp(float(self._rng.normal(0.0, 0.55 * z_jit)), -z_jit, z_jit)
-            eff[2] += dz_mm / (ARM_Z_SCALE * 1000.0)
-        eff[0] = _clamp(eff[0], 100.0, 300.0)
-        eff[1] = _clamp(eff[1], -40.0, 40.0)
-        eff[2] = _clamp(eff[2], 0.0, 140.0)
+            eff[2] += dz_mm / max(1e-9, sz_mm)
+
+        x_lo = float(arm_scale.get("x_min_cmd", 100.0)) if arm_scale else 100.0
+        x_hi = float(arm_scale.get("x_max_cmd", 300.0)) if arm_scale else 300.0
+        y_lo = float(arm_scale.get("y_min_cmd", -40.0)) if arm_scale else -40.0
+        y_hi = float(arm_scale.get("y_max_cmd", 40.0)) if arm_scale else 40.0
+        z_lo = float(arm_scale.get("z_min_cmd", 0.0)) if arm_scale else 0.0
+        z_hi = float(arm_scale.get("z_max_cmd", 140.0)) if arm_scale else 140.0
+        eff[0] = _clamp(eff[0], x_lo, x_hi)
+        eff[1] = _clamp(eff[1], y_lo, y_hi)
+        eff[2] = _clamp(eff[2], z_lo, z_hi)
         return eff
 
     def _handle_update_config(self, ctx, partial, res_box):
@@ -1949,24 +2302,31 @@ class SimEngine:
         self._expose_vacuum_sensor = bool(er.get("expose_vacuum_sensor", self._expose_vacuum_sensor))
         self._expose_tactile_stall = bool(er.get("expose_tactile_stall", self._expose_tactile_stall))
         changed_keys = {
-            k for k in ("camera_pitch_deg", "floor", "wall", "lighting", "car", "blocks", "targets", "noise", "eval_rules", "preset", "task")
+            k for k in (
+                "camera_pitch_deg", "camera_yaw_deg", "camera_roll_deg",
+                "camera_offset_mm", "camera_intrinsics", "firmware",
+                "floor", "wall", "lighting", "car", "blocks", "targets",
+                "noise", "eval_rules", "preset", "task",
+            )
             if new_cfg.get(k) != old_cfg.get(k)
         }
         if not changed_keys:
             return False
 
-        # Fast path 1: noise / eval_rules only
-        if changed_keys <= {"noise", "eval_rules"}:
+        # Fast path 1: noise / eval_rules / firmware only
+        if changed_keys <= {"noise", "eval_rules", "firmware"}:
             ctx["cfg"] = copy.deepcopy(new_cfg)
             return True
 
-        # Fast path 2: camera_pitch_deg (and optionally noise/eval_rules) in-place
-        if changed_keys <= {"camera_pitch_deg", "noise", "eval_rules"}:
+        # Fast path 2: camera orientation (and optionally noise/eval_rules/firmware) in-place
+        if changed_keys <= {"camera_pitch_deg", "camera_yaw_deg", "camera_roll_deg", "noise", "eval_rules", "firmware"}:
             ctx["cfg"] = copy.deepcopy(new_cfg)
             model = ctx["model"]
             data = ctx["data"]
             pitch = new_cfg["camera_pitch_deg"]
-            model.cam_quat[ctx["cam_id"]] = camera_quat_for_pitch(pitch)
+            yaw_d = float(new_cfg.get("camera_yaw_deg", 0.0))
+            roll_d = float(new_cfg.get("camera_roll_deg", 0.0))
+            model.cam_quat[ctx["cam_id"]] = camera_quat_from_rpy(pitch, yaw_deg=yaw_d, roll_deg=roll_d)
             model.body_quat[ctx["cam_head_id"]] = cam_head_quat_for_pitch(pitch)
             mujoco.mj_forward(model, data)
             return True
@@ -2754,7 +3114,15 @@ class SimEngine:
             # Tightened physical contact envelope: rejects mid-air hover (> +1.0 mm)
             if not (-0.0045 <= dz <= 0.0010):
                 continue
-            cov = compute_cup_top_coverage(lu, lv, half_u, half_v, radius_m=CUP_MOUTH_RADIUS_M)
+            car_cfg = ctx["cfg"].get("car") or {}
+            cup_r_m = float(car_cfg.get("cup_lip_radius_mm", CUP_MOUTH_RADIUS_M * 1000.0)) / 1000.0
+            cov = compute_cup_top_coverage(lu, lv, half_u, half_v, radius_m=cup_r_m)
+            # Near-deadzone elbow-fold micro-tilt vacuum leak penalty (reproduces c55 trial08 A/B swap)
+            if ctx.get("near_deadzone_active"):
+                fw_cfg = ctx["cfg"].get("firmware") or {}
+                seal_pen = float(fw_cfg.get("near_deadzone_seal_penalty", 0.0))
+                if seal_pen > 0.0:
+                    cov = max(0.0, cov - seal_pen)
             if cov >= min_cov:
                 err = abs(dz) + math.hypot(lu, lv) - 0.01 * cov
                 if best is None or err < best[0]:
@@ -2818,10 +3186,52 @@ class SimEngine:
                         min_d = d_bumper
         return round(_clamp(min_d, 0.02, 4.0), 4)
 
-    def _compute_cup_observation(self, ctx):
-        """Compute exact analytical projection of cup_mouth_site into robot_cam."""
+    def _project_world_point_uv(self, ctx, p_world):
+        """Project a 3D world point into robot_cam `(uv_640, cam_xyz_mm)` matching active intrinsics & distortion."""
         data = ctx["data"]
         cam_id = ctx["cam_id"]
+        p_cam = data.cam_xpos[cam_id]
+        R_wc = data.cam_xmat[cam_id].reshape(3, 3)
+        p_mj = R_wc.T @ (np.asarray(p_world, dtype=np.float64) - p_cam)
+        x_cv = float(p_mj[0])
+        y_cv = float(-p_mj[1])
+        z_cv = float(-p_mj[2])
+        cam_xyz_mm = [round(x_cv * 1000.0, 1), round(y_cv * 1000.0, 1), round(z_cv * 1000.0, 1)]
+        if z_cv <= 0.02:
+            return None, cam_xyz_mm
+        xn = x_cv / z_cv
+        yn = y_cv / z_cv
+        cam_intr = ctx["cfg"].get("camera_intrinsics")
+        if isinstance(cam_intr, dict) and all(k in cam_intr for k in ("fx", "fy", "cx", "cy")):
+            fx = float(cam_intr["fx"])
+            fy = float(cam_intr["fy"])
+            cx = float(cam_intr["cx"])
+            cy = float(cam_intr["cy"])
+            if bool(cam_intr.get("apply_lens_distortion", True)) and ctx.get("dist_maps") is not None:
+                dc = cam_intr.get("dist_coeffs") or []
+                k1 = float(dc[0]) if len(dc) > 0 else 0.0
+                k2 = float(dc[1]) if len(dc) > 1 else 0.0
+                p1 = float(dc[2]) if len(dc) > 2 else 0.0
+                p2 = float(dc[3]) if len(dc) > 3 else 0.0
+                k3 = float(dc[4]) if len(dc) > 4 else 0.0
+                r2 = xn * xn + yn * yn
+                rad = 1.0 + k1 * r2 + k2 * r2 * r2 + k3 * r2 * r2 * r2
+                xd = xn * rad + 2.0 * p1 * xn * yn + p2 * (r2 + 2.0 * xn * xn)
+                yd = yn * rad + p1 * (r2 + 2.0 * yn * yn) + 2.0 * p2 * xn * yn
+                u = cx + fx * xd
+                v = cy + fy * yd
+            else:
+                u = cx + fx * xn
+                v = cy + fy * yn
+        else:
+            fy = FP_HEIGHT / (2.0 * math.tan(math.radians(CAM_FOVY_DEG) * 0.5))
+            u = 0.5 * FP_WIDTH + fy * xn
+            v = 0.5 * FP_HEIGHT + fy * yn
+        return [round(u, 2), round(v, 2)], cam_xyz_mm
+
+    def _compute_cup_observation(self, ctx):
+        """Compute exact analytical projection of cup_mouth_site & nut_bottom_site into robot_cam."""
+        data = ctx["data"]
         cup_plunger_id = ctx["cup_plunger_id"]
         z_dot = float(data.xmat[cup_plunger_id].reshape(3, 3)[2, 2])
         cup_tilt_deg = round(math.degrees(math.acos(_clamp(z_dot, -1.0, 1.0))), 3)
@@ -2831,6 +3241,8 @@ class SimEngine:
         overpress = bool(q_spring >= 0.0115)
 
         p_cup = data.site_xpos[ctx["cup_site_id"]]
+        car_cfg = ctx["cfg"].get("car") or {}
+        cup_r_m = float(car_cfg.get("cup_lip_radius_mm", CUP_MOUTH_RADIUS_M * 1000.0)) / 1000.0
         best_cov = 0.0
         best_cov_blk = None
         for b in ctx["blocks"]:
@@ -2841,32 +3253,38 @@ class SimEngine:
             if align < 0.96:
                 continue
             loc = R2.T @ (p_cup - p2)
-            cov = compute_cup_top_coverage(float(loc[u_idx]), float(loc[v_idx]), half_u, half_v)
+            cov = compute_cup_top_coverage(float(loc[u_idx]), float(loc[v_idx]), half_u, half_v, radius_m=cup_r_m)
             if cov > best_cov:
                 best_cov = cov
                 best_cov_blk = b["name"]
-        p_cam = data.cam_xpos[cam_id]
-        R_wc = data.cam_xmat[cam_id].reshape(3, 3)
-        p_mj = R_wc.T @ (p_cup - p_cam)
-        x_cv = float(p_mj[0])
-        y_cv = float(-p_mj[1])
-        z_cv = float(-p_mj[2])
-        cam_xyz_mm = [round(x_cv * 1000.0, 1), round(y_cv * 1000.0, 1), round(z_cv * 1000.0, 1)]
-        if z_cv <= 0.02:
+        if ctx.get("near_deadzone_active"):
+            fw_cfg = ctx["cfg"].get("firmware") or {}
+            seal_pen = float(fw_cfg.get("near_deadzone_seal_penalty", 0.0))
+            if seal_pen > 0.0:
+                best_cov = max(0.0, best_cov - seal_pen)
+
+        cup_uv, cam_xyz_mm = self._project_world_point_uv(ctx, p_cup)
+        nut_site_id = int(ctx.get("nut_site_id", -1))
+        if nut_site_id >= 0:
+            nut_uv, nut_cam_xyz_mm = self._project_world_point_uv(ctx, data.site_xpos[nut_site_id])
+        else:
+            nut_uv, nut_cam_xyz_mm = None, None
+
+        if cup_uv is None:
             return {
                 "observable": False,
                 "in_frame": False,
                 "cup_uv_640": None,
                 "cup_cam_xyz_mm": cam_xyz_mm,
+                "nut_uv_640": nut_uv,
+                "nut_cam_xyz_mm": nut_cam_xyz_mm,
                 "cup_tilt_deg": cup_tilt_deg,
                 "spring_compression_mm": spring_compression_mm,
                 "overpress": overpress,
                 "cup_seal_coverage": round(best_cov, 3),
                 "cup_seal_candidate": best_cov_blk,
             }
-        fy = FP_HEIGHT / (2.0 * math.tan(math.radians(CAM_FOVY_DEG) * 0.5))
-        u = 0.5 * FP_WIDTH + fy * (x_cv / z_cv)
-        v = 0.5 * FP_HEIGHT + fy * (y_cv / z_cv)
+        u, v = float(cup_uv[0]), float(cup_uv[1])
         in_frame = (0.0 <= u < FP_WIDTH) and (0.0 <= v < FP_HEIGHT)
         observable = in_frame and (12.0 <= u <= FP_WIDTH - 12.0) and (24.0 <= v <= FP_HEIGHT - 8.0)
         return {
@@ -2874,6 +3292,8 @@ class SimEngine:
             "in_frame": bool(in_frame),
             "cup_uv_640": [round(u, 1), round(v, 1)],
             "cup_cam_xyz_mm": cam_xyz_mm,
+            "nut_uv_640": nut_uv,
+            "nut_cam_xyz_mm": nut_cam_xyz_mm,
             "cup_tilt_deg": cup_tilt_deg,
             "spring_compression_mm": spring_compression_mm,
             "overpress": overpress,
@@ -2937,12 +3357,32 @@ class SimEngine:
             )
             img = np.asarray(pil_img, dtype=np.uint8)
 
-        if ep_gain is None and ep_grain is None:
+        brightness_bias = float(noise_cfg.get("usb_cam_brightness_bias", 0.0))
+        dist_maps = ctx.get("dist_maps")
+        if dist_maps is not None and img.shape[0] == FP_HEIGHT and img.shape[1] == FP_WIDTH:
+            try:
+                import cv2  # type: ignore
+
+                img = cv2.remap(
+                    img,
+                    dist_maps[0],
+                    dist_maps[1],
+                    interpolation=cv2.INTER_LINEAR,
+                    borderMode=cv2.BORDER_REPLICATE,
+                )
+            except Exception:
+                pass
+
+        if ep_gain is None and ep_grain is None and abs(brightness_bias) <= 1e-4:
             return img
 
         out = img.astype(np.float32)
         if ep_gain is not None:
             out = out * ep_gain[None, None, :]
+        if abs(brightness_bias) > 1e-4:
+            # Simulates factory usb_cam V4L2 brightness=+50 lift & highlight washout on sunlit targets
+            gain_b = 1.0 + 0.0042 * brightness_bias
+            out = out * gain_b + 0.92 * brightness_bias
         if ep_grain is not None and ep_grain.shape == out.shape:
             out = out + ep_grain
         return np.clip(out, 0.0, 255.0).astype(np.uint8)
@@ -3019,7 +3459,8 @@ class SimEngine:
         ids = ctx["ids"]
         car_qpos = ids["car_qpos"]
         car_x, car_y, car_yaw = (float(v) for v in data.qpos[car_qpos])
-        arm_actual = local_m_to_arm_cmd(self._cup_local_m(ctx))
+        arm_scale = (ctx["cfg"].get("car") or {}).get("arm_scale")
+        arm_actual = local_m_to_arm_cmd(self._cup_local_m(ctx), arm_scale=arm_scale)
         arm_moving = bool(
             np.linalg.norm(ctx["arm_goal_m"] - ctx["arm_curr_m"]) > 1e-4
             or np.linalg.norm(data.qvel[ids["arm_motion_dof"]]) > 0.02
@@ -3090,6 +3531,9 @@ class SimEngine:
             "arm_moving": arm_moving,
             "stalled": bool(ctx.get("arm_stalled", False)),
             "stall_reason": ctx.get("arm_stall_reason"),
+            "accepted_by_firmware": bool(ctx.get("last_fw_accepted", True)),
+            "dropped_reason": ctx.get("last_fw_dropped_reason"),
+            "near_deadzone_active": bool(ctx.get("near_deadzone_active", False)),
             "pump_on": bool(ctx["pump_on"]),
             "attached_block": ctx["attached_block"],
             "ultrasonic_m": us_m,

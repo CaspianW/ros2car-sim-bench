@@ -67,6 +67,68 @@ LIGHTING_PRESETS = {
         "fill_intensity": 0.20,
         "soft_shadow": True,
     },
+    "c55_warm_wood_night": {
+        "azimuth_deg": 64.0,
+        "elevation_deg": 34.0,
+        "intensity": 1.08,
+        "ambient": 0.25,
+        "tint_rgb": [1.08, 0.91, 0.72],
+        "cast_shadow": True,
+        "shadow_size": 2048,
+        "key_diffuse_scale": 0.34,
+        "fill_intensity": 0.22,
+        "soft_shadow": False,
+    },
+    "c55_bright_daylight_wood": {
+        "azimuth_deg": 52.0,
+        "elevation_deg": 44.0,
+        "intensity": 1.32,
+        "ambient": 0.48,
+        "tint_rgb": [1.03, 0.99, 0.92],
+        "cast_shadow": True,
+        "shadow_size": 2048,
+        "key_diffuse_scale": 0.36,
+        "fill_intensity": 0.38,
+        "soft_shadow": False,
+    },
+}
+
+DEFAULT_FIRMWARE_CONFIG = {
+    "enabled": False,
+    "z_floor_stop_cmd": None,
+    "max_radial_xy_hard": None,
+    "low_z_radial_xy_hard": None,
+    "low_z_radial_z_thresh": 10.0,
+    "near_deadzone_x": None,
+    "near_deadzone_z": 22.0,
+    "near_deadzone_dx_mm": 0.0,
+    "near_deadzone_dz_mm": 0.0,
+    "near_deadzone_seal_penalty": 0.0,
+    "post_pump_drop_first_move": False,
+}
+
+C55_CAMERA_INTRINSICS = {
+    "image_wh": [640, 480],
+    "fx": 492.111152,
+    "fy": 495.423991,
+    "cx": 315.249085,
+    "cy": 243.659192,
+    "dist_coeffs": [0.016344, -0.08881, 0.007675, -0.020158, 0.0],
+    "apply_lens_distortion": True,
+}
+
+C55_FIRMWARE_CONFIG = {
+    "enabled": True,
+    "z_floor_stop_cmd": -20.0,
+    "max_radial_xy_hard": 345.0,
+    "low_z_radial_xy_hard": 334.0,
+    "low_z_radial_z_thresh": 10.0,
+    "near_deadzone_x": 235.0,
+    "near_deadzone_z": 16.0,
+    "near_deadzone_dx_mm": -5.5,
+    "near_deadzone_dz_mm": -3.5,
+    "near_deadzone_seal_penalty": 0.35,
+    "post_pump_drop_first_move": False,
 }
 
 NUT_STYLES = ("matte_cyl", "metallic_hex")
@@ -772,6 +834,113 @@ PRESETS = {
         "noise": copy.deepcopy(REAL_CAR_FULL_NOISE),
         "eval_rules": copy.deepcopy(BENCHMARK_EVAL_RULES["bench_l6_dual_sort"]),
     },
+    "c55_twin_31deg": {
+        "preset": "c55_twin_31deg",
+        "task": "c55_twin_31deg",
+        "camera_pitch_deg": 30.88,
+        "camera_yaw_deg": 4.50,
+        "camera_roll_deg": -0.08,
+        "camera_offset_mm": [28.0, 0.4, -51.6],
+        "camera_intrinsics": copy.deepcopy(C55_CAMERA_INTRINSICS),
+        "floor": {"color": "#b5895d", "texture": "wood", "reflectance": 0.05, "specular": 0.14},
+        "wall": {"color": "#d8ccb8", "x_m": 1.45},
+        "lighting": {"preset": "c55_warm_wood_night", **LIGHTING_PRESETS["c55_warm_wood_night"]},
+        "car": {
+            "x": 0.0,
+            "y": 0.0,
+            "yaw_deg": 0.0,
+            "arm_xyz": [250.0, 0.0, 130.0],
+            "nut_style": "metallic_hex",
+            "nut_to_cup_mm": 14.9,
+            "cup_lip_radius_mm": 10.0,
+            "arm_scale": {
+                "sx_mm_per_unit": 0.605,
+                "sy_ratio": 1.620,
+                "sz_ratio": 1.690,
+                "x_ref": 250.0,
+                "x_base_m": 0.185,
+                "z_table_cmd": -22.0,
+                "arm_z_drift": 0.032,
+                "z_drift_ref": 31.0,
+                "x_min_cmd": 100.0,
+                "x_max_cmd": 360.0,
+                "y_min_cmd": -85.0,
+                "y_max_cmd": 85.0,
+                "z_min_cmd": -30.0,
+                "z_max_cmd": 140.0,
+            },
+        },
+        "blocks": [],
+        "targets": [],
+        "firmware": copy.deepcopy(C55_FIRMWARE_CONFIG),
+        "noise": {
+            **copy.deepcopy(ZERO_NOISE),
+            "arm_y_backlash_mm": 2.8,
+            "arm_z_backlash_mm": 1.5,
+            "arm_zero_drift_mm": 0.4,
+            "strict_suction_seal": True,
+            "suction_min_coverage": 0.92,
+            "overpress_reject_mm": 25.0,
+        },
+        "eval_rules": copy.deepcopy(DEFAULT_EVAL_RULES),
+    },
+    "c55_twin_23deg": {
+        "preset": "c55_twin_23deg",
+        "task": "c55_twin_23deg",
+        "camera_pitch_deg": 23.45,
+        "camera_yaw_deg": 5.55,
+        "camera_roll_deg": -0.08,
+        "camera_offset_mm": [25.5, -0.85, -52.2],
+        "camera_intrinsics": copy.deepcopy(C55_CAMERA_INTRINSICS),
+        "floor": {"color": "#c99c6b", "texture": "wood", "reflectance": 0.08, "specular": 0.20},
+        "wall": {"color": "#e5dfd4", "x_m": 1.45},
+        "lighting": {"preset": "c55_bright_daylight_wood", **LIGHTING_PRESETS["c55_bright_daylight_wood"]},
+        "car": {
+            "x": 0.0,
+            "y": 0.0,
+            "yaw_deg": 0.0,
+            "arm_xyz": [250.0, 0.0, 130.0],
+            "nut_style": "metallic_hex",
+            "nut_to_cup_mm": 15.2,
+            "cup_lip_radius_mm": 10.0,
+            "arm_scale": {
+                "sx_mm_per_unit": 0.645,
+                "sy_ratio": 1.525,
+                "sz_ratio": 1.565,
+                "x_ref": 250.0,
+                "x_base_m": 0.185,
+                "z_table_cmd": -22.0,
+                "arm_z_drift": 0.0164,
+                "z_drift_ref": 34.0,
+                "x_min_cmd": 100.0,
+                "x_max_cmd": 360.0,
+                "y_min_cmd": -85.0,
+                "y_max_cmd": 85.0,
+                "z_min_cmd": -30.0,
+                "z_max_cmd": 140.0,
+            },
+        },
+        "blocks": [],
+        "targets": [],
+        "firmware": copy.deepcopy(C55_FIRMWARE_CONFIG),
+        "noise": {
+            **copy.deepcopy(ZERO_NOISE),
+            "arm_y_backlash_mm": 2.8,
+            "arm_z_backlash_mm": 1.5,
+            "arm_zero_drift_mm": 0.4,
+            "usb_cam_brightness_bias": 26.0,
+            "strict_suction_seal": True,
+            "suction_min_coverage": 0.92,
+            "overpress_reject_mm": 25.0,
+        },
+        "eval_rules": copy.deepcopy(DEFAULT_EVAL_RULES),
+    },
+}
+
+PRESETS["c55_twin"] = {
+    **copy.deepcopy(PRESETS["c55_twin_31deg"]),
+    "preset": "c55_twin",
+    "task": "c55_twin",
 }
 
 BENCHMARK_TASKS = (
@@ -901,6 +1070,38 @@ def normalize_scene_config(cfg=None, base=None):
         out.setdefault("tag", "")
     if "camera_pitch_deg" in cfg:
         out["camera_pitch_deg"] = round(_clamp(cfg["camera_pitch_deg"], 10.0, 55.0), 2)
+    if "camera_yaw_deg" in cfg:
+        out["camera_yaw_deg"] = round(_clamp(cfg["camera_yaw_deg"], -25.0, 25.0), 3)
+    if "camera_roll_deg" in cfg:
+        out["camera_roll_deg"] = round(_clamp(cfg["camera_roll_deg"], -15.0, 15.0), 3)
+    if isinstance(cfg.get("camera_offset_mm"), (list, tuple)) and len(cfg["camera_offset_mm"]) == 3:
+        out["camera_offset_mm"] = [
+            round(_clamp(cfg["camera_offset_mm"][0], -120.0, 120.0), 3),
+            round(_clamp(cfg["camera_offset_mm"][1], -80.0, 80.0), 3),
+            round(_clamp(cfg["camera_offset_mm"][2], -120.0, 120.0), 3),
+        ]
+    if "camera_intrinsics" in cfg:
+        ci = cfg.get("camera_intrinsics")
+        if isinstance(ci, dict):
+            prev_ci = copy.deepcopy(out.get("camera_intrinsics")) if isinstance(out.get("camera_intrinsics"), dict) else {}
+            wh = ci.get("image_wh", prev_ci.get("image_wh", [640, 480]))
+            prev_ci["image_wh"] = [int(wh[0]), int(wh[1])] if isinstance(wh, (list, tuple)) and len(wh) >= 2 else [640, 480]
+            if "fx" in ci:
+                prev_ci["fx"] = round(_clamp(ci["fx"], 100.0, 2500.0), 6)
+            if "fy" in ci:
+                prev_ci["fy"] = round(_clamp(ci["fy"], 100.0, 2500.0), 6)
+            if "cx" in ci:
+                prev_ci["cx"] = round(_clamp(ci["cx"], 0.0, 2500.0), 6)
+            if "cy" in ci:
+                prev_ci["cy"] = round(_clamp(ci["cy"], 0.0, 2500.0), 6)
+            if isinstance(ci.get("dist_coeffs"), (list, tuple)) and len(ci["dist_coeffs"]) >= 4:
+                prev_ci["dist_coeffs"] = [round(_clamp(v, -2.0, 2.0), 6) for v in ci["dist_coeffs"][:5]]
+            if "apply_lens_distortion" in ci:
+                prev_ci["apply_lens_distortion"] = bool(ci["apply_lens_distortion"])
+            prev_ci.setdefault("apply_lens_distortion", True)
+            out["camera_intrinsics"] = prev_ci
+        elif ci is None:
+            out.pop("camera_intrinsics", None)
 
     if isinstance(cfg.get("floor"), dict):
         fl = cfg["floor"]
@@ -962,12 +1163,48 @@ def normalize_scene_config(cfg=None, base=None):
             out["car"]["y"] = round(_clamp(car["y"], -2.5, 2.5), 4)
         if "yaw_deg" in car:
             out["car"]["yaw_deg"] = round(float(car["yaw_deg"]), 2)
+        if "arm_scale" in car:
+            asc = car.get("arm_scale")
+            if isinstance(asc, dict):
+                prev_asc = copy.deepcopy(out["car"].get("arm_scale")) if isinstance(out["car"].get("arm_scale"), dict) else {}
+                for k_f, lo, hi, nd in (
+                    ("sx_mm_per_unit", 0.20, 2.50, 5),
+                    ("sy_ratio", 0.30, 3.00, 5),
+                    ("sz_ratio", 0.30, 3.00, 5),
+                    ("x_ref", 100.0, 350.0, 3),
+                    ("x_base_m", 0.05, 0.35, 5),
+                    ("z_table_cmd", -80.0, 40.0, 3),
+                    ("arm_z_drift", -0.5, 0.5, 5),
+                    ("z_drift_ref", -40.0, 120.0, 3),
+                    ("x_min_cmd", 50.0, 250.0, 2),
+                    ("x_max_cmd", 250.0, 420.0, 2),
+                    ("y_min_cmd", -120.0, 0.0, 2),
+                    ("y_max_cmd", 0.0, 120.0, 2),
+                    ("z_min_cmd", -60.0, 20.0, 2),
+                    ("z_max_cmd", 80.0, 200.0, 2),
+                ):
+                    if k_f in asc and asc[k_f] is not None:
+                        prev_asc[k_f] = round(_clamp(asc[k_f], lo, hi), nd)
+                out["car"]["arm_scale"] = prev_asc
+            elif asc is None:
+                out["car"].pop("arm_scale", None)
+        if "nut_to_cup_mm" in car and car["nut_to_cup_mm"] is not None:
+            out["car"]["nut_to_cup_mm"] = round(_clamp(car["nut_to_cup_mm"], 8.0, 35.0), 3)
+        if "cup_lip_radius_mm" in car and car["cup_lip_radius_mm"] is not None:
+            out["car"]["cup_lip_radius_mm"] = round(_clamp(car["cup_lip_radius_mm"], 5.0, 20.0), 3)
         if isinstance(car.get("arm_xyz"), (list, tuple)) and len(car["arm_xyz"]) == 3:
             ax, ay, az = (float(v) for v in car["arm_xyz"])
+            asc_cur = out["car"].get("arm_scale") if isinstance(out["car"].get("arm_scale"), dict) else None
+            x_lo = float(asc_cur.get("x_min_cmd", 100.0)) if asc_cur else 100.0
+            x_hi = float(asc_cur.get("x_max_cmd", 300.0)) if asc_cur else 300.0
+            y_lo = float(asc_cur.get("y_min_cmd", -40.0)) if asc_cur else -40.0
+            y_hi = float(asc_cur.get("y_max_cmd", 40.0)) if asc_cur else 40.0
+            z_lo = float(asc_cur.get("z_min_cmd", 0.0)) if asc_cur else 0.0
+            z_hi = float(asc_cur.get("z_max_cmd", 140.0)) if asc_cur else 140.0
             out["car"]["arm_xyz"] = [
-                round(_clamp(ax, 100.0, 300.0), 2),
-                round(_clamp(ay, -40.0, 40.0), 2),
-                round(_clamp(az, 0.0, 140.0), 2),
+                round(_clamp(ax, x_lo, x_hi), 2),
+                round(_clamp(ay, y_lo, y_hi), 2),
+                round(_clamp(az, z_lo, z_hi), 2),
             ]
         if car.get("nut_style") in NUT_STYLES:
             out["car"]["nut_style"] = car["nut_style"]
@@ -1084,8 +1321,40 @@ def normalize_scene_config(cfg=None, base=None):
             out["noise"]["suction_min_coverage"] = round(_clamp(nz["suction_min_coverage"], 0.35, 1.0), 3)
         if "overpress_reject_mm" in nz:
             out["noise"]["overpress_reject_mm"] = round(_clamp(nz["overpress_reject_mm"], 0.0, 50.0), 2)
+        if "arm_y_backlash_mm" in nz:
+            out["noise"]["arm_y_backlash_mm"] = round(_clamp(nz["arm_y_backlash_mm"], 0.0, 15.0), 2)
+        if "arm_zero_drift_mm" in nz:
+            out["noise"]["arm_zero_drift_mm"] = round(_clamp(nz["arm_zero_drift_mm"], 0.0, 10.0), 3)
+        if "usb_cam_brightness_bias" in nz:
+            out["noise"]["usb_cam_brightness_bias"] = round(_clamp(nz["usb_cam_brightness_bias"], -64.0, 64.0), 2)
     for k, v in ZERO_NOISE.items():
         out["noise"].setdefault(k, v)
+
+    if isinstance(cfg.get("firmware"), dict):
+        fw_in = cfg["firmware"]
+        fw_out = copy.deepcopy(out.get("firmware")) if isinstance(out.get("firmware"), dict) else copy.deepcopy(DEFAULT_FIRMWARE_CONFIG)
+        if "enabled" in fw_in:
+            fw_out["enabled"] = bool(fw_in["enabled"])
+        for k_opt, lo, hi in (
+            ("z_floor_stop_cmd", -60.0, 40.0),
+            ("max_radial_xy_hard", 150.0, 450.0),
+            ("low_z_radial_xy_hard", 150.0, 450.0),
+            ("near_deadzone_x", 100.0, 300.0),
+        ):
+            if k_opt in fw_in:
+                fw_out[k_opt] = None if fw_in[k_opt] is None else round(_clamp(fw_in[k_opt], lo, hi), 2)
+        for k_num, lo, hi, nd in (
+            ("low_z_radial_z_thresh", -30.0, 80.0, 2),
+            ("near_deadzone_z", -30.0, 80.0, 2),
+            ("near_deadzone_dx_mm", -25.0, 25.0, 2),
+            ("near_deadzone_dz_mm", -25.0, 25.0, 2),
+            ("near_deadzone_seal_penalty", 0.0, 1.0, 3),
+        ):
+            if k_num in fw_in and fw_in[k_num] is not None:
+                fw_out[k_num] = round(_clamp(fw_in[k_num], lo, hi), nd)
+        if "post_pump_drop_first_move" in fw_in:
+            fw_out["post_pump_drop_first_move"] = bool(fw_in["post_pump_drop_first_move"])
+        out["firmware"] = fw_out
 
     out.setdefault("eval_rules", copy.deepcopy(BENCHMARK_EVAL_RULES.get(out.get("preset", ""), DEFAULT_EVAL_RULES)))
     if isinstance(cfg.get("eval_rules"), dict):
