@@ -351,7 +351,9 @@ def _brass_standoffs_xml():
 
 def _fourbar_linkage_geoms_xml(end_effector_style="legacy"):
     """Pure-visual double-parallelogram linkage geoms inside arm_turret, synced analytically each step."""
-    tube_mat = "mat_c55_tube" if str(end_effector_style or "legacy") == "c55_real_acrylic" else "mat_tube"
+    is_c55 = str(end_effector_style or "legacy") == "c55_real_acrylic"
+    tube_mat = "mat_c55_tube" if is_c55 else "mat_tube"
+    link_mat = "mat_c55_acrylic" if is_c55 else "mat_linkage_alu"
     sr = ARM_SHOULDER_DX
     sz = ARM_SHOULDER_DZ
     stop_r, stop_z = sr + PAR_SH_TOP_DR, sz + PAR_SH_TOP_DZ
@@ -361,33 +363,33 @@ def _fourbar_linkage_geoms_xml(end_effector_style="legacy"):
     sh_ang = math.atan2(-PAR_SH_TOP_DZ, PAR_SH_TOP_DR)
 
     lines = [
-        # Shoulder fixed rear-upper anodized rocker ear plates (connecting S -> S_mid -> S_top) + silver bolts
+        # Shoulder fixed rear-upper rocker ear plates (connecting S -> S_mid -> S_top) + silver bolts
         f'        <geom name="sh_rocker_l" type="box" pos="{0.5 * (sr + stop_r):.5f} {PAR_BELL_Y:.5f} {0.5 * (sz + stop_z):.5f}" '
-        f'euler="0 {sh_ang:.5f} 0" size="{0.5 * sh_len + 0.0055:.5f} 0.00190 0.00520" material="mat_linkage_alu" group="3" contype="0" conaffinity="0"/>',
+        f'euler="0 {sh_ang:.5f} 0" size="{0.5 * sh_len + 0.0055:.5f} 0.00190 0.00520" material="{link_mat}" group="3" contype="0" conaffinity="0"/>',
         f'        <geom name="sh_rocker_r" type="box" pos="{0.5 * (sr + stop_r):.5f} {-PAR_BELL_Y:.5f} {0.5 * (sz + stop_z):.5f}" '
-        f'euler="0 {sh_ang:.5f} 0" size="{0.5 * sh_len + 0.0055:.5f} 0.00190 0.00520" material="mat_linkage_alu" group="3" contype="0" conaffinity="0"/>',
+        f'euler="0 {sh_ang:.5f} 0" size="{0.5 * sh_len + 0.0055:.5f} 0.00190 0.00520" material="{link_mat}" group="3" contype="0" conaffinity="0"/>',
         f'        <geom name="bolt_s_top" type="cylinder" pos="{stop_r:.5f} 0.00000 {stop_z:.5f}" euler="1.5708 0 0" '
         f'size="0.00320 {PAR_UPPER_Y + 0.0035:.5f}" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>',
         f'        <geom name="bolt_s_mid" type="cylinder" pos="{smid_r:.5f} 0.00000 {smid_z:.5f}" euler="1.5708 0 0" '
         f'size="0.00300 {PAR_UPPER_Y + 0.0035:.5f}" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>',
 
-        # Upper-arm dual parallel flat aluminum pushrods (S_top <-> E_top & S_mid <-> E_mid, L/R symmetric)
+        # Upper-arm dual parallel pushrods (S_top <-> E_top & S_mid <-> E_mid, L/R symmetric)
         f'        <geom name="par_up_top_l" type="box" pos="{stop_r:.5f} {PAR_UPPER_Y:.5f} {stop_z:.5f}" euler="0 0.05 0" '
-        f'size="{0.5 * ARM_L1 + 0.0045:.5f} 0.00160 0.00340" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+        f'size="{0.5 * ARM_L1 + 0.0045:.5f} 0.00160 0.00340" material="{link_mat}" contype="0" conaffinity="0"/>',
         f'        <geom name="par_up_top_r" type="box" pos="{stop_r:.5f} {-PAR_UPPER_Y:.5f} {stop_z:.5f}" euler="0 0.05 0" '
-        f'size="{0.5 * ARM_L1 + 0.0045:.5f} 0.00160 0.00340" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+        f'size="{0.5 * ARM_L1 + 0.0045:.5f} 0.00160 0.00340" material="{link_mat}" contype="0" conaffinity="0"/>',
         f'        <geom name="par_up_mid_l" type="box" pos="{smid_r:.5f} {PAR_UPPER_Y:.5f} {smid_z:.5f}" euler="0 0.05 0" '
-        f'size="{0.5 * ARM_L1 + 0.0045:.5f} 0.00150 0.00300" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+        f'size="{0.5 * ARM_L1 + 0.0045:.5f} 0.00150 0.00300" material="{link_mat}" contype="0" conaffinity="0"/>',
         f'        <geom name="par_up_mid_r" type="box" pos="{smid_r:.5f} {-PAR_UPPER_Y:.5f} {smid_z:.5f}" euler="0 0.05 0" '
-        f'size="{0.5 * ARM_L1 + 0.0045:.5f} 0.00150 0.00300" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+        f'size="{0.5 * ARM_L1 + 0.0045:.5f} 0.00150 0.00300" material="{link_mat}" contype="0" conaffinity="0"/>',
 
-        # Elbow vertical triangular bellcrank plates (E, E_top, E_front) — hollow CNC truss (3 perimeter bars per side)
-        f'        <geom name="el_bell_rear_l" type="box" pos="0.10 {PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.01900 0.00180 0.00400" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
-        f'        <geom name="el_bell_rear_r" type="box" pos="0.10 {-PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.01900 0.00180 0.00400" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
-        f'        <geom name="el_bell_bot_l" type="box" pos="0.10 {PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.02800 0.00180 0.00400" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
-        f'        <geom name="el_bell_bot_r" type="box" pos="0.10 {-PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.02800 0.00180 0.00400" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
-        f'        <geom name="el_bell_hyp_l" type="box" pos="0.10 {PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.03900 0.00180 0.00400" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
-        f'        <geom name="el_bell_hyp_r" type="box" pos="0.10 {-PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.03900 0.00180 0.00400" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+        # Elbow vertical triangular bellcrank plates (E, E_top, E_front) — hollow truss (3 perimeter bars per side)
+        f'        <geom name="el_bell_rear_l" type="box" pos="0.10 {PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.01900 0.00180 0.00400" material="{link_mat}" contype="0" conaffinity="0"/>',
+        f'        <geom name="el_bell_rear_r" type="box" pos="0.10 {-PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.01900 0.00180 0.00400" material="{link_mat}" contype="0" conaffinity="0"/>',
+        f'        <geom name="el_bell_bot_l" type="box" pos="0.10 {PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.02800 0.00180 0.00400" material="{link_mat}" contype="0" conaffinity="0"/>',
+        f'        <geom name="el_bell_bot_r" type="box" pos="0.10 {-PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.02800 0.00180 0.00400" material="{link_mat}" contype="0" conaffinity="0"/>',
+        f'        <geom name="el_bell_hyp_l" type="box" pos="0.10 {PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.03900 0.00180 0.00400" material="{link_mat}" contype="0" conaffinity="0"/>',
+        f'        <geom name="el_bell_hyp_r" type="box" pos="0.10 {-PAR_BELL_Y:.5f} 0.10" euler="0 0.05 0" size="0.03900 0.00180 0.00400" material="{link_mat}" contype="0" conaffinity="0"/>',
 
         # Silver hex pivot bolts at E_top, E_mid, E_front
         f'        <geom name="bolt_e_top" type="cylinder" pos="0.10 0.00000 0.10" euler="1.5708 0 0" '
@@ -397,19 +399,38 @@ def _fourbar_linkage_geoms_xml(end_effector_style="legacy"):
         f'        <geom name="bolt_e_front" type="cylinder" pos="0.10 0.00000 0.10" euler="1.5708 0 0" '
         f'size="0.00330 {PAR_BELL_Y + 0.0038:.5f}" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
 
-        # Forearm front parallel pull-rod (E_front <-> W_front, strictly parallel to main forearm E <-> W)
+        # Forearm parallel linkage bar(s) — glossy black acrylic in c55_real_acrylic, aluminum in legacy
         f'        <geom name="par_fore_l" type="box" pos="0.15 {PAR_FORE_Y:.5f} 0.05" euler="0 0.05 0" '
-        f'size="{0.5 * ARM_L2 + 0.0045:.5f} 0.00170 0.00340" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+        f'size="{0.5 * ARM_L2 + 0.0045:.5f} {"0.00145 0.00280" if is_c55 else "0.00170 0.00340"}" material="{link_mat}" contype="0" conaffinity="0"/>',
         f'        <geom name="par_fore_r" type="box" pos="0.15 {-PAR_FORE_Y:.5f} 0.05" euler="0 0.05 0" '
-        f'size="{0.5 * ARM_L2 + 0.0045:.5f} 0.00170 0.00340" material="mat_linkage_alu" contype="0" conaffinity="0"/>',
+        f'size="{0.5 * ARM_L2 + 0.0045:.5f} {"0.00145 0.00280" if is_c55 else "0.00170 0.00340"}" material="{link_mat}" contype="0" conaffinity="0"/>',
+        *(
+            [
+                f'        <geom name="par_fore_bot_l" type="box" pos="0.15 0.01100 0.03" euler="0 0.05 0" '
+                f'size="{0.5 * ARM_L2 + 0.0045:.5f} 0.00145 0.00280" material="{link_mat}" contype="0" conaffinity="0"/>',
+                f'        <geom name="par_fore_bot_r" type="box" pos="0.15 -0.01100 0.03" euler="0 0.05 0" '
+                f'size="{0.5 * ARM_L2 + 0.0045:.5f} 0.00145 0.00280" material="{link_mat}" contype="0" conaffinity="0"/>',
+            ]
+            if is_c55
+            else []
+        ),
 
-        # Soft translucent silicone pneumatic air tube arching smoothly from elbow to wrist fitting (6 segments)
-        f'        <geom name="arm_tube_0" type="capsule" pos="0.12 0.008 0.10" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
-        f'        <geom name="arm_tube_1" type="capsule" pos="0.13 0.008 0.09" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
-        f'        <geom name="arm_tube_2" type="capsule" pos="0.14 0.008 0.08" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
-        f'        <geom name="arm_tube_3" type="capsule" pos="0.15 0.008 0.07" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
-        f'        <geom name="arm_tube_4" type="capsule" pos="0.16 0.008 0.06" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
-        f'        <geom name="arm_tube_5" type="capsule" pos="0.17 0.008 0.05" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
+        # Soft translucent silicone pneumatic air tube arching smoothly from elbow to wrist fitting
+        *(
+            [
+                f'        <geom name="arm_tube_{k}" type="capsule" pos="0.14 0.000 0.08" euler="0 0.05 0" size="0.00220 0.008" material="{tube_mat}" contype="0" conaffinity="0"/>'
+                for k in range(12)
+            ]
+            if is_c55
+            else [
+                f'        <geom name="arm_tube_0" type="capsule" pos="0.12 0.008 0.10" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
+                f'        <geom name="arm_tube_1" type="capsule" pos="0.13 0.008 0.09" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
+                f'        <geom name="arm_tube_2" type="capsule" pos="0.14 0.008 0.08" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
+                f'        <geom name="arm_tube_3" type="capsule" pos="0.15 0.008 0.07" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
+                f'        <geom name="arm_tube_4" type="capsule" pos="0.16 0.008 0.06" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
+                f'        <geom name="arm_tube_5" type="capsule" pos="0.17 0.008 0.05" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
+            ]
+        ),
     ]
     return "\n".join(lines)
 
@@ -434,39 +455,78 @@ def _rev_mesh_xml(name, profile_rz, n_seg=36):
     return f'    <mesh name="{name}" vertex="{vstr}" face="{fstr}"/>'
 
 
+def _extruded_xz_plate_mesh_xml(name, poly_mm, center_mm, half_thick_m=0.00150):
+    """Build watertight extruded 2D X-Z polygon mesh along Y with split flat-face & perimeter normals."""
+    n = len(poly_mm)
+    cx, cz = center_mm[0] / 1000.0, center_mm[1] / 1000.0
+    ht = float(half_thick_m)
+    verts = []
+    faces = []
+    # Group A (0..n): flat +Y face (strictly +Y normal)
+    for x, z in poly_mm:
+        verts.extend((x / 1000.0, +ht, z / 1000.0))
+    verts.extend((cx, +ht, cz))
+    c_pos = n
+    # Group B (n+1..2n+1): flat -Y face (strictly -Y normal)
+    off_b = n + 1
+    for x, z in poly_mm:
+        verts.extend((x / 1000.0, -ht, z / 1000.0))
+    verts.extend((cx, -ht, cz))
+    c_neg = off_b + n
+    # Group C (2n+2..4n+1): perimeter side wall (crisp edge normals, unblended with flat acrylic faces!)
+    off_c_pos = off_b + n + 1
+    for x, z in poly_mm:
+        verts.extend((x / 1000.0, +ht, z / 1000.0))
+    off_c_neg = off_c_pos + n
+    for x, z in poly_mm:
+        verts.extend((x / 1000.0, -ht, z / 1000.0))
+
+    for i in range(n):
+        inext = (i + 1) % n
+        faces.extend((c_pos, inext, i))
+        faces.extend((c_neg, off_b + i, off_b + inext))
+        faces.extend((off_c_pos + i, off_c_pos + inext, off_c_neg + inext,
+                      off_c_pos + i, off_c_neg + inext, off_c_neg + i))
+    vstr = " ".join(f"{v:.5f}" for v in verts)
+    fstr = " ".join(str(k) for k in faces)
+    return f'    <mesh name="{name}" vertex="{vstr}" face="{fstr}"/>'
+
+
 def _c55_procedural_meshes_xml(nut_to_cup_mm=12.1, cup_mouth_r_m=0.0100):
-    """Generate smooth inline procedural meshes for c55_real_acrylic: bell cup, helical spring coil, chamfered hex nut."""
+    """Generate smooth inline procedural meshes for c55_real_acrylic: bell cup, compact spring coil, hex nut, triangular shark-fin wrist plate."""
     z_bot = -WRIST_DROP_M
     h_cup = max(0.0085, float(nut_to_cup_mm) / 1000.0)
     z_top = z_bot + h_cup
-    r_lip = max(0.0086, min(0.0102, float(cup_mouth_r_m) * 0.96))
-    # 1. Watertight translucent frosted silicone bell suction cup (outer neck -> convex shoulder -> subtle step -> flared lip -> inner hollow)
+    r_lip = max(0.0088, min(0.0100, float(cup_mouth_r_m) * 0.96))
+    # 1. Watertight bell-shaped frosted silicone cup: cylindrical neck -> convex mid-belly -> crisp step crease -> thick stepped sealing lip
     outer_pts = [
-        (0.00530, 0.00),
-        (0.00560, 0.04),
-        (0.00565, 0.34),
-        (0.00635, 0.44),
-        (0.00735, 0.56),
-        (0.00805, 0.68),
-        (0.00790, 0.74),
-        (0.00895, 0.85),
-        (r_lip, 0.95),
-        (r_lip - 0.00030, 1.00),
+        (0.00520, 0.00),
+        (0.00545, 0.04),
+        (0.00550, 0.30),
+        (0.00635, 0.40),
+        (0.00765, 0.52),
+        (0.00815, 0.63),
+        (0.00775, 0.71),
+        (0.00755, 0.74),
+        (0.00885, 0.80),
+        (r_lip, 0.89),
+        (r_lip + 0.00010, 0.96),
+        (r_lip - 0.00035, 1.00),
     ]
     inner_pts = [
-        (r_lip - 0.00165, 1.00),
-        (r_lip - 0.00205, 0.88),
-        (0.00595, 0.66),
-        (0.00335, 0.38),
+        (r_lip - 0.00185, 1.00),
+        (r_lip - 0.00215, 0.86),
+        (0.00585, 0.65),
+        (0.00330, 0.36),
         (0.00315, 0.03),
-        (0.00530, 0.00),
+        (0.00520, 0.00),
     ]
     cup_prof = [(r, z_top - t * h_cup) for r, t in (outer_pts + inner_pts)]
-    cup_mesh = _rev_mesh_xml("mesh_c55_bell_cup", cup_prof, n_seg=36)
+    cup_mesh = _rev_mesh_xml("mesh_c55_bell_cup", cup_prof, n_seg=40)
 
-    # 2. Hollow pitched stainless-steel helical spring coil torus (R=4.25 mm, slim wire r=0.45 mm, ~8 deg pitch)
+    # 2. Compact bright stainless-steel helical spring coil torus (R=4.15 mm, wire r=0.44 mm, ~7.5 deg pitch)
     nu, nv = 28, 10
-    R_coil, r_wire, pitch_amp = 0.00425, 0.00045, 0.00068
+    R_coil, r_wire, pitch_amp = 0.00415, 0.00044, 0.00058
     s_verts, s_faces = [], []
     for iu in range(nu):
         u = 2.0 * math.pi * iu / float(nu)
@@ -492,23 +552,34 @@ def _c55_procedural_meshes_xml(nut_to_cup_mm=12.1, cup_mouth_r_m=0.0100):
         f'face="{" ".join(str(idx) for idx in s_faces)}"/>'
     )
 
-    # 3. True 6-faceted machined metallic hex nut with conical top bevel (AF=11.4 mm -> R_corner=6.58 mm, H=7.8 mm)
-    h_nut = 0.00780
+    # 3. True 6-faceted polished steel hex nut with conical top bevel + stepped bottom washer collar (AF=11.4 mm, H=8.0 mm)
+    h_nut = 0.00800
     r_hex = 0.01140 / math.sqrt(3.0)
     nut_prof = [
-        (0.00260, z_top + h_nut),
+        (0.00250, z_top + h_nut),
         (0.00495, z_top + h_nut),
         (r_hex, z_top + h_nut - 0.00125),
-        (r_hex, z_top + 0.00045),
-        (r_hex - 0.00045, z_top),
-        (0.00260, z_top),
+        (r_hex, z_top + 0.00110),
+        (r_hex - 0.00045, z_top + 0.00070),
+        (0.00565, z_top + 0.00065),
+        (0.00565, z_top),
+        (0.00250, z_top),
     ]
     nut_mesh = _rev_mesh_xml("mesh_c55_hex_nut", nut_prof, n_seg=6)
-    return "\n".join((cup_mesh, spring_mesh, nut_mesh))
+
+    # 4. Compact real-proportion single-peak triangular shark-fin glossy black acrylic wrist side plate (matches c55_wrist_left_side.jpg)
+    # Upper peak at (-12.0, -11.5 mm) & rear heel at (-28.5, -25.5 mm) -> 21.5 mm forearm bar separation & BOTH stacked brass visible in 30.3 deg FPV!
+    shark_poly_mm = [
+        (-30.0, -34.5), (19.5, -34.5), (24.0, -32.2), (24.8, -28.5), (23.2, -24.8),
+        (18.5, -23.6), (11.5, -25.0), (4.5, -19.5), (-3.5, -9.5), (-8.5, -5.2),
+        (-12.0, -4.5), (-17.5, -6.5), (-25.5, -13.5), (-33.5, -22.5), (-33.0, -31.0),
+    ]
+    plate_mesh = _extruded_xz_plate_mesh_xml("mesh_c55_wrist_plate", shark_poly_mm, center_mm=(3.0, -33.0), half_thick_m=0.00150)
+    return "\n".join((cup_mesh, spring_mesh, nut_mesh, plate_mesh))
 
 
-def _c55_brass_hex_standoff_geoms(prefix, x_m, z_m, half_len_y=0.00950, af_m=0.00560):
-    """Build a crisp 6-faceted golden brass hex standoff spanning along Y between wrist acrylic plates."""
+def _c55_brass_hex_standoff_geoms(prefix, x_m, z_m, half_len_y=0.00620, af_m=0.00580):
+    """Build a crisp short-chunky 6-faceted golden brass hex standoff spanning along Y between narrow acrylic wrist plates."""
     hx = af_m / math.sqrt(3.0) * 0.8660254
     hz = af_m * 0.50
     lines = []
@@ -522,114 +593,91 @@ def _c55_brass_hex_standoff_geoms(prefix, x_m, z_m, half_len_y=0.00950, af_m=0.0
 
 
 def _c55_wrist_assembly_xml():
-    """High-fidelity glossy black acrylic dual-plate c55 wrist, slim brass standoffs, red push-fit collar & left white spacer."""
-    wx, wz = WRIST_PIN_DX, WRIST_PIN_DZ          # (-0.030, +0.0085) main forearm lower-rear pivot
-    wfx, wfz = wx + PAR_FRONT_DR, wz + PAR_FRONT_DZ  # (+0.022, +0.0085) upper parallel linkage front ear
-    yl, yr = 0.01050, -0.01050                   # 2.8 mm acrylic plates spaced 18.2 mm inner face-to-face
-    ht = 0.00140                                 # half plate thickness (2.8 mm glossy cast acrylic)
+    """v2.2 high-fidelity compact narrow-spacing triangular shark-fin black acrylic wrist, 3 chunky brass standoffs, red collar & left white spacer."""
+    peak_x, peak_z = -0.01200, -0.01150          # single triangular peak upper hinge (well inside 30.3 deg FPV -> both brass + white spacer visible!)
+    rear_x, rear_z = -0.02850, -0.02550          # lower rear-heel hinge (16.5mm aft, 14mm below -> 21.5mm perpendicular gap between forearm bars!)
+    front_x, front_z = 0.01950, -0.02850         # front low-nose brass standoff visible in 3/4 view
+    yl, yr = 0.00770, -0.00770                   # 3.0 mm acrylic plates -> 12.4 mm inner gap, 18.4 mm outer wrist width
     lines = [
-        # Invisible structural collider identical to legacy wrist_clevis
+        # Invisible structural collider matching legacy wrist_clevis + cad_end_link total mass (~0.102 kg) for identical settling dynamics
         '          <geom name="wrist_clevis" type="box" pos="-0.002 0 -0.0138" size="0.0070 0.0098 0.0175" '
-        'rgba="0 0 0 0" mass="0.02" contype="4" conaffinity="1"/>',
+        'rgba="0 0 0 0" mass="0.086" contype="4" conaffinity="1"/>',
 
-        # Horizontal glossy black acrylic bottom plate raised to z=-0.0315..-0.0285 so 16 mm spring + hex nut stay unobstructed!
-        '          <geom name="c55_bot_plate" type="box" pos="-0.00750 0.00000 -0.03000" size="0.01850 0.00910 0.00145" '
+        # Dual narrow-spacing extruded triangular single-peak shark-fin glossy black acrylic side plates
+        f'          <geom name="c55_plate_l" type="mesh" mesh="mesh_c55_wrist_plate" pos="0.00000 {yl:.5f} 0.00000" '
         'material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
-        # Mortise-and-tenon tabs protruding cleanly into side plates
-        '          <geom name="c55_bot_tab_r" type="box" pos="-0.01550 0.00000 -0.03000" size="0.00360 0.01210 0.00140" '
+        f'          <geom name="c55_plate_r" type="mesh" mesh="mesh_c55_wrist_plate" pos="0.00000 {yr:.5f} 0.00000" '
+        'material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+
+        # Subtle lightening-hole trim accents on side plate webs
+        f'          <geom name="c55_hole_l1" type="cylinder" pos="-0.01150 {yl + 0.00148:.5f} -0.01750" euler="1.5708 0 0" '
+        'size="0.00250 0.00012" material="mat_c55_acrylic_edge" contype="0" conaffinity="0"/>',
+        f'          <geom name="c55_hole_r1" type="cylinder" pos="-0.01150 {yr - 0.00148:.5f} -0.01750" euler="1.5708 0 0" '
+        'size="0.00250 0.00012" material="mat_c55_acrylic_edge" contype="0" conaffinity="0"/>',
+
+        # Horizontal glossy black acrylic bottom plate (z=-0.0345..-0.0315), leaving 13.4 mm exposed spring underneath!
+        '          <geom name="c55_bot_plate" type="box" pos="-0.00650 0.00000 -0.03300" size="0.01700 0.00620 0.00150" '
+        'material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        # Mortise-and-tenon tabs keyed into left/right triangular side plates
+        '          <geom name="c55_bot_tab_r" type="box" pos="-0.01550 0.00000 -0.03300" size="0.00360 0.00930 0.00145" '
         'material="mat_c55_acrylic_edge" contype="0" conaffinity="0"/>',
-        '          <geom name="c55_bot_tab_f" type="box" pos="0.00450 0.00000 -0.03000" size="0.00360 0.01210 0.00140" '
+        '          <geom name="c55_bot_tab_f" type="box" pos="0.00450 0.00000 -0.03300" size="0.00360 0.00930 0.00145" '
         'material="mat_c55_acrylic_edge" contype="0" conaffinity="0"/>',
 
-        # Sleek tapered dual lower wrist side-plate rails + rounded front nose & rear heel lobes (L & R)
-        f'          <geom name="c55_side_l_low" type="box" pos="-0.00350 {yl:.5f} -0.02600" size="0.02450 {ht:.5f} 0.00560" '
-        'material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_side_r_low" type="box" pos="-0.00350 {yr:.5f} -0.02600" size="0.02450 {ht:.5f} 0.00560" '
-        'material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_nose_l" type="cylinder" pos="0.02100 {yl:.5f} -0.02600" euler="1.5708 0 0" '
-        f'size="0.00580 {ht:.5f}" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_nose_r" type="cylinder" pos="0.02100 {yr:.5f} -0.02600" euler="1.5708 0 0" '
-        f'size="0.00580 {ht:.5f}" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_heel_l" type="cylinder" pos="-0.02850 {yl:.5f} -0.02550" euler="1.5708 0 0" '
-        f'size="0.00600 {ht:.5f}" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_heel_r" type="cylinder" pos="-0.02850 {yr:.5f} -0.02550" euler="1.5708 0 0" '
-        f'size="0.00600 {ht:.5f}" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        # Upper triangular peak bolt + prominent LEFT-ONLY white cylindrical nylon spacer (clearly visible from rear USB camera!)
+        f'          <geom name="wrist_pin_bolt" type="cylinder" pos="{peak_x:.5f} 0.00000 {peak_z:.5f}" euler="1.5708 0 0" '
+        'size="0.00210 0.02020" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'          <geom name="bolt_w_front" type="cylinder" pos="{peak_x:.5f} 0.00000 {peak_z:.5f}" euler="1.5708 0 0" '
+        'size="0.00200 0.02040" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'          <geom name="c55_white_spacer_l" type="cylinder" pos="{peak_x:.5f} 0.01340 {peak_z:.5f}" euler="1.5708 0 0" '
+        'size="0.00460 0.00410" material="mat_c55_spacer" contype="0" conaffinity="0"/>',
+        f'          <geom name="c55_peak_screw_l" type="cylinder" pos="{peak_x:.5f} 0.02060 {peak_z:.5f}" euler="1.5708 0 0" '
+        'size="0.00280 0.00110" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'          <geom name="c55_peak_screw_r" type="cylinder" pos="{peak_x:.5f} -0.01320 {peak_z:.5f}" euler="1.5708 0 0" '
+        'size="0.00280 0.00110" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
 
-        # Rear vertical side-plate uprights connecting lower body to main forearm pivot W=(-0.030, +0.0085)
-        f'          <geom name="c55_rear_leg_l" type="box" pos="{wx:.5f} {yl:.5f} -0.00850" size="0.00620 {ht:.5f} 0.01700" '
-        'material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_rear_leg_r" type="box" pos="{wx:.5f} {yr:.5f} -0.00850" size="0.00620 {ht:.5f} 0.01700" '
-        'material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_rear_ear_l" type="cylinder" pos="{wx:.5f} {yl:.5f} {wz:.5f}" euler="1.5708 0 0" '
-        f'size="0.00640 {ht:.5f}" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_rear_ear_r" type="cylinder" pos="{wx:.5f} {yr:.5f} {wz:.5f}" euler="1.5708 0 0" '
-        f'size="0.00640 {ht:.5f}" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        # Compact silver socket-head cap screws + washers at lower rear-heel brass standoff (-25.5, -22.5 mm)
+        f'          <geom name="c55_rear_washer_l" type="cylinder" pos="{rear_x:.5f} 0.01280 {rear_z:.5f}" euler="1.5708 0 0" '
+        'size="0.00360 0.00055" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'          <geom name="c55_rear_washer_r" type="cylinder" pos="{rear_x:.5f} -0.01280 {rear_z:.5f}" euler="1.5708 0 0" '
+        'size="0.00360 0.00055" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'          <geom name="c55_rear_screw_l" type="cylinder" pos="{rear_x:.5f} 0.01420 {rear_z:.5f}" euler="1.5708 0 0" '
+        'size="0.00250 0.00120" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'          <geom name="c55_rear_screw_r" type="cylinder" pos="{rear_x:.5f} -0.01420 {rear_z:.5f}" euler="1.5708 0 0" '
+        'size="0.00250 0.00120" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
 
-        # Asymmetric tall upper ear on LEFT side plate sweeping from W to W_front (+0.022, +0.0085)
-        f'          <geom name="c55_left_upper_web" type="box" pos="-0.00400 {yl:.5f} -0.00200" size="0.02300 {ht:.5f} 0.00850" '
-        'material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_left_front_strut" type="box" pos="{wfx:.5f} {yl:.5f} -0.00880" size="0.00540 {ht:.5f} 0.01720" '
-        'material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_left_front_ear" type="cylinder" pos="{wfx:.5f} {yl:.5f} {wfz:.5f}" euler="1.5708 0 0" '
-        f'size="0.00600 {ht:.5f}" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        # Compact silver Phillips pan-head screws at front low-nose brass standoff (+19.5, -28.5 mm)
+        f'          <geom name="c55_front_screw_l" type="cylinder" pos="{front_x:.5f} 0.00990 {front_z:.5f}" euler="1.5708 0 0" '
+        'size="0.00260 0.00100" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'          <geom name="c55_front_screw_r" type="cylinder" pos="{front_x:.5f} -0.00990 {front_z:.5f}" euler="1.5708 0 0" '
+        'size="0.00260 0.00100" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
 
-        # Lower-profile right side bridge keeping right pneumatic fitting open, plus slim front tab for par_fore_r
-        f'          <geom name="c55_right_bridge" type="box" pos="-0.00800 {yr:.5f} -0.01850" size="0.01450 {ht:.5f} 0.00300" '
-        'material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_right_front_tab" type="box" pos="{wfx:.5f} {yr:.5f} -0.00880" size="0.00380 {ht:.5f} 0.01720" '
-        'material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_right_front_ear" type="cylinder" pos="{wfx:.5f} {yr:.5f} {wfz:.5f}" euler="1.5708 0 0" '
-        f'size="0.00520 {ht:.5f}" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
-
-        # Slim flush metallic axle bolts + prominent LEFT-ONLY white nylon spacer (matching real USB camera!)
-        f'          <geom name="wrist_pin_bolt" type="cylinder" pos="{wx:.5f} 0.00000 {wz:.5f}" euler="1.5708 0 0" '
-        'size="0.00230 0.01480" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
-        f'          <geom name="bolt_w_front" type="cylinder" pos="{wfx:.5f} 0.00000 {wfz:.5f}" euler="1.5708 0 0" '
-        f'size="0.00210 {PAR_FORE_Y + 0.0022:.5f}" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
-        # Prominent white cylindrical nylon spacer on LEFT upper linkage joint (clearly visible at upper-left in FPV!)
-        f'          <geom name="c55_white_spacer_l" type="cylinder" pos="{wfx:.5f} 0.01550 {wfz:.5f}" euler="1.5708 0 0" '
-        'size="0.00380 0.00350" material="mat_c55_spacer" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_white_spacer_rear_l" type="cylinder" pos="{wx:.5f} 0.01550 {wz:.5f}" euler="1.5708 0 0" '
-        'size="0.00380 0.00340" material="mat_c55_spacer" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_inner_nut_l" type="cylinder" pos="{wfx:.5f} 0.00760 {wfz:.5f}" euler="1.5708 0 0" '
-        'size="0.00340 0.00140" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
-        # Compact silver socket-head cap screws + flat washers at rear-lower standoff
-        '          <geom name="c55_rear_washer_l" type="cylinder" pos="-0.02550 0.01240 -0.01850" euler="1.5708 0 0" '
-        'size="0.00380 0.00055" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
-        '          <geom name="c55_rear_washer_r" type="cylinder" pos="-0.02550 -0.01240 -0.01850" euler="1.5708 0 0" '
-        'size="0.00380 0.00055" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
-        '          <geom name="c55_rear_screw_l" type="cylinder" pos="-0.02550 0.01410 -0.01850" euler="1.5708 0 0" '
-        'size="0.00250 0.00130" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
-        '          <geom name="c55_rear_screw_r" type="cylinder" pos="-0.02550 -0.01410 -0.01850" euler="1.5708 0 0" '
-        'size="0.00250 0.00130" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
-        # Compact silver pan-head screws at front standoff
-        '          <geom name="c55_front_screw_l" type="cylinder" pos="0.02100 0.01260 -0.02600" euler="1.5708 0 0" '
-        'size="0.00260 0.00095" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
-        '          <geom name="c55_front_screw_r" type="cylinder" pos="0.02100 -0.01260 -0.02600" euler="1.5708 0 0" '
-        'size="0.00260 0.00095" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
-
-        # Top pneumatic push-to-connect fitting on bottom plate (x=0, y=0, z=-0.0285 upward)
-        '          <geom name="ee_fitting" type="cylinder" pos="0.00000 0.00000 -0.02720" size="0.00540 0.00140" '
-        'material="mat_bolt_silver" contype="0" conaffinity="0"/>',
-        '          <geom name="c55_pneu_stem" type="cylinder" pos="0.00000 0.00000 -0.02390" size="0.00415 0.00190" '
+        # Full pneumatic push-to-connect fitting mounted on bottom plate (x=+4mm, z=-31.5mm upward): hex base + stem + coral-red collar + collet
+        '          <geom name="ee_fitting" type="cylinder" pos="0.00400 0.00000 -0.02985" size="0.00540 0.00165" '
+        'material="mat_c55_nut_bevel" contype="0" conaffinity="0"/>',
+        '          <geom name="c55_pneu_stem" type="cylinder" pos="0.00400 0.00000 -0.02680" size="0.00415 0.00165" '
         'material="mat_spring_steel" contype="0" conaffinity="0"/>',
-        '          <geom name="c55_pneu_red_collar" type="cylinder" pos="0.00000 0.00000 -0.02100" size="0.00440 0.00105" '
+        '          <geom name="c55_pneu_red_collar" type="cylinder" pos="0.00400 0.00000 -0.02410" size="0.00470 0.00130" '
         'material="mat_c55_red_collar" contype="0" conaffinity="0"/>',
-        '          <geom name="c55_pneu_tube_stub" type="cylinder" pos="0.00000 0.00000 -0.01550" size="0.00225 0.00480" '
+        '          <geom name="c55_pneu_collet" type="cylinder" pos="0.00400 0.00000 -0.02210" size="0.00315 0.00090" '
+        'material="mat_c55_spacer" contype="0" conaffinity="0"/>',
+        '          <geom name="c55_pneu_tube_stub" type="cylinder" pos="0.00400 0.00000 -0.01980" size="0.00230 0.00190" '
         'material="mat_c55_tube" contype="0" conaffinity="0"/>',
     ]
-    # 2x slim recessed golden brass hex standoffs (AF=4.6 mm): rear (-25.5, -18.5 mm, visible cleanly above spring!) & front (+21.0, -26.0 mm)
-    lines.extend(_c55_brass_hex_standoff_geoms("c55_brass_rear", -0.02550, -0.01850, half_len_y=0.00910, af_m=0.00460))
-    lines.extend(_c55_brass_hex_standoff_geoms("c55_brass_front", 0.02100, -0.02600, half_len_y=0.00910, af_m=0.00460))
+    # 3x short-chunky golden brass hex standoffs (L=12.4 mm, AF=5.8 mm, ratio 2.1:1):
+    # 1. Upper peak (-20.5, -5.5 mm), 2. Lower rear-heel (-25.5, -22.5 mm), 3. Front nose (+19.5, -28.5 mm)
+    lines.extend(_c55_brass_hex_standoff_geoms("c55_brass_top", peak_x, peak_z, half_len_y=0.00620, af_m=0.00580))
+    lines.extend(_c55_brass_hex_standoff_geoms("c55_brass_rear", rear_x, rear_z, half_len_y=0.00620, af_m=0.00580))
+    lines.extend(_c55_brass_hex_standoff_geoms("c55_brass_front", front_x, front_z, half_len_y=0.00620, af_m=0.00580))
     return "\n".join(lines)
 
 
 def _spring_coil_geoms(end_effector_style="legacy"):
     """Exposed coil spring rings around central steel rod inside arm_ee."""
     if str(end_effector_style or "legacy") == "c55_real_acrylic":
-        zs = (-0.0462, -0.0431, -0.0400, -0.0369, -0.0338)
+        zs = (-0.0468, -0.0445, -0.0422, -0.0399, -0.0376, -0.0354)
         lines = [
-            '          <geom name="spring_core" type="cylinder" pos="0 0 -0.03980" size="0.00280 0.00880" '
+            '          <geom name="spring_core" type="cylinder" pos="0 0 -0.04120" size="0.00220 0.00680" '
             'material="mat_c55_thread_rod" contype="0" conaffinity="0"/>'
         ]
         for i, zv in enumerate(zs):
@@ -762,7 +810,7 @@ def _hex_nut_geoms(nut_style="matte_cyl", nut_to_cup_mm=13.5, end_effector_style
     )
 
 
-def _lights_xml(lp, fill_diffuse, soft_shadow=False, metallic_nut=False):
+def _lights_xml(lp, fill_diffuse, soft_shadow=False, metallic_nut=False, side_fill_diffuse=None):
     """Build world lighting XML; soft_shadow casts a clean single key-light shadow + shadowless secondary fill."""
     cs = "true" if lp["castshadow"] else "false"
     lines = []
@@ -794,6 +842,17 @@ def _lights_xml(lp, fill_diffuse, soft_shadow=False, metallic_nut=False):
         f'    <light name="fill_light" pos="0.0 0.0 2.0" dir="0.0 0.0 -1.0" directional="true"\n'
         f'           castshadow="false" diffuse="{_fmt(fill_diffuse)}" ambient="0 0 0" specular="0 0 0"/>'
     )
+    if side_fill_diffuse is not None and any(v > 1e-4 for v in side_fill_diffuse):
+        # Shadowless low-elevation indoor room/floor bounce fill lifting block vertical faces to real 51-57% top ratio
+        sf_r = [round(v * 0.85, 4) for v in side_fill_diffuse]
+        lines.append(
+            f'    <light name="room_bounce_front" pos="-1.2 -0.3 0.45" dir="0.91 0.22 -0.35" directional="true"\n'
+            f'           castshadow="false" diffuse="{_fmt(side_fill_diffuse)}" ambient="0 0 0" specular="0.04 0.04 0.04"/>'
+        )
+        lines.append(
+            f'    <light name="room_bounce_side" pos="-0.6 1.1 0.40" dir="0.52 -0.80 -0.30" directional="true"\n'
+            f'           castshadow="false" diffuse="{_fmt(sf_r)}" ambient="0 0 0" specular="0.04 0.04 0.04"/>'
+        )
     if metallic_nut:
         lines.append(
             '    <light name="nut_spec_light" pos="0.10 -0.22 0.72" dir="0.14 0.30 -0.94" directional="false"\n'
@@ -841,10 +900,16 @@ def build_mjcf(cfg=None):
     fl_spec = float(fl_cfg.get("specular", 0.03))
     fl_shin = 0.24 if fl_spec > 0.08 else 0.08
     fl_tex = fl_cfg.get("texture", "matte_desk")
+    car_cfg = c["car"]
+    ee_style = str(car_cfg.get("end_effector_style", "legacy"))
     wall_cfg = c.get("wall") or {}
     wall_rgb = hex_to_rgb01(wall_cfg.get("color", "#ededeb"), default=(0.93, 0.93, 0.91))
     wall_x = float(wall_cfg.get("x_m", 1.35))
-    if fl_tex == "wood":
+    extended_floor = (ee_style == "c55_real_acrylic") or (wall_x >= 2.4)
+    if fl_tex == "wood" and ee_style == "c55_real_acrylic":
+        tex_repeat = "6 6"
+        floor_tex_xml = f'<texture name="floor_tex" type="2d" builtin="flat" rgb1="{_fmt(fl_rgb1)}" width="512" height="512"/>'
+    elif fl_tex == "wood":
         tex_repeat = "60 12"
         floor_tex_xml = f'<texture name="floor_tex" type="2d" builtin="checker" rgb1="{_fmt(fl_rgb1)}" rgb2="{_fmt(fl_rgb2)}" width="512" height="512"/>'
     elif fl_tex == "matte_grid":
@@ -861,14 +926,14 @@ def build_mjcf(cfg=None):
     shadow_clip = float(c["lighting"].get("shadow_clip", 0.60))
     fill_scale = float(c["lighting"].get("fill_intensity", 0.42))
     fill_diffuse = [round(v * fill_scale, 4) for v in c["lighting"]["tint_rgb"]]
+    side_fill_scale = float(c["lighting"].get("side_fill_intensity", 0.0))
+    side_fill_diffuse = [round(v * side_fill_scale, 4) for v in c["lighting"]["tint_rgb"]] if side_fill_scale > 1e-4 else None
     soft_shadow = bool(c["lighting"].get("soft_shadow", False))
 
-    car_cfg = c["car"]
     car_x = float(car_cfg.get("x", 0.0))
     car_y = float(car_cfg.get("y", 0.0))
     car_yaw_rad = math.radians(float(car_cfg.get("yaw_deg", 0.0)))
     nut_style = str(car_cfg.get("nut_style", "matte_cyl"))
-    ee_style = str(car_cfg.get("end_effector_style", "legacy"))
     nut_to_cup_mm = float(car_cfg.get("nut_to_cup_mm", 13.5))
     cup_lip_radius_mm = float(car_cfg.get("cup_lip_radius_mm", 10.5))
     cup_mouth_r_m = 0.01100 if abs(cup_lip_radius_mm - 10.5) < 1e-6 else (cup_lip_radius_mm / 1000.0)
@@ -881,7 +946,11 @@ def build_mjcf(cfg=None):
     )
     q_yaw, r_w, z_rel = arm_local_m_to_turret_rz(arm_local_m)
     q_sh, q_el = arm_rz_to_sh_el(r_w, z_rel)
-    lights_xml = _lights_xml(lp, fill_diffuse, soft_shadow=soft_shadow, metallic_nut=(nut_style == "metallic_hex"))
+    lights_xml = _lights_xml(
+        lp, fill_diffuse, soft_shadow=soft_shadow,
+        metallic_nut=(nut_style == "metallic_hex"),
+        side_fill_diffuse=side_fill_diffuse,
+    )
     hex_nut_xml = _hex_nut_geoms(nut_style, nut_to_cup_mm=nut_to_cup_mm, end_effector_style=ee_style)
     cad_meshes_xml = _cad_mesh_assets_xml()
     if ee_style == "c55_real_acrylic":
@@ -949,21 +1018,19 @@ def build_mjcf(cfg=None):
         c55_ee_materials_xml = (
             '\n    <material name="mat_c55_acrylic" rgba="0.0950 0.1030 0.1200 1.0" specular="0.88" shininess="0.92" reflectance="0.12"/>'
             '\n    <material name="mat_c55_acrylic_edge" rgba="0.2200 0.2300 0.2500 1.0" specular="0.52" shininess="0.60"/>'
-            '\n    <material name="mat_c55_brass" rgba="0.8100 0.6700 0.3200 1.0" specular="0.82" shininess="0.80" reflectance="0.14"/>'
-            '\n    <material name="mat_c55_spacer" rgba="0.9700 0.9680 0.9500 1.0" specular="0.25" shininess="0.34"/>'
-            '\n    <material name="mat_c55_red_collar" rgba="0.9200 0.2400 0.1400 1.0" specular="0.38" shininess="0.48"/>'
-            '\n    <material name="mat_c55_tube" rgba="0.9800 0.9750 0.9550 0.84" specular="0.24" shininess="0.32"/>'
-            '\n    <material name="mat_spring_steel" rgba="0.9000 0.9200 0.9500 1.0" specular="0.95" shininess="0.92" reflectance="0.20"/>'
-            '\n    <material name="mat_c55_thread_rod" rgba="0.5600 0.5800 0.6100 1.0" specular="0.70" shininess="0.75"/>'
-            '\n    <material name="mat_c55_nut_metal" rgba="0.5000 0.4800 0.4450 1.0" specular="0.94" shininess="0.92" reflectance="0.22"/>'
-            '\n    <material name="mat_c55_nut_bevel" rgba="0.8000 0.7800 0.7300 1.0" specular="0.96" shininess="0.94" reflectance="0.26"/>'
-            '\n    <material name="mat_c55_cup" rgba="0.9600 0.9480 0.9150 0.62" emission="0.16" specular="0.18" shininess="0.24"/>'
-            '\n    <material name="mat_c55_cup_lip" rgba="0.9800 0.9680 0.9400 0.76" emission="0.18" specular="0.16" shininess="0.22"/>'
-            '\n    <material name="mat_c55_cup_bore" rgba="0.4500 0.4500 0.4600 0.16" emission="0.0" specular="0.08" shininess="0.12"/>'
+            '\n    <material name="mat_c55_brass" rgba="0.8800 0.7200 0.2800 1.0" specular="0.86" shininess="0.82" reflectance="0.18"/>'
+            '\n    <material name="mat_c55_spacer" rgba="0.9850 0.9820 0.9650 1.0" emission="0.34" specular="0.24" shininess="0.32"/>'
+            '\n    <material name="mat_c55_red_collar" rgba="0.9400 0.2400 0.1400 1.0" specular="0.38" shininess="0.48"/>'
+            '\n    <material name="mat_c55_tube" rgba="0.9650 0.9620 0.9450 0.78" specular="0.28" shininess="0.36"/>'
+            '\n    <material name="mat_spring_steel" rgba="0.9200 0.9400 0.9600 1.0" specular="0.96" shininess="0.94" reflectance="0.24"/>'
+            '\n    <material name="mat_c55_thread_rod" rgba="0.7200 0.7400 0.7700 1.0" specular="0.82" shininess="0.84"/>'
+            '\n    <material name="mat_c55_nut_metal" rgba="0.6700 0.6680 0.6500 1.0" specular="0.98" shininess="0.96" reflectance="0.32"/>'
+            '\n    <material name="mat_c55_nut_bevel" rgba="0.8600 0.8500 0.8150 1.0" specular="0.98" shininess="0.95" reflectance="0.28"/>'
+            '\n    <material name="mat_c55_cup" rgba="0.9600 0.9450 0.9200 0.48" emission="0.0" specular="0.22" shininess="0.28"/>'
+            '\n    <material name="mat_c55_cup_bore" rgba="0.4800 0.4800 0.5000 0.12" emission="0.0" specular="0.08" shininess="0.12"/>'
         )
         wrist_visual_xml = _c55_wrist_assembly_xml()
         z_cup_top = -WRIST_DROP_M + float(nut_to_cup_mm) / 1000.0
-        r_lip_vis = max(0.0086, min(0.0102, cup_mouth_r_m * 0.96))
         cup_visual_xml = (
             '            <!-- Invisible physics colliders identical to legacy + smooth translucent frosted silicone bell cup -->\n'
             '            <geom name="cup_neck" type="cylinder" pos="0 0 -0.05680" size="0.00650 0.00230"\n'
@@ -973,12 +1040,10 @@ def build_mjcf(cfg=None):
             f'            <geom name="cup_mouth" type="cylinder" pos="0 0 -0.06575" size="{cup_mouth_r_m:.5f} 0.00225"\n'
             '                  rgba="0 0 0 0" mass="0.02" friction="0.02 0.001 0.0001" condim="4"\n'
             '                  contype="4" conaffinity="1" solimp="0.95 0.99 0.001" solref="0.01 1"/>\n'
-            f'            <geom name="cup_bore_vis" type="cylinder" pos="0 0 {z_cup_top - 0.00240:.5f}" size="0.00280 0.00230"\n'
+            f'            <geom name="cup_bore_vis" type="cylinder" pos="0 0 {z_cup_top - 0.00210:.5f}" size="0.00260 0.00200"\n'
             '                  material="mat_c55_cup_bore" contype="0" conaffinity="0"/>\n'
             '            <geom name="cup_bell_vis" type="mesh" mesh="mesh_c55_bell_cup" pos="0 0 0"\n'
             '                  material="mat_c55_cup" contype="0" conaffinity="0"/>\n'
-            f'            <geom name="cup_mouth_rim" type="cylinder" pos="0 0 -0.06755" size="{r_lip_vis:.5f} 0.00040"\n'
-            '                  material="mat_c55_cup_lip" contype="0" conaffinity="0"/>\n'
             '            <site name="cup_mouth_site" pos="0 0 -0.06800" size="0.002" rgba="0 0 0 0"/>'
         )
     else:
@@ -1070,9 +1135,9 @@ def build_mjcf(cfg=None):
 {lights_xml}
 
     <!-- Finite matte tabletop slab (top surface z=0.0) + outer lower room floor + rear wall -->
-    <geom name="tabletop" type="box" pos="0.0 0.0 -0.020" size="1.40 1.20 0.020" material="mat_floor"
+    <geom name="tabletop" type="box" pos="{"0.80" if extended_floor else "0.0"} 0.0 -0.020" size="{"2.40 2.20" if extended_floor else "1.40 1.20"} 0.020" material="mat_floor"
           friction="0.85 0.005 0.0001" contype="1" conaffinity="1"/>
-    <geom name="tabletop_trim" type="box" pos="0.0 0.0 -0.046" size="1.402 1.202 0.006" material="mat_desk_edge"
+    <geom name="tabletop_trim" type="box" pos="{"0.80" if extended_floor else "0.0"} 0.0 -0.046" size="{"2.402 2.202" if extended_floor else "1.402 1.202"} 0.006" material="mat_desk_edge"
           contype="0" conaffinity="0"/>
     <geom name="room_floor" type="plane" pos="0.0 0.0 -0.740" size="8.0 8.0 0.1" material="mat_room_floor"
           contype="0" conaffinity="0"/>
@@ -1208,7 +1273,7 @@ def build_mjcf(cfg=None):
           <body name="arm_forearm" pos="{ARM_L1:.5f} 0.00000 0.00000" gravcomp="1">
             <joint name="arm_el" type="hinge" axis="0 1 0" range="0.05 3.00" damping="1.0"/>
             <geom name="cad_motor3" type="mesh" mesh="mesh_motor3" pos="0.00000 0.00000 0.00000"
-                  euler="0 {ARM_M3_MESH_PITCH:.5f} 0" material="mat_cad_arm" mass="0.001" contype="0" conaffinity="0"/>
+                  euler="0 {ARM_M3_MESH_PITCH:.5f} 0" {"rgba=\"0 0 0 0\"" if ee_style == "c55_real_acrylic" else "material=\"mat_cad_arm\""} mass="0.001" contype="0" conaffinity="0"/>
           </body>
         </body>
       </body>

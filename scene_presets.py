@@ -72,48 +72,51 @@ LIGHTING_PRESETS = {
         "elevation_deg": 79.5,
         "intensity": 1.00,
         "ambient": 0.24,
-        "ambient_direct": 0.30,
-        "tint_rgb": [1.06, 0.96, 0.88],
+        "ambient_direct": 0.25,
+        "tint_rgb": [1.05, 0.97, 0.90],
         "cast_shadow": True,
         "shadow_size": 4096,
-        "key_diffuse_scale": 0.41,
-        "fill_intensity": 0.25,
+        "key_diffuse_scale": 0.47,
+        "fill_intensity": 0.19,
+        "side_fill_intensity": 0.22,
         "soft_shadow": False,
         "light_dist": 2.5,
         "light_target_xyz": [0.20, 0.0, 0.0],
-        "shadow_clip": 0.38,
+        "shadow_clip": 1.10,
     },
     "c55_bright_daylight_wood": {
         "azimuth_deg": 12.0,
         "elevation_deg": 79.5,
         "intensity": 1.00,
         "ambient": 0.28,
-        "ambient_direct": 0.35,
-        "tint_rgb": [1.03, 0.98, 0.93],
+        "ambient_direct": 0.28,
+        "tint_rgb": [1.03, 0.99, 0.94],
         "cast_shadow": True,
         "shadow_size": 4096,
-        "key_diffuse_scale": 0.38,
-        "fill_intensity": 0.30,
+        "key_diffuse_scale": 0.42,
+        "fill_intensity": 0.20,
+        "side_fill_intensity": 0.22,
         "soft_shadow": False,
         "light_dist": 2.5,
         "light_target_xyz": [0.20, 0.0, 0.0],
-        "shadow_clip": 0.38,
+        "shadow_clip": 1.10,
     },
     "c55_dim_wood": {
         "azimuth_deg": 12.0,
         "elevation_deg": 79.5,
         "intensity": 0.85,
         "ambient": 0.16,
-        "ambient_direct": 0.24,
+        "ambient_direct": 0.19,
         "tint_rgb": [0.99, 0.95, 0.90],
         "cast_shadow": True,
         "shadow_size": 4096,
-        "key_diffuse_scale": 0.33,
-        "fill_intensity": 0.20,
+        "key_diffuse_scale": 0.38,
+        "fill_intensity": 0.15,
+        "side_fill_intensity": 0.15,
         "soft_shadow": False,
         "light_dist": 2.5,
         "light_target_xyz": [0.20, 0.0, 0.0],
-        "shadow_clip": 0.38,
+        "shadow_clip": 1.10,
     },
 }
 
@@ -179,7 +182,7 @@ C55_BLOCK_POOL = {
     "cube_30": {
         "block_type": "cube_30",
         "size_mm": [30.0, 30.0, 30.0],
-        "colors": ("#f26466", "#52d492", "#549ef8", "#f5d262"),
+        "colors": ("#f0525e", "#52d492", "#3e92f5", "#ffcf52"),
         "is_ultra_short": False,
         "mass": 0.035,
         "roughness": 0.56,
@@ -187,7 +190,7 @@ C55_BLOCK_POOL = {
     "cube_40": {
         "block_type": "cube_40",
         "size_mm": [40.0, 40.0, 40.0],
-        "colors": ("#f26466", "#52d492", "#549ef8", "#f5d262"),
+        "colors": ("#f0525e", "#52d492", "#3e92f5", "#ffcf52"),
         "is_ultra_short": False,
         "mass": 0.060,
         "roughness": 0.56,
@@ -195,7 +198,7 @@ C55_BLOCK_POOL = {
     "cube_50": {
         "block_type": "cube_50",
         "size_mm": [50.0, 50.0, 50.0],
-        "colors": ("#f26466", "#52d492", "#549ef8", "#f5d262"),
+        "colors": ("#f0525e", "#52d492", "#3e92f5", "#ffcf52"),
         "is_ultra_short": False,
         "mass": 0.095,
         "roughness": 0.58,
@@ -203,7 +206,7 @@ C55_BLOCK_POOL = {
     "flat_40x40x20": {
         "block_type": "flat_40x40x20",
         "size_mm": [40.0, 40.0, 20.0],
-        "colors": ("#62ccf2", "#549ef8", "#f5d262", "#f49c42"),
+        "colors": ("#62ccf2", "#3e92f5", "#ffcf52", "#f49c42"),
         "is_ultra_short": True,
         "mass": 0.042,
         "roughness": 0.52,
@@ -211,11 +214,11 @@ C55_BLOCK_POOL = {
 }
 
 C55_COLOR_NAMES = {
-    "red": "#f26466",
+    "red": "#f0525e",
     "pink": "#f47284",
     "green": "#52d492",
-    "blue": "#549ef8",
-    "yellow": "#f5d262",
+    "blue": "#3e92f5",
+    "yellow": "#ffcf52",
     "orange": "#f49c42",
     "cyan": "#62ccf2",
 }
@@ -223,31 +226,31 @@ C55_COLOR_NAMES = {
 C55_ISP_PROFILES = {
     "c55_warm_wood_night": {
         "usb_cam_brightness_bias": 4.0,
-        "usb_cam_gamma": 1.14,
-        "usb_cam_contrast": 1.06,
-        "usb_cam_s_curve": 0.62,
-        "usb_cam_saturation": 1.10,
+        "usb_cam_gamma": 1.12,
+        "usb_cam_contrast": 1.04,
+        "usb_cam_s_curve": 0.54,
+        "usb_cam_saturation": 1.08,
         "usb_cam_wb_gains": [1.03, 1.00, 0.98],
     },
     "c55_bright_daylight_wood": {
-        "usb_cam_brightness_bias": 5.0,
-        "usb_cam_gamma": 1.08,
-        "usb_cam_contrast": 1.05,
-        "usb_cam_s_curve": 0.60,
-        "usb_cam_saturation": 1.10,
+        "usb_cam_brightness_bias": 4.0,
+        "usb_cam_gamma": 1.06,
+        "usb_cam_contrast": 1.04,
+        "usb_cam_s_curve": 0.52,
+        "usb_cam_saturation": 1.08,
         "usb_cam_wb_gains": [1.02, 1.00, 0.98],
     },
     "c55_dim_wood": {
         "usb_cam_brightness_bias": -1.0,
-        "usb_cam_gamma": 1.08,
-        "usb_cam_contrast": 1.06,
-        "usb_cam_s_curve": 0.60,
+        "usb_cam_gamma": 1.06,
+        "usb_cam_contrast": 1.05,
+        "usb_cam_s_curve": 0.52,
         "usb_cam_saturation": 1.08,
         "usb_cam_wb_gains": [1.03, 0.99, 0.97],
     },
 }
 
-C55_DEFAULT_PITCHES_DEG = (20.0, 23.0, 27.0, 31.0, 35.0)
+C55_DEFAULT_PITCHES_DEG = (25.0, 27.5, 30.0, 32.5, 35.0)
 
 NUT_STYLES = ("matte_cyl", "metallic_hex")
 END_EFFECTOR_STYLES = ("legacy", "c55_real_acrylic")
@@ -962,7 +965,7 @@ PRESETS = {
         "camera_offset_mm": [29.2, -1.8, -34.7],
         "camera_intrinsics": copy.deepcopy(C55_CAMERA_INTRINSICS),
         "floor": {"color": "#dba476", "texture": "wood", "reflectance": 0.05, "specular": 0.14},
-        "wall": {"color": "#d8ccb8", "x_m": 1.45},
+        "wall": {"color": "#d8ccb8", "x_m": 3.20},
         "lighting": {"preset": "c55_warm_wood_night", **LIGHTING_PRESETS["c55_warm_wood_night"]},
         "car": {
             "x": 0.0,
@@ -999,7 +1002,7 @@ PRESETS = {
         "camera_offset_mm": [26.8, -1.2, -33.8],
         "camera_intrinsics": copy.deepcopy(C55_CAMERA_INTRINSICS),
         "floor": {"color": "#cca074", "texture": "wood", "reflectance": 0.06, "specular": 0.14},
-        "wall": {"color": "#e5dfd4", "x_m": 1.45},
+        "wall": {"color": "#e5dfd4", "x_m": 3.20},
         "lighting": {"preset": "c55_bright_daylight_wood", **LIGHTING_PRESETS["c55_bright_daylight_wood"]},
         "car": {
             "x": 0.0,
@@ -1216,7 +1219,7 @@ def normalize_scene_config(cfg=None, base=None):
         if "color" in wl:
             out["wall"]["color"] = normalize_hex(wl["color"], out["wall"]["color"])
         if "x_m" in wl:
-            out["wall"]["x_m"] = round(_clamp(wl["x_m"], 0.55, 2.20), 3)
+            out["wall"]["x_m"] = round(_clamp(wl["x_m"], 0.55, 4.50), 3)
     elif "wall" not in out:
         out["wall"] = copy.deepcopy(DEFAULT_SCENE_CONFIG["wall"])
 
@@ -1248,6 +1251,8 @@ def normalize_scene_config(cfg=None, base=None):
             out["lighting"]["key_diffuse_scale"] = round(_clamp(lt["key_diffuse_scale"], 0.05, 1.5), 3)
         if "fill_intensity" in lt:
             out["lighting"]["fill_intensity"] = round(_clamp(lt["fill_intensity"], 0.0, 1.0), 3)
+        if "side_fill_intensity" in lt:
+            out["lighting"]["side_fill_intensity"] = round(_clamp(lt["side_fill_intensity"], 0.0, 1.0), 3)
         if "soft_shadow" in lt:
             out["lighting"]["soft_shadow"] = bool(lt["soft_shadow"])
         if "ambient_direct" in lt:
@@ -1966,13 +1971,13 @@ def build_c55_random_pick_config(params=None):
         cfg["lighting"] = {"preset": lp_name, **copy.deepcopy(LIGHTING_PRESETS[lp_name])}
 
     if lp_name == "c55_bright_daylight_wood":
-        cfg["floor"] = {"color": "#d4a678", "texture": "wood", "reflectance": 0.06, "specular": 0.12}
+        cfg["floor"] = {"color": "#d4a678", "texture": "wood", "reflectance": 0.0, "specular": 0.08}
         isp_prof = copy.deepcopy(C55_ISP_PROFILES["c55_bright_daylight_wood"])
     elif lp_name == "c55_dim_wood":
-        cfg["floor"] = {"color": "#b4885e", "texture": "wood", "reflectance": 0.04, "specular": 0.10}
+        cfg["floor"] = {"color": "#b4885e", "texture": "wood", "reflectance": 0.0, "specular": 0.06}
         isp_prof = copy.deepcopy(C55_ISP_PROFILES["c55_dim_wood"])
     else:
-        cfg["floor"] = {"color": "#dba476", "texture": "wood", "reflectance": 0.05, "specular": 0.12}
+        cfg["floor"] = {"color": "#dba476", "texture": "wood", "reflectance": 0.0, "specular": 0.08}
         isp_prof = copy.deepcopy(C55_ISP_PROFILES["c55_warm_wood_night"])
     default_bias = float(isp_prof.get("usb_cam_brightness_bias", 0.0))
 
@@ -1992,59 +1997,68 @@ def build_c55_random_pick_config(params=None):
             lt_cur["light_target_xyz"] = [0.20, 0.0, 0.0]
             lt_cur["shadow_clip"] = 0.38
             if lp_name == "c55_bright_daylight_wood":
-                lt_cur["ambient_direct"] = 0.48
-                lt_cur["fill_intensity"] = 0.41
-                lt_cur["key_diffuse_scale"] = 0.15
-            elif lp_name == "c55_dim_wood":
-                lt_cur["ambient_direct"] = 0.32
-                lt_cur["fill_intensity"] = 0.27
-                lt_cur["key_diffuse_scale"] = 0.14
-            else:
-                lt_cur["ambient_direct"] = 0.44
-                lt_cur["fill_intensity"] = 0.38
+                lt_cur["ambient_direct"] = 0.42
+                lt_cur["fill_intensity"] = 0.34
                 lt_cur["key_diffuse_scale"] = 0.16
-        elif shadow_mode == "realistic":
-            # Steep near-overhead ceiling lamp (~2.5 m height) calibrated to real c55 trial17b/trial18 (~34-43% shadow atten)
-            lt_cur["cast_shadow"] = True
-            lt_cur["shadow_size"] = 4096
-            lt_cur["azimuth_deg"] = 12.0
-            lt_cur["elevation_deg"] = 79.5
-            lt_cur["light_dist"] = 2.5
-            lt_cur["light_target_xyz"] = [0.20, 0.0, 0.0]
-            lt_cur["shadow_clip"] = 0.38
-            if lp_name == "c55_bright_daylight_wood":
-                lt_cur["ambient_direct"] = 0.35
-                lt_cur["fill_intensity"] = 0.30
-                lt_cur["key_diffuse_scale"] = 0.38
+                lt_cur["side_fill_intensity"] = 0.30
             elif lp_name == "c55_dim_wood":
-                lt_cur["ambient_direct"] = 0.24
-                lt_cur["fill_intensity"] = 0.20
-                lt_cur["key_diffuse_scale"] = 0.33
+                lt_cur["ambient_direct"] = 0.28
+                lt_cur["fill_intensity"] = 0.22
+                lt_cur["key_diffuse_scale"] = 0.14
+                lt_cur["side_fill_intensity"] = 0.22
             else:
-                lt_cur["ambient_direct"] = 0.30
-                lt_cur["fill_intensity"] = 0.25
-                lt_cur["key_diffuse_scale"] = 0.41
-        elif shadow_mode == "harsh_overhead":
-            # High-contrast directional overhead ceiling lamp for hard-shadow stress testing (~46-56% shadow atten)
+                lt_cur["ambient_direct"] = 0.38
+                lt_cur["fill_intensity"] = 0.30
+                lt_cur["key_diffuse_scale"] = 0.16
+                lt_cur["side_fill_intensity"] = 0.28
+        elif shadow_mode == "realistic":
+            # Steep near-overhead ceiling lamp (~2.5 m height) + indoor wall/floor bounce fill (~35-44% shadow atten, vertical ratio ~0.50-0.57)
             lt_cur["cast_shadow"] = True
             lt_cur["shadow_size"] = 4096
             lt_cur["azimuth_deg"] = 12.0
             lt_cur["elevation_deg"] = 79.5
             lt_cur["light_dist"] = 2.5
             lt_cur["light_target_xyz"] = [0.20, 0.0, 0.0]
-            lt_cur["shadow_clip"] = 0.38
+            lt_cur["shadow_clip"] = 1.10
             if lp_name == "c55_bright_daylight_wood":
                 lt_cur["ambient_direct"] = 0.28
-                lt_cur["fill_intensity"] = 0.24
-                lt_cur["key_diffuse_scale"] = 0.51
+                lt_cur["fill_intensity"] = 0.20
+                lt_cur["key_diffuse_scale"] = 0.42
+                lt_cur["side_fill_intensity"] = 0.22
             elif lp_name == "c55_dim_wood":
-                lt_cur["ambient_direct"] = 0.18
+                lt_cur["ambient_direct"] = 0.19
                 lt_cur["fill_intensity"] = 0.15
-                lt_cur["key_diffuse_scale"] = 0.45
+                lt_cur["key_diffuse_scale"] = 0.38
+                lt_cur["side_fill_intensity"] = 0.15
             else:
                 lt_cur["ambient_direct"] = 0.25
-                lt_cur["fill_intensity"] = 0.21
+                lt_cur["fill_intensity"] = 0.19
+                lt_cur["key_diffuse_scale"] = 0.47
+                lt_cur["side_fill_intensity"] = 0.22
+        elif shadow_mode == "harsh_overhead":
+            # High-contrast directional overhead ceiling lamp for hard-shadow stress testing (~55-68% shadow atten)
+            lt_cur["cast_shadow"] = True
+            lt_cur["shadow_size"] = 4096
+            lt_cur["azimuth_deg"] = 12.0
+            lt_cur["elevation_deg"] = 79.5
+            lt_cur["light_dist"] = 2.5
+            lt_cur["light_target_xyz"] = [0.20, 0.0, 0.0]
+            lt_cur["shadow_clip"] = 1.10
+            if lp_name == "c55_bright_daylight_wood":
+                lt_cur["ambient_direct"] = 0.20
+                lt_cur["fill_intensity"] = 0.13
+                lt_cur["key_diffuse_scale"] = 0.58
+                lt_cur["side_fill_intensity"] = 0.12
+            elif lp_name == "c55_dim_wood":
+                lt_cur["ambient_direct"] = 0.14
+                lt_cur["fill_intensity"] = 0.08
                 lt_cur["key_diffuse_scale"] = 0.49
+                lt_cur["side_fill_intensity"] = 0.08
+            else:
+                lt_cur["ambient_direct"] = 0.20
+                lt_cur["fill_intensity"] = 0.13
+                lt_cur["key_diffuse_scale"] = 0.54
+                lt_cur["side_fill_intensity"] = 0.12
 
     # Apply matched UVC camera ISP profile (allows explicit caller overrides)
     for k_isp, v_isp in isp_prof.items():

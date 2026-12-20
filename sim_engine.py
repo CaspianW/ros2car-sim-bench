@@ -238,8 +238,12 @@ def _resolve_sim_ids(model):
         "cam_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, "robot_cam"),
         "spring_core_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "spring_core"),
         "spring_ring_ids": [
-            mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, f"spring_ring_{i}")
-            for i in range(5)
+            gid
+            for gid in (
+                mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, f"spring_ring_{i}")
+                for i in range(8)
+            )
+            if gid >= 0
         ],
         "fourbar_gids": {
             gname: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, gname)
@@ -250,8 +254,9 @@ def _resolve_sim_ids(model):
                 "el_bell_bot_l", "el_bell_bot_r",
                 "el_bell_hyp_l", "el_bell_hyp_r",
                 "bolt_e_top", "bolt_e_mid", "bolt_e_front",
-                "par_fore_l", "par_fore_r",
+                "par_fore_l", "par_fore_r", "par_fore_bot_l", "par_fore_bot_r",
                 "arm_tube_0", "arm_tube_1", "arm_tube_2", "arm_tube_3", "arm_tube_4", "arm_tube_5",
+                "arm_tube_6", "arm_tube_7", "arm_tube_8", "arm_tube_9", "arm_tube_10", "arm_tube_11",
             )
         },
         "arm_collider_gids": arm_collider_gids,
@@ -351,34 +356,58 @@ def _sync_fourbar_visual_links(model, data, ids=None):
                 model.geom_pos[gid] = (br, 0.0, bz)
 
         # 4. Forearm front parallel pull-rod (E_front <-> W_front)
-        _place_rz_bar(model, fb.get("par_fore_l", -1), e_fr_r, e_fr_z, w_fr_r, w_fr_z, PAR_FORE_Y)
-        _place_rz_bar(model, fb.get("par_fore_r", -1), e_fr_r, e_fr_z, w_fr_r, w_fr_z, -PAR_FORE_Y)
+        if ids.get("is_c55_acrylic"):
+            # c55: two strictly parallel slender glossy black acrylic forearm bar pairs separated fore-and-aft (~21.5mm perpendicular -> wide crisp open gap!):
+            # Upper-front bar pins to triangular peak (-12.0, -11.5 mm in arm_ee); Lower-rear bar pins to rear heel (-28.5, -25.5 mm in arm_ee).
+            w_top_r, w_top_z = wr + 0.0180, wz - 0.0200
+            e_top_r, e_top_z = er + 0.0180, ez - 0.0200
+            w_bot_r, w_bot_z = wr + 0.0015, wz - 0.0340
+            e_bot_r, e_bot_z = er + 0.0015, ez - 0.0340
+            _place_rz_bar(model, fb.get("par_fore_l", -1), e_top_r, e_top_z, w_top_r, w_top_z, 0.0185)
+            _place_rz_bar(model, fb.get("par_fore_r", -1), e_top_r, e_top_z, w_top_r, w_top_z, -0.0110)
+            _place_rz_bar(model, fb.get("par_fore_bot_l", -1), e_bot_r, e_bot_z, w_bot_r, w_bot_z, 0.0110)
+            _place_rz_bar(model, fb.get("par_fore_bot_r", -1), e_bot_r, e_bot_z, w_bot_r, w_bot_z, -0.0110)
+        else:
+            _place_rz_bar(model, fb.get("par_fore_l", -1), e_fr_r, e_fr_z, w_fr_r, w_fr_z, PAR_FORE_Y)
+            _place_rz_bar(model, fb.get("par_fore_r", -1), e_fr_r, e_fr_z, w_fr_r, w_fr_z, -PAR_FORE_Y)
 
         # 5. Soft curved translucent silicone air tube arching smoothly in 3D from elbow to wrist fitting
         if ids.get("is_c55_acrylic"):
-            p0 = (er - 0.004, 0.002, ez + 0.012)
-            p2 = (wr + 0.030, 0.000, wz - 0.0215)
-            p1 = (0.5 * (p0[0] + p2[0]) + 0.014, 0.004, 0.5 * (p0[2] + p2[2]) + 0.044)
+            # Silky 12-segment S-curve: exits vertically up from collet (+4mm, -20.5mm in arm_ee), bows gracefully forward-up then sweeps back between forearm bars
+            p0 = (er + 0.006, 0.000, ez - 0.008)
+            p1 = (0.48 * er + 0.52 * wr - 0.002, 0.000, 0.48 * ez + 0.52 * wz + 0.010)
+            p2 = (wr + 0.048, 0.000, wz - 0.010)
+            p3 = (wr + 0.034, 0.000, wz - 0.0290)
+            n_seg = 12
+            pts = []
+            for k in range(n_seg + 1):
+                t = k / float(n_seg)
+                u = 1.0 - t
+                pts.append((
+                    u*u*u*p0[0] + 3*u*u*t*p1[0] + 3*u*t*t*p2[0] + t*t*t*p3[0],
+                    u*u*u*p0[1] + 3*u*u*t*p1[1] + 3*u*t*t*p2[1] + t*t*t*p3[1],
+                    u*u*u*p0[2] + 3*u*u*t*p1[2] + 3*u*t*t*p2[2] + t*t*t*p3[2],
+                ))
         else:
             p0 = (er - 0.006, 0.011, ez + 0.014)
             p2 = (wr + 0.028, 0.002, wz - 0.032)
             p1 = (0.5 * (p0[0] + p2[0]) + 0.022, 0.014, 0.5 * (p0[2] + p2[2]) + 0.042)
-        n_seg = 6
-        pts = []
-        for k in range(n_seg + 1):
-            t = k / float(n_seg)
-            u = 1.0 - t
-            pts.append((
-                u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0],
-                u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1],
-                u * u * p0[2] + 2.0 * u * t * p1[2] + t * t * p2[2],
-            ))
+            n_seg = 6
+            pts = []
+            for k in range(n_seg + 1):
+                t = k / float(n_seg)
+                u = 1.0 - t
+                pts.append((
+                    u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0],
+                    u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1],
+                    u * u * p0[2] + 2.0 * u * t * p1[2] + t * t * p2[2],
+                ))
         for k in range(n_seg):
             _place_3d_capsule(model, fb.get(f"arm_tube_{k}", -1), pts[k], pts[k + 1])
 
     q_spring = _clamp(data.qpos[jq["cup_spring"]], 0.0, 0.014)
-    z_wrist_bot = -0.0315 if ids.get("is_c55_acrylic") else -0.0325
-    z_nut_top = -0.0480 + q_spring
+    z_wrist_bot = -0.0345 if ids.get("is_c55_acrylic") else -0.0325
+    z_nut_top = -0.0479 + q_spring
     ring_ids = ids["spring_ring_ids"]
     n_rings = len(ring_ids)
     for i, gid in enumerate(ring_ids):
@@ -470,10 +499,48 @@ def _apply_matte_texture_grain(model, cfg):
         sl = model.tex_data[adr : adr + h * w * nc].reshape(h, w, nc)
         sl[:, :, :3] = np.clip(sl[:, :, :3].astype(np.int16) + delta, 0, 255).astype(np.uint8)
 
-    if (cfg.get("floor") or {}).get("texture") == "matte_desk":
+    fl_tex = (cfg.get("floor") or {}).get("texture")
+    ee_style = str(((cfg.get("car") or {}).get("end_effector_style")) or "legacy")
+    if fl_tex == "matte_desk":
         _inject_tex("floor_tex", amp=3.0, low_res=24)
+    elif fl_tex == "wood" and ee_style == "c55_real_acrylic":
+        tid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_TEXTURE, "floor_tex")
+        if tid >= 0:
+            adr = int(model.tex_adr[tid])
+            h = int(model.tex_height[tid])
+            w = int(model.tex_width[tid])
+            nc = int(model.tex_nchannel[tid])
+            if h > 0 and w > 0 and nc >= 3:
+                sl = model.tex_data[adr : adr + h * w * nc].reshape(h, w, nc)
+                base_rgb = sl[0, 0, :3].astype(np.float32)
+                # 100% seamlessly tileable longitudinal oak wood planks (zero horizontal tile seam!)
+                yy = np.arange(h, dtype=np.float32)[:, None]
+                xx = np.arange(w, dtype=np.float32)[None, :]
+                plank_w = float(h) / 4.0
+                plank_idx = np.floor(yy / plank_w).astype(np.int32)
+                plank_tone = np.array([1.022, 0.978, 1.012, 0.988], dtype=np.float32)[plank_idx % 4]
+                # Periodic integer-frequency wood grain & fiber streaks (strictly seamless at 0 and h/w!)
+                phase_y = (2.0 * math.pi / float(h)) * yy
+                phase_x = (2.0 * math.pi / float(w)) * xx
+                grain = (
+                    0.45 * np.sin(14.0 * phase_y + 1.0 * phase_x + 0.6)
+                    + 0.30 * np.sin(32.0 * phase_y - 2.0 * phase_x + 1.7)
+                    + 0.25 * np.sin(64.0 * phase_y + 1.0 * phase_x + 2.4)
+                )
+                ring = np.sin(24.0 * phase_y + 1.8 * grain + 1.0 * phase_x) * 0.5 + 0.5
+                fine_streak = rng.uniform(-0.015, 0.015, size=(h, 1)).astype(np.float32)
+                mod = plank_tone * (0.930 + 0.095 * ring + 0.040 * grain + fine_streak)
+                # Subtle crisp plank seam lines
+                dist_seam = np.minimum(yy % plank_w, plank_w - (yy % plank_w))
+                seam_mask = (dist_seam < 1.3).astype(np.float32)
+                mod = mod * (1.0 - 0.14 * seam_mask)
+                wood_rgb = np.clip(base_rgb[None, None, :] * mod[:, :, None], 0.0, 255.0).astype(np.uint8)
+                sl[:, :, :3] = wood_rgb
     for b in cfg.get("blocks") or []:
-        amp = 3.5 if float(b.get("roughness", 0.65)) <= 0.55 else 10.0
+        if ee_style == "c55_real_acrylic":
+            amp = 2.0
+        else:
+            amp = 3.5 if float(b.get("roughness", 0.65)) <= 0.55 else 10.0
         _inject_tex(f"tex_{b['name']}", amp=amp, low_res=28)
 
 
@@ -3583,7 +3650,83 @@ class SimEngine:
 
         if ep_grain is not None and ep_grain.shape == out.shape:
             out = out + ep_grain
+
+        # Lightweight (<0.5 ms) frosted silicone cup subsurface translucency pass strictly for c55_real_acrylic FPV
+        if str(((ctx.get("cfg") or {}).get("car") or {}).get("end_effector_style", "legacy")) == "c55_real_acrylic":
+            out = self._apply_c55_frosted_cup_sss(ctx, out)
         return np.clip(out, 0.0, 255.0).astype(np.uint8)
+
+    def _apply_c55_frosted_cup_sss(self, ctx, out_f32):
+        """Sub-millisecond localized frosted silicone subsurface scattering on the bell cup ROI (zero cheat, c55_real_acrylic only)."""
+        try:
+            data = ctx.get("data")
+            ids = ctx.get("ids") or {}
+            cup_sid = int(ids.get("cup_site_id", -1))
+            nut_sid = int(ids.get("nut_site_id", -1))
+            if data is None or cup_sid < 0 or nut_sid < 0:
+                return out_f32
+            cup_uv, _ = self._project_world_point_uv(ctx, data.site_xpos[cup_sid])
+            nut_uv, _ = self._project_world_point_uv(ctx, data.site_xpos[nut_sid])
+            if cup_uv is None or nut_uv is None:
+                return out_f32
+            H, W = out_f32.shape[:2]
+            sx = W / float(FP_WIDTH)
+            sy = H / float(FP_HEIGHT)
+            cu, cv = float(cup_uv[0]) * sx, float(cup_uv[1]) * sy
+            nu, nv = float(nut_uv[0]) * sx, float(nut_uv[1]) * sy
+            h_cup = max(10.0 * sy, cv - nv)
+            # Skip if cup is outside image frame
+            if cv < 4 or nv > H - 4 or cu < -40 * sx or cu > W + 40 * sx:
+                return out_f32
+            # Tight bell-cup ROI from just below nut_bottom down to slightly below cup_mouth
+            y0 = max(0, int(round(nv + 0.10 * h_cup)))
+            y1 = min(H, int(round(cv + 0.24 * h_cup)))
+            rx_lip = max(14.0 * sx, 0.85 * h_cup)
+            x0 = max(0, int(round(min(cu, nu) - 1.35 * rx_lip)))
+            x1 = min(W, int(round(max(cu, nu) + 1.35 * rx_lip)))
+            if y1 - y0 < 6 or x1 - x0 < 6:
+                return out_f32
+
+            # Sample ambient transmitted background color from a narrow band immediately below & beside the cup skirt
+            sy0 = min(H - 1, int(round(cv + 0.16 * h_cup)))
+            sy1 = min(H, int(round(cv + 0.55 * h_cup)))
+            sx0 = max(0, int(round(cu - 1.15 * rx_lip)))
+            sx1 = min(W, int(round(cu + 1.15 * rx_lip)))
+            if sy1 > sy0 + 2 and sx1 > sx0 + 4:
+                bg_patch = out_f32[sy0:sy1, sx0:sx1]
+                bg_tint = np.median(bg_patch.reshape(-1, 3), axis=0).astype(np.float32)
+            else:
+                bg_tint = np.array([210.0, 178.0, 152.0], dtype=np.float32)
+
+            roi = out_f32[y0:y1, x0:x1]
+            yy = np.arange(y0, y1, dtype=np.float32)[:, None]
+            xx = np.arange(x0, x1, dtype=np.float32)[None, :]
+            t_y = np.clip((yy - nv) / max(1.0, h_cup), 0.0, 1.25)
+            cx_y = nu + (cu - nu) * np.clip(t_y, 0.0, 1.0)
+            # Bell half-width grows from neck (~0.45*rx_lip) to lip (~1.05*rx_lip)
+            hw_y = rx_lip * (0.44 + 0.62 * np.clip(t_y, 0.0, 1.0) ** 1.15)
+            dx_n = np.abs(xx - cx_y) / np.maximum(4.0, hw_y)
+            # Soft bell envelope fading smoothly at skirt edge & top nut seam
+            env_x = np.clip((1.05 - dx_n) / 0.25, 0.0, 1.0)
+            env_top = np.clip((yy - (nv + 0.14 * h_cup)) / max(2.0, 0.14 * h_cup), 0.0, 1.0)
+            env_bot = np.clip(((cv + 0.18 * h_cup) - yy) / max(2.0, 0.18 * h_cup), 0.0, 1.0)
+            bell_w = env_x * env_top * env_bot
+
+            # Gate strictly to translucent frosted silicone pixels (low-to-mid chroma silicone bell, NOT dark metallic nut or saturated background!)
+            luma = 0.299 * roi[:, :, 0] + 0.587 * roi[:, :, 1] + 0.114 * roi[:, :, 2]
+            chroma = np.max(roi, axis=2) - np.min(roi, axis=2)
+            silicone_gate = np.clip((luma - 58.0) / 36.0, 0.0, 1.0) * np.clip((105.0 - chroma) / 48.0, 0.0, 1.0)
+            alpha = (0.62 * bell_w * silicone_gate)[:, :, None]
+
+            # Warm frosted milky-ivory core tinted softly (~30-60%) by transmitted color of underlying block/wood
+            milky = np.array([238.0, 234.0, 226.0], dtype=np.float32)
+            # Boost warm subsurface color bleed through thin lower silicone skirt while keeping neck creamier
+            rim_boost = (0.28 + 0.34 * np.clip(t_y, 0.0, 1.0))[:, :, None]
+            sss_col = (1.0 - rim_boost) * milky[None, None, :] + rim_boost * np.clip(bg_tint * 1.15, 65.0, 255.0)[None, None, :]
+            out_f32[y0:y1, x0:x1] = roi * (1.0 - alpha) + sss_col * alpha
+            return out_f32
+        except Exception:
+            return out_f32
 
     def _sync_tp_camera(self, ctx):
         data = ctx["data"]

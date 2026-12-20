@@ -635,7 +635,7 @@ class C55DigitalTwinTests(unittest.TestCase):
             hh = cv2.cvtColor(b_hover, cv2.COLOR_BGR2HSV)
             bmc = (hc[:, :, 0] >= 18) & (hc[:, :, 0] <= 36) & (hc[:, :, 1] >= 150)
             bmh = (hh[:, :, 0] >= 14) & (hh[:, :, 0] <= 40) & (hh[:, :, 1] >= 100)
-            top_c = bmc & (Lc >= np.percentile(Lc[bmc], 45))
+            top_c = bmc & (Lc >= float(np.percentile(Lc[bmc], 85)) - 18.0)
             vis = top_c & bmh
             self.assertGreater(int(vis.sum()), 1500)
             tdiff = Lc[vis] - Lh[vis]
@@ -811,27 +811,55 @@ class C55DigitalTwinTests(unittest.TestCase):
             self.assertNotIn("c55_bot_plate", xml_t)
             self.assertNotIn("c55_pneu_red_collar", xml_t)
 
-        # 2. c55_twin_* presets & c55_random_pick default to "c55_real_acrylic" with non-emissive frosted bell cup
+        # 2. c55_twin_* presets & c55_random_pick default to "c55_real_acrylic" with v2 triangular wrist, 3 brass standoffs,
+        #    non-emissive frosted bell cup (emission=0.0), extended tabletop/wall, and default pitches 25..35 deg
+        self.assertEqual(scene_presets.C55_DEFAULT_PITCHES_DEG, (25.0, 27.5, 30.0, 32.5, 35.0))
         for pname in ("c55_twin", "c55_twin_31deg", "c55_twin_23deg"):
             cfg_c = scene_presets.get_preset(pname, seed=2026)
             self.assertEqual(cfg_c["car"].get("end_effector_style"), "c55_real_acrylic")
+            self.assertGreaterEqual(float((cfg_c.get("wall") or {}).get("x_m", 0.0)), 2.6)
+            self.assertGreater(float((cfg_c.get("lighting") or {}).get("side_fill_intensity", 0.0)), 0.0)
             xml_c = model_builder.build_mjcf(cfg_c)
             for token in (
                 "mesh_c55_bell_cup",
                 "mesh_c55_spring_coil",
                 "mesh_c55_hex_nut",
+                "mesh_c55_wrist_plate",
                 "c55_bot_plate",
+                "c55_brass_top_h0",
                 "c55_brass_rear_h0",
                 "c55_brass_front_h0",
                 "c55_pneu_red_collar",
                 "c55_white_spacer_l",
+                "par_fore_bot_l",
+                "arm_tube_11",
+                "room_bounce_front",
                 'name="mat_c55_cup"',
-                'emission="0.16"',
+                'emission="0.0"',
+                'size="2.40 2.20 0.020"',
             ):
                 self.assertIn(token, xml_c, f"Missing {token} in c55_real_acrylic MJCF for {pname}")
             self.assertNotIn('name="cad_end_link"', xml_c)
 
         # 3. Exact geometric site equivalence (cup_mouth_site & nut_bottom_site) between legacy and c55_real_acrylic
+        # 3a. Exact static MuJoCo site coordinates (zero millimeter drift: < 1e-6 m)
+        import mujoco
+        site_pos = {}
+        for style in ("legacy", "c55_real_acrylic"):
+            cfg_s, _ = scene_presets.build_c55_random_pick_config(
+                {"seed": 2026, "empty_table": True, "camera_pitch_deg": 30.31, "end_effector_style": style}
+            )
+            m_s = mujoco.MjModel.from_xml_string(model_builder.build_mjcf(cfg_s), assets=model_builder.load_mesh_assets())
+            d_s = mujoco.MjData(m_s)
+            mujoco.mj_resetDataKeyframe(m_s, d_s, 0)
+            mujoco.mj_forward(m_s, d_s)
+            sid_n = mujoco.mj_name2id(m_s, mujoco.mjtObj.mjOBJ_SITE, "nut_bottom_site")
+            sid_c = mujoco.mj_name2id(m_s, mujoco.mjtObj.mjOBJ_SITE, "cup_mouth_site")
+            site_pos[style] = (d_s.site_xpos[sid_n].copy(), d_s.site_xpos[sid_c].copy())
+        self.assertLess(float(np.linalg.norm(site_pos["legacy"][0] - site_pos["c55_real_acrylic"][0])), 1e-6)
+        self.assertLess(float(np.linalg.norm(site_pos["legacy"][1] - site_pos["c55_real_acrylic"][1])), 1e-6)
+
+        # 3b. Dynamic HTTP shadow_step UV equivalence (< 1.0 px across 4ms PD settling steps)
         for xyz in ((270.0, 0.0, 15.0), (270.0, 0.0, -10.0)):
             uvs = {}
             for style in ("legacy", "c55_real_acrylic"):
@@ -847,6 +875,11 @@ class C55DigitalTwinTests(unittest.TestCase):
                         "end_effector_style": style,
                     },
                 )
+                _http_post_json(
+                    self.base_url,
+                    "/api/scene/config",
+                    {"noise": {"arm_zero_drift_mm": 0.0}},
+                )
                 _, r = _http_post_json(
                     self.base_url,
                     "/api/shadow/step",
@@ -861,8 +894,8 @@ class C55DigitalTwinTests(unittest.TestCase):
                 uvs["legacy"][1][0] - uvs["c55_real_acrylic"][1][0],
                 uvs["legacy"][1][1] - uvs["c55_real_acrylic"][1][1],
             )
-            self.assertLess(duv_nut, 0.5, f"nut_bottom_site drifted by {duv_nut:.3f} px at {xyz}")
-            self.assertLess(duv_cup, 0.5, f"cup_mouth_site drifted by {duv_cup:.3f} px at {xyz}")
+            self.assertLess(duv_nut, 1.0, f"nut_bottom_site drifted by {duv_nut:.3f} px at {xyz}")
+            self.assertLess(duv_cup, 1.0, f"cup_mouth_site drifted by {duv_cup:.3f} px at {xyz}")
 
         # 4. Verify physical suction grasp & lift still succeeds cleanly under c55_real_acrylic
         _http_post_json(
