@@ -1615,6 +1615,7 @@ class SimEngine:
             "spawn": copy.deepcopy(res_box.get("spawn_meta") or {}),
             "scene_config": st.get("scene_config", {}),
             "blocks": st.get("blocks", []),
+            "targets": st.get("targets", []),
             "c55_pick_truth": st.get("c55_pick_truth", {}),
         }
 
@@ -1984,6 +1985,7 @@ class SimEngine:
         else:
             ep_static_grain = None
         turn_asym_sign = 1.0 if float(self._rng.random()) < 0.5 else -1.0
+        warp_asym_sign = 1.0 if float(self._rng.random()) < 0.5 else -1.0
         zero_drift_mm = float(noise_cfg.get("arm_zero_drift_mm", 0.0))
         if zero_drift_mm > 0.0:
             arm_zero_drift_xy_mm = (
@@ -2088,6 +2090,7 @@ class SimEngine:
             "ep_static_grain": ep_static_grain,
             "dist_maps": dist_maps,
             "turn_asym_sign": turn_asym_sign,
+            "warp_asym_sign": warp_asym_sign,
             "arm_zero_drift_xy_mm": arm_zero_drift_xy_mm,
             "arm_move_seq": 0,
             "arm_press_descending": False,
@@ -2214,6 +2217,7 @@ class SimEngine:
                             arm_cmd_to_local_m(noisy_xyz, arm_scale=arm_scale),
                             drift_deg=z_drift_deg,
                         )
+                        new_goal_m = self._apply_arm_nonlinear_warp(ctx, noisy_xyz, new_goal_m)
                         new_goal_m = self._apply_near_deadzone_kink(ctx, tx, tz, new_goal_m)
                         ctx["arm_move_seq"] = int(ctx.get("arm_move_seq", 0)) + 1
                         ctx["arm_press_descending"] = bool(float(new_goal_m[2]) < prev_arm_z - 1e-4)
@@ -2458,6 +2462,43 @@ class SimEngine:
             return False, "radial_ik_limit_low_z"
         return True, None
 
+    def _apply_arm_nonlinear_warp(self, ctx, cmd_xyz, pos_local_m):
+        """Apply optional real-car polar waist nonlinearity & cantilever gravity sag (mm) in car-local frame."""
+        noise_cfg = ctx["cfg"].get("noise") or {}
+        warp_mm = float(noise_cfg.get("arm_polar_warp_mm", 0.0))
+        sag_mm = float(noise_cfg.get("arm_gravity_sag_mm", 0.0))
+        if abs(warp_mm) <= 1e-6 and abs(sag_mm) <= 1e-6:
+            return pos_local_m
+        x_cmd, y_cmd, z_cmd = (float(v) for v in cmd_xyz[:3])
+        x_m, y_m, z_m = (float(v) for v in pos_local_m[:3])
+        dx_mm = 0.0
+        dy_mm = 0.0
+        dz_mm = 0.0
+        if abs(warp_mm) > 1e-6:
+            yn = _clamp(y_cmd / 50.0, -1.8, 1.8)
+            xn = _clamp((x_cmd - 250.0) / 50.0, -1.5, 1.5)
+            zn = _clamp((z_cmd - 30.0) / 30.0, -2.0, 2.0)
+            asym = float(ctx.get("warp_asym_sign", 1.0))
+            yn2 = yn * yn
+            # Polar arc inward pull + coupled Z droop + waist-gear lateral nonlinearity, L/R asymmetry & mild XZ pitch curvature
+            dx_mm += -0.82 * warp_mm * yn2 * (1.0 + 0.25 * max(-0.4, xn))
+            dy_mm += warp_mm * (
+                0.58 * math.sin(1.25 * yn) * abs(yn)
+                + 0.34 * asym * yn2 * (0.65 + 0.45 * xn)
+            )
+            dz_mm += -0.34 * warp_mm * yn2 + 0.18 * warp_mm * xn * zn
+        if abs(sag_mm) > 1e-6:
+            u_ext = max(0.0, (x_cmd - 220.0) / 100.0)
+            z_fac = 1.0 + 0.15 * _clamp((30.0 - z_cmd) / 50.0, -0.3, 1.0)
+            sag_cur = sag_mm * (u_ext ** 1.6) * z_fac
+            dz_mm += -sag_cur
+            dx_mm += -0.22 * sag_cur
+        return (
+            max(0.05, x_m + dx_mm / 1000.0),
+            y_m + dy_mm / 1000.0,
+            max(0.0, z_m + dz_mm / 1000.0),
+        )
+
     def _apply_near_deadzone_kink(self, ctx, tx, tz, pos_local_m):
         """Apply c55 4-bar near-elbow-fold low-Z sag/inward-retract bias when X < x_lim(Z)."""
         fw = ctx["cfg"].get("firmware") or {}
@@ -2592,11 +2633,16 @@ class SimEngine:
         # Fast path 1: noise / eval_rules / firmware only
         if changed_keys <= {"noise", "eval_rules", "firmware"}:
             ctx["cfg"] = copy.deepcopy(new_cfg)
+            if "noise" in changed_keys:
+                ctx.pop("_usb_ae_ref_luma", None)
+                ctx.pop("_usb_awb_ref_rgb", None)
             return True
 
         # Fast path 2: camera orientation (and optionally noise/eval_rules/firmware) in-place
         if changed_keys <= {"camera_pitch_deg", "camera_yaw_deg", "camera_roll_deg", "noise", "eval_rules", "firmware"}:
             ctx["cfg"] = copy.deepcopy(new_cfg)
+            ctx.pop("_usb_ae_ref_luma", None)
+            ctx.pop("_usb_awb_ref_rgb", None)
             model = ctx["model"]
             data = ctx["data"]
             pitch = new_cfg["camera_pitch_deg"]
@@ -3639,7 +3685,21 @@ class SimEngine:
             and edge_clear_mm >= 0.0
             and xy_err_mm <= max_center_tol_mm
         )
-        if lifted_25mm and attached:
+        bowl_t = None
+        for t in ctx.get("targets") or []:
+            if t.get("kind") == "bowl":
+                bowl_t = t
+                break
+        in_bowl_xy = bool(bowl_t is not None and self._point_in_target_zone(ctx, p_blk, bowl_t))
+        dropped_in_bowl = bool(in_bowl_xy and (not attached) and bottom_z_m <= 0.025)
+        bowl_center = None
+        if bowl_t is not None:
+            (bx_w, by_w, _), _, _, _, _ = self._target_live_pose(ctx, bowl_t)
+            bowl_center = [round(float(bx_w), 5), round(float(by_w), 5)]
+
+        if dropped_in_bowl:
+            verdict = "DROPPED_IN_BOWL_OK"
+        elif lifted_25mm and attached:
             verdict = "LIFTED_OK"
         elif ultra_short_centered_ok:
             verdict = "ULTRA_SHORT_CENTERED_OK"
@@ -3670,6 +3730,10 @@ class SimEngine:
             "edge_clearance_mm": round(edge_clear_mm, 2),
             "at_z_floor_stop": at_z_floor,
             "ultra_short_centered_ok": ultra_short_centered_ok,
+            "has_bowl": bool(bowl_t is not None),
+            "bowl_name": bowl_t["name"] if bowl_t is not None else None,
+            "bowl_center_world_m": bowl_center,
+            "dropped_in_bowl": dropped_in_bowl,
             "camera_pitch_deg": float(ctx["cfg"].get("camera_pitch_deg", 30.0)),
             "camera_yaw_deg": float(ctx["cfg"].get("camera_yaw_deg", 0.0)),
             "camera_roll_deg": float(ctx["cfg"].get("camera_roll_deg", 0.0)),
@@ -3743,6 +3807,8 @@ class SimEngine:
         usb_luma_noise = float(noise_cfg.get("usb_cam_sensor_noise_std", 0.0))
         usb_chroma_noise = float(noise_cfg.get("usb_cam_chroma_noise_std", 0.0))
         usb_jpeg_q = int(noise_cfg.get("usb_cam_jpeg_quality", 0) or 0)
+        dyn_ae_str = float(noise_cfg.get("usb_cam_dynamic_ae_strength", 0.0))
+        dyn_awb_str = float(noise_cfg.get("usb_cam_dynamic_awb_strength", 0.0))
         wb_raw = noise_cfg.get("usb_cam_wb_gains")
         wb_gains = None
         if isinstance(wb_raw, (list, tuple)) and len(wb_raw) == 3:
@@ -3777,6 +3843,8 @@ class SimEngine:
             or usb_luma_noise > 1e-4
             or usb_chroma_noise > 1e-4
             or (40 <= usb_jpeg_q < 100)
+            or dyn_ae_str > 1e-4
+            or dyn_awb_str > 1e-4
         )
         if ep_gain is None and ep_grain is None and not has_isp:
             return img
@@ -3786,6 +3854,44 @@ class SimEngine:
             out = out * ep_gain[None, None, :]
         if wb_gains is not None:
             out = out * wb_gains[None, None, :]
+        if dyn_ae_str > 1e-4 or dyn_awb_str > 1e-4:
+            # Simulates cheap UVC webcam dynamic Auto-Exposure & Auto-White-Balance reacting when dark arm enters FOV
+            sample = out[::4, ::4, :]
+            mr = float(sample[:, :, 0].mean())
+            mg = float(sample[:, :, 1].mean())
+            mb = float(sample[:, :, 2].mean())
+            cur_luma = max(12.0, 0.299 * mr + 0.587 * mg + 0.114 * mb)
+            ref_luma = ctx.get("_usb_ae_ref_luma")
+            ref_rgb = ctx.get("_usb_awb_ref_rgb")
+            arm_z_cmd = float((ctx.get("arm_cmd_xyz") or [250.0, 0.0, 130.0])[2])
+            if ref_luma is None or ref_rgb is None or (arm_z_cmd >= 115.0 and cur_luma > float(ref_luma) + 0.5):
+                ref_luma = max(cur_luma, 105.0)
+                ref_rgb = (max(10.0, mr), max(10.0, mg), max(10.0, mb))
+                ctx["_usb_ae_ref_luma"] = ref_luma
+                ctx["_usb_awb_ref_rgb"] = ref_rgb
+            ae_gain = 1.0
+            if dyn_ae_str > 1e-4:
+                ratio = float(ref_luma) / max(24.0, cur_luma)
+                ae_gain = _clamp(1.0 + dyn_ae_str * (ratio - 1.0), 0.82, 1.32)
+            awb_g = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+            if dyn_awb_str > 1e-4:
+                rr, rg, rb = ref_rgb
+                rl = max(12.0, 0.299 * rr + 0.587 * rg + 0.114 * rb)
+                cr_ref, cb_ref = rr / rl, rb / rl
+                cr_cur, cb_cur = mr / cur_luma, mb / cur_luma
+                dr = _clamp((cr_ref / max(0.25, cr_cur) - 1.0) * 1.4 + 0.26 * (ae_gain - 1.0), -0.14, 0.14)
+                db = _clamp((cb_ref / max(0.25, cb_cur) - 1.0) * 1.4 - 0.28 * (ae_gain - 1.0), -0.14, 0.14)
+                g_r = 1.0 + dyn_awb_str * dr
+                g_b = 1.0 + dyn_awb_str * db
+                g_norm = max(0.5, 0.299 * g_r + 0.587 + 0.114 * g_b)
+                awb_g = np.array([g_r / g_norm, 1.0 / g_norm, g_b / g_norm], dtype=np.float32)
+            out = np.clip(out * (np.float32(ae_gain) * awb_g[None, None, :]), 0.0, 255.0)
+            ctx["_usb_ae_last_meta"] = {
+                "ae_gain": round(float(ae_gain), 4),
+                "awb_gains": [round(float(v), 4) for v in awb_g],
+                "raw_luma": round(float(cur_luma), 2),
+                "ref_luma": round(float(ref_luma), 2),
+            }
         if abs(brightness_bias) > 1e-4:
             # Simulates factory usb_cam V4L2 brightness=+50 lift & highlight washout on sunlit targets
             gain_b = 1.0 + 0.0042 * brightness_bias

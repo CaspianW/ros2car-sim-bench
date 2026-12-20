@@ -1004,7 +1004,7 @@ def _hex_nut_geoms(nut_style="matte_cyl", nut_to_cup_mm=13.5, end_effector_style
     )
 
 
-def _lights_xml(lp, fill_diffuse, soft_shadow=False, metallic_nut=False, side_fill_diffuse=None, c55_metal_glint=False):
+def _lights_xml(lp, fill_diffuse, soft_shadow=False, metallic_nut=False, side_fill_diffuse=None, c55_metal_glint=False, varnish_glare=False):
     """Build world lighting XML; soft_shadow casts a clean single key-light shadow + shadowless secondary fill."""
     cs = "true" if lp["castshadow"] else "false"
     lines = []
@@ -1026,7 +1026,7 @@ def _lights_xml(lp, fill_diffuse, soft_shadow=False, metallic_nut=False, side_fi
                 f'specular="{spec_v:.2f} {spec_v:.2f} {spec_v:.2f}"/>'
             )
     else:
-        spec_v = 0.36 if metallic_nut else 0.14
+        spec_v = 0.36 if metallic_nut else (0.52 if varnish_glare else 0.14)
         lines.append(
             f'    <light name="key_light" pos="{_fmt(lp["pos"])}" dir="{_fmt(lp["dir"])}" directional="true"\n'
             f'           castshadow="{cs}" diffuse="{_fmt(lp["diffuse"])}"\n'
@@ -1062,6 +1062,12 @@ def _lights_xml(lp, fill_diffuse, soft_shadow=False, metallic_nut=False, side_fi
         lines.append(
             '    <light name="c55_glint_side" pos="0.45 0.90 0.62" dir="-0.30 -0.82 -0.48" directional="true"\n'
             '           castshadow="false" diffuse="0 0 0" ambient="0 0 0" specular="0.72 0.72 0.74"/>'
+        )
+    if varnish_glare:
+        # Specular-only overhead ceiling-lamp reflection sheen targeting glossy-varnish block clear-coat top faces (zero diffuse impact on matte floor/sides)
+        lines.append(
+            '    <light name="c55_varnish_glare" pos="1.35 0.14 2.15" dir="-0.53 -0.05 -0.85" directional="true"\n'
+            '           castshadow="false" diffuse="0 0 0" ambient="0 0 0" specular="0.92 0.90 0.84"/>'
         )
     return "\n".join(lines)
 
@@ -1155,11 +1161,14 @@ def build_mjcf(cfg=None):
         )
     else:
         q_sh, q_el = arm_rz_to_sh_el(r_w, z_rel)
+    resolved_blocks = resolve_block_poses(c["blocks"])
+    has_varnish_blocks = any(str(b.get("finish") or "matte").strip().lower() == "glossy_varnish" for b in resolved_blocks)
     lights_xml = _lights_xml(
         lp, fill_diffuse, soft_shadow=soft_shadow,
         metallic_nut=(nut_style == "metallic_hex" and ee_style != "c55_real_acrylic"),
         side_fill_diffuse=side_fill_diffuse,
         c55_metal_glint=(ee_style == "c55_real_acrylic"),
+        varnish_glare=has_varnish_blocks,
     )
     hex_nut_xml = _hex_nut_geoms(nut_style, nut_to_cup_mm=nut_to_cup_mm, end_effector_style=ee_style)
     cad_meshes_xml = _cad_mesh_assets_xml()
@@ -1170,7 +1179,6 @@ def build_mjcf(cfg=None):
     block_bodies = []
     weld_lines = []
     block_qpos_parts = []
-    resolved_blocks = resolve_block_poses(c["blocks"])
     for idx, b in enumerate(resolved_blocks):
         bname = escape(b["name"])
         mat_name = f"mat_{bname}"
@@ -1181,21 +1189,43 @@ def build_mjcf(cfg=None):
         bottom_z = float(b.get("bottom_z", b.get("z_m", 0.0)))
         pz = bottom_z + hz + 0.0004
         yaw_r = math.radians(float(b["yaw_deg"]))
+        finish = str(b.get("finish") or "matte").strip().lower()
         rough = float(b.get("roughness", 0.65))
-        spec = round(max(0.05, min(0.6, 1.0 - rough)) * 0.5, 3)
-        shin = round(max(0.05, min(0.8, 1.0 - rough)) * 0.6, 3)
+        if finish == "glossy_varnish":
+            spec = round(float(b["specular"]), 3) if b.get("specular") is not None else 0.96
+            shin = round(float(b["shininess"]), 3) if b.get("shininess") is not None else 0.16
+            refl = round(float(b["reflectance"]), 3) if b.get("reflectance") is not None else 0.06
+        else:
+            spec = round(float(b["specular"]), 3) if b.get("specular") is not None else round(max(0.05, min(0.6, 1.0 - rough)) * 0.5, 3)
+            shin = round(float(b["shininess"]), 3) if b.get("shininess") is not None else round(max(0.05, min(0.8, 1.0 - rough)) * 0.6, 3)
+            refl = round(float(b["reflectance"]), 3) if b.get("reflectance") is not None else 0.02
 
         tex_name = f"tex_{bname}"
         block_assets.append(
             f'    <texture name="{tex_name}" type="2d" builtin="flat" rgb1="{_fmt(b_rgb)}" width="64" height="64"/>\n'
-            f'    <material name="{mat_name}" texture="{tex_name}" texuniform="true" texrepeat="16 16" specular="{spec}" shininess="{shin}" reflectance="0.02"/>'
+            f'    <material name="{mat_name}" texture="{tex_name}" texuniform="true" texrepeat="16 16" specular="{spec}" shininess="{shin}" reflectance="{refl}"/>'
         )
+        varnish_cap_xml = ""
+        if finish == "glossy_varnish":
+            # Thin visual-only Fresnel clear-coat polyurethane top sheen (reproduces real trial19 broad overhead varnish glare on top face without muddying saturated side faces)
+            luma_b = 0.299 * b_rgb[0] + 0.587 * b_rgb[1] + 0.114 * b_rgb[2]
+            coat_alpha = round(min(0.38, max(0.14, 0.12 + 0.28 * luma_b)), 3)
+            coat_mat = f"mat_{bname}_varnish"
+            block_assets.append(
+                f'    <material name="{coat_mat}" rgba="1.00 0.99 0.94 {coat_alpha:.3f}" emission="{round(0.05 + 0.14 * luma_b, 3):.3f}" '
+                f'specular="1.00" shininess="{shin}" reflectance="0.12"/>'
+            )
+            varnish_cap_xml = (
+                f'\n      <geom name="geom_block_{idx}_varnish" type="box" pos="0 0 {hz + 0.00012:.5f}" '
+                f'size="{max(0.002, hx - 0.0006):.5f} {max(0.002, hy - 0.0006):.5f} 0.00008" '
+                f'material="{coat_mat}" contype="0" conaffinity="0"/>'
+            )
         block_bodies.append(
             f'''    <body name="block_{idx}" pos="{px:.5f} {py:.5f} {pz:.5f}" euler="0 0 {yaw_r:.5f}">
       <freejoint name="j_block_{idx}"/>
       <geom name="geom_block_{idx}" type="box" size="{hx:.5f} {hy:.5f} {hz:.5f}" material="{mat_name}"
             mass="{float(b.get("mass", 0.08)):.4f}" friction="0.95 0.005 0.0001" condim="4"
-            solimp="0.95 0.99 0.001" solref="0.004 1"/>
+            solimp="0.95 0.99 0.001" solref="0.004 1"/>{varnish_cap_xml}
     </body>'''
         )
         weld_lines.append(

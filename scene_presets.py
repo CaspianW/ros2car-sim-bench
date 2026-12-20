@@ -121,6 +121,19 @@ LIGHTING_PRESETS = {
 }
 
 C55_ARM_SHADOW_MODES = ("none", "realistic", "harsh_overhead")
+C55_REALISM_TIERS = ("standard", "real_stress")
+BLOCK_FINISHES = ("matte", "glossy_varnish")
+
+# Real-car trial15-19 stress perturbation profile (ONLY enabled under realism_tier="real_stress" or explicit overrides)
+C55_REAL_STRESS_NOISE = {
+    "arm_polar_warp_mm": 8.4,
+    "arm_gravity_sag_mm": 3.6,
+    "arm_xy_jitter_mm": 1.25,
+    "arm_z_jitter_mm": 1.25,
+    "arm_deadband_mm": 0.70,
+    "usb_cam_dynamic_ae_strength": 0.85,
+    "usb_cam_dynamic_awb_strength": 0.60,
+}
 
 DEFAULT_FIRMWARE_CONFIG = {
     "enabled": False,
@@ -1395,7 +1408,7 @@ def normalize_scene_config(cfg=None, base=None):
             z_raw = b.get("z_m")
             z_m = round(_clamp(0.0 if z_raw is None else z_raw, 0.0, 0.60), 4)
             stack_on = str(b.get("stack_on") or "").strip()
-            norm_blocks.append({
+            b_entry = {
                 "name": name,
                 "size_mm": [round(_clamp(v, 12.0, 220.0), 2) for v in sz[:3]],
                 "pos_m": [round(_clamp(pos[0], -2.2, 2.2), 4), round(_clamp(pos[1], -2.2, 2.2), 4)] if has_pos else None,
@@ -1405,7 +1418,14 @@ def normalize_scene_config(cfg=None, base=None):
                 "color": normalize_hex(b.get("color", "#e8d048"), "#e8d048"),
                 "roughness": round(_clamp(b.get("roughness", 0.65), 0.05, 1.0), 2),
                 "mass": round(_clamp(b.get("mass", 0.08), 0.01, 2.0), 3),
-            })
+            }
+            if b.get("finish") is not None:
+                fin = str(b.get("finish") or "matte").strip().lower()
+                b_entry["finish"] = fin if fin in BLOCK_FINISHES else "matte"
+            for k_opt, lo, hi in (("specular", 0.0, 1.0), ("shininess", 0.02, 1.0), ("reflectance", 0.0, 0.5)):
+                if b.get(k_opt) is not None:
+                    b_entry[k_opt] = round(_clamp(b[k_opt], lo, hi), 3)
+            norm_blocks.append(b_entry)
             explicit_pos_flags.append(has_pos)
         if any(not flag for flag in explicit_pos_flags):
             resolved = resolve_block_poses(norm_blocks)
@@ -1490,6 +1510,10 @@ def normalize_scene_config(cfg=None, base=None):
             out["noise"]["arm_y_backlash_mm"] = round(_clamp(nz["arm_y_backlash_mm"], 0.0, 15.0), 2)
         if "arm_zero_drift_mm" in nz:
             out["noise"]["arm_zero_drift_mm"] = round(_clamp(nz["arm_zero_drift_mm"], 0.0, 10.0), 3)
+        if "arm_polar_warp_mm" in nz:
+            out["noise"]["arm_polar_warp_mm"] = round(_clamp(nz["arm_polar_warp_mm"], 0.0, 20.0), 3)
+        if "arm_gravity_sag_mm" in nz:
+            out["noise"]["arm_gravity_sag_mm"] = round(_clamp(nz["arm_gravity_sag_mm"], 0.0, 15.0), 3)
         if "usb_cam_brightness_bias" in nz:
             out["noise"]["usb_cam_brightness_bias"] = round(_clamp(nz["usb_cam_brightness_bias"], -64.0, 64.0), 2)
         if "usb_cam_gamma" in nz:
@@ -1508,6 +1532,10 @@ def normalize_scene_config(cfg=None, base=None):
             out["noise"]["usb_cam_sensor_noise_std"] = round(_clamp(nz["usb_cam_sensor_noise_std"], 0.0, 15.0), 3)
         if "usb_cam_chroma_noise_std" in nz:
             out["noise"]["usb_cam_chroma_noise_std"] = round(_clamp(nz["usb_cam_chroma_noise_std"], 0.0, 10.0), 3)
+        if "usb_cam_dynamic_ae_strength" in nz:
+            out["noise"]["usb_cam_dynamic_ae_strength"] = round(_clamp(nz["usb_cam_dynamic_ae_strength"], 0.0, 1.0), 3)
+        if "usb_cam_dynamic_awb_strength" in nz:
+            out["noise"]["usb_cam_dynamic_awb_strength"] = round(_clamp(nz["usb_cam_dynamic_awb_strength"], 0.0, 1.0), 3)
         if "usb_cam_jpeg_quality" in nz:
             q_raw = int(nz["usb_cam_jpeg_quality"] or 0)
             out["noise"]["usb_cam_jpeg_quality"] = 0 if q_raw <= 0 else int(_clamp(q_raw, 40, 100))
@@ -2153,6 +2181,37 @@ def build_c55_random_pick_config(params=None):
     if p.get("post_pump_drop_first_move") is not None:
         cfg["firmware"]["post_pump_drop_first_move"] = bool(p["post_pump_drop_first_move"])
 
+    # 2c. Realism tier ("standard" default: 100% v3 compatible; "real_stress": nonlinear warp + sag + jitter + varnish + dynamic AE/AWB)
+    raw_tier = p.get("realism_tier")
+    realism_tier = "standard" if raw_tier is None else str(raw_tier).strip().lower()
+    if realism_tier not in C55_REALISM_TIERS:
+        raise ValueError(f"unknown realism_tier '{realism_tier}'; expected one of {C55_REALISM_TIERS}")
+    if realism_tier == "real_stress":
+        for k_st, v_st in C55_REAL_STRESS_NOISE.items():
+            cfg["noise"][k_st] = v_st
+    for k_override in (
+        "arm_polar_warp_mm",
+        "arm_gravity_sag_mm",
+        "arm_xy_jitter_mm",
+        "arm_z_jitter_mm",
+        "arm_deadband_mm",
+        "usb_cam_dynamic_ae_strength",
+        "usb_cam_dynamic_awb_strength",
+    ):
+        if p.get(k_override) is not None:
+            cfg["noise"][k_override] = float(p[k_override])
+
+    raw_finish = p.get("block_finish")
+    if raw_finish is not None:
+        fin_str = str(raw_finish).strip().lower()
+        block_finish = fin_str if fin_str in BLOCK_FINISHES else "matte"
+    else:
+        block_finish = "glossy_varnish" if realism_tier == "real_stress" else "matte"
+
+    edge_bias = bool(p.get("edge_bias", False))
+    distractor_count = int(_clamp(p.get("distractor_count", 0) or 0, 0, 2))
+    include_bowl = bool(p.get("include_bowl", False))
+
     # Stationary chassis at origin, arm retracted for clean observation / calibration
     cfg["car"]["x"] = 0.0
     cfg["car"]["y"] = 0.0
@@ -2163,11 +2222,16 @@ def build_c55_random_pick_config(params=None):
     else:
         cfg["car"]["end_effector_style"] = "c55_real_acrylic"
 
-    # 3. Empty-table calibration mode vs single sweet-spot random block mode
+    # 3. Empty-table calibration mode vs sweet-spot / edge-biased single or multi-block pick mode (+ optional light-green drop bowl)
     empty_table = bool(p.get("empty_table", False))
     spawn_meta = {
         "seed": seed,
         "empty_table": empty_table,
+        "realism_tier": realism_tier,
+        "edge_bias": edge_bias,
+        "distractor_count": 0 if empty_table else distractor_count,
+        "include_bowl": include_bowl,
+        "block_finish": block_finish,
         "camera_pitch_deg": cfg["camera_pitch_deg"],
         "camera_yaw_deg": cfg["camera_yaw_deg"],
         "camera_roll_deg": cfg["camera_roll_deg"],
@@ -2180,10 +2244,15 @@ def build_c55_random_pick_config(params=None):
         "block_yaw_deg": None,
         "block_size_mm": None,
         "block_color": None,
+        "distractors": [],
+        "bowl_pos_m": None,
+        "bowl_arm_xy_cmd": None,
+        "bowl_size_mm": None,
     }
 
     if empty_table:
         cfg["blocks"] = []
+        cfg["targets"] = []
         cfg["preset"] = "c55_twin_empty"
         cfg["task"] = "c55_twin_empty"
     else:
@@ -2197,11 +2266,29 @@ def build_c55_random_pick_config(params=None):
         spec = C55_BLOCK_POOL[btype]
         size_mm = list(spec["size_mm"])
 
-        # Sweet-spot command XY sampling: X in [245, 315], Y in [-60, 60], hypot(X, Y) <= 315
+        # Command XY sampling:
+        #   - edge_bias=False (default): exact original sweet-spot X in [245, 315], Y in [-60, 60], hypot <= 315
+        #   - edge_bias=True: biases toward lateral |Y| in [35, 65] (70%) or near/far X edges (30%)
         arm_xy_override = p.get("arm_xy_cmd") or p.get("arm_xyz_cmd")
         if isinstance(arm_xy_override, (list, tuple)) and len(arm_xy_override) >= 2:
             x_cmd = round(_clamp(arm_xy_override[0], 235.0, 325.0), 2)
             y_cmd = round(_clamp(arm_xy_override[1], -70.0, 70.0), 2)
+        elif edge_bias:
+            x_cmd, y_cmd = 275.0, 48.0
+            lateral_mode = rng.random() < 0.70
+            for _ in range(250):
+                if lateral_mode:
+                    cx = rng.uniform(245.0, 315.0)
+                    cy = rng.uniform(35.0, 65.0) * (1.0 if rng.random() < 0.5 else -1.0)
+                    if math.hypot(cx, cy) <= 320.0:
+                        x_cmd, y_cmd = round(cx, 2), round(cy, 2)
+                        break
+                else:
+                    cx = rng.uniform(236.0, 250.0) if rng.random() < 0.5 else rng.uniform(302.0, 320.0)
+                    cy = rng.uniform(-55.0, 55.0)
+                    if math.hypot(cx, cy) <= 322.0:
+                        x_cmd, y_cmd = round(cx, 2), round(cy, 2)
+                        break
         else:
             x_cmd, y_cmd = 275.0, 0.0
             for _ in range(200):
@@ -2228,19 +2315,169 @@ def build_c55_random_pick_config(params=None):
             cs = str(raw_col).strip().lower()
             bcolor = C55_COLOR_NAMES.get(cs, normalize_hex(raw_col, spec["colors"][0]))
 
-        cfg["blocks"] = [
-            {
-                "name": f"c55_{btype}",
-                "size_mm": size_mm,
-                "pos_m": [wx_m, wy_m],
-                "z_m": 0.0,
-                "stack_on": "",
-                "yaw_deg": byaw_deg,
-                "color": bcolor,
-                "roughness": float(spec["roughness"]),
-                "mass": float(spec["mass"]),
-            }
-        ]
+        target_blk = {
+            "name": f"c55_{btype}",
+            "size_mm": size_mm,
+            "pos_m": [wx_m, wy_m],
+            "z_m": 0.0,
+            "stack_on": "",
+            "yaw_deg": byaw_deg,
+            "color": bcolor,
+            "roughness": float(spec["roughness"]),
+            "mass": float(spec["mass"]),
+        }
+        if block_finish != "matte":
+            target_blk["finish"] = block_finish
+
+        blocks_out = [target_blk]
+        placed_xy = [(wx_m, wy_m)]
+
+        # Optional light-green drop bowl placed safely on the opposite Y side inside reachable workspace
+        bowl_pos_m = None
+        bowl_arm_xy = None
+        bowl_size_mm = [96.0, 96.0, 20.0]
+        if include_bowl:
+            raw_bowl_pos = p.get("bowl_pos_m")
+            raw_bowl_arm = p.get("bowl_arm_xy_cmd")
+            if isinstance(raw_bowl_pos, (list, tuple)) and len(raw_bowl_pos) >= 2:
+                bx, by = round(float(raw_bowl_pos[0]), 4), round(float(raw_bowl_pos[1]), 4)
+                bowl_pos_m = [bx, by]
+            elif isinstance(raw_bowl_arm, (list, tuple)) and len(raw_bowl_arm) >= 2:
+                bax = round(_clamp(raw_bowl_arm[0], 240.0, 325.0), 2)
+                bay = round(_clamp(raw_bowl_arm[1], -78.0, 78.0), 2)
+                bx, by = _c55_arm_xy_to_world_m(bax, bay, -12.0, arm_scale)
+                bowl_pos_m = [bx, by]
+                bowl_arm_xy = [bax, bay]
+            else:
+                pref_sign = 1.0 if wy_m <= 0.0 else -1.0
+                best_cand = None
+                best_d = -1.0
+                # Try opposite Y side inside arm reach first, then wider safe tabletop fallback
+                for sgn in (pref_sign, -pref_sign):
+                    for cx_b, cy_b in (
+                        (298.0, sgn * 72.0),
+                        (285.0, sgn * 74.0),
+                        (268.0, sgn * 74.0),
+                        (310.0, sgn * 68.0),
+                        (255.0, sgn * 72.0),
+                    ):
+                        if math.hypot(cx_b, cy_b) > 326.0:
+                            continue
+                        bx_c, by_c = _c55_arm_xy_to_world_m(cx_b, cy_b, -12.0, arm_scale)
+                        d_t = math.hypot(bx_c - wx_m, by_c - wy_m)
+                        if d_t >= 0.098:
+                            bowl_pos_m = [bx_c, by_c]
+                            bowl_arm_xy = [cx_b, cy_b]
+                            break
+                        if d_t > best_d:
+                            best_d = d_t
+                            best_cand = ([bx_c, by_c], [cx_b, cy_b])
+                    if bowl_pos_m is not None:
+                        break
+                if bowl_pos_m is None:
+                    # Guaranteed collision-free fallback outside block footprint
+                    bx_fb = round(max(0.18, min(0.26, wx_m + (0.04 if wx_m < 0.21 else -0.03))), 4)
+                    by_fb = round(pref_sign * max(0.088, abs(wy_m) + 0.095 if abs(wy_m) < 0.02 else 0.088), 4)
+                    if best_cand is not None and best_d >= 0.090:
+                        bowl_pos_m, bowl_arm_xy = best_cand
+                    else:
+                        bowl_pos_m = [bx_fb, by_fb]
+            cfg["targets"] = [
+                {
+                    "name": "green_bowl",
+                    "kind": "bowl",
+                    "pos_m": bowl_pos_m,
+                    "size_mm": list(bowl_size_mm),
+                    "wall_mm": 6.0,
+                    "yaw_deg": 0.0,
+                    "color": "#8ce09b",
+                    "movable": True,
+                    "mass": 0.32,
+                }
+            ]
+        else:
+            cfg["targets"] = []
+
+        # Optional 1-2 collision-free distractor blocks (center spacing >= 85 mm from target/distractors & >= 102 mm from bowl)
+        distractors_meta = []
+        if distractor_count > 0:
+            used_colors = {bcolor.lower()}
+            all_btypes = list(C55_BLOCK_POOL.keys())
+            all_colors = list(C55_COLOR_NAMES.values())
+            for d_idx in range(distractor_count):
+                other_types = [bt for bt in all_btypes if bt != btype]
+                d_btype = rng.choice(other_types) if other_types else btype
+                d_spec = C55_BLOCK_POOL[d_btype]
+                d_size = list(d_spec["size_mm"])
+                cand_cols = [c for c in d_spec["colors"] if c.lower() not in used_colors]
+                if not cand_cols:
+                    cand_cols = [c for c in all_colors if c.lower() not in used_colors]
+                d_color = rng.choice(cand_cols) if cand_cols else d_spec["colors"][0]
+                d_z_top = max(-20.0, z_phys + float(d_size[2]) / max(1e-6, sz_mm))
+
+                d_placed = None
+                # Search inside arm workspace first, then wider visible tabletop FOV so distractor_count<=2 + bowl ALWAYS succeeds
+                for rad_lim, y_lim, x_lo, x_hi in (
+                    (324.0, 72.0, 240.0, 322.0),
+                    (360.0, 102.0, 220.0, 355.0),
+                ):
+                    for _ in range(300):
+                        dcx = rng.uniform(x_lo, x_hi)
+                        dcy = rng.uniform(-y_lim, y_lim)
+                        if math.hypot(dcx, dcy) > rad_lim:
+                            continue
+                        dwx, dwy = _c55_arm_xy_to_world_m(dcx, dcy, d_z_top, arm_scale)
+                        if any(math.hypot(dwx - px, dwy - py) < 0.088 for px, py in placed_xy):
+                            continue
+                        if bowl_pos_m is not None and math.hypot(dwx - bowl_pos_m[0], dwy - bowl_pos_m[1]) < 0.095:
+                            continue
+                        d_placed = (round(dcx, 2), round(dcy, 2), dwx, dwy)
+                        break
+                    if d_placed is not None:
+                        break
+                if d_placed is None:
+                    # Direct world-space visible tabletop search (155..305 mm forward, +/-118 mm lateral — fully visible in 25-35 deg FPV)
+                    for _ in range(500):
+                        dwx = round(rng.uniform(0.155, 0.305), 4)
+                        dwy = round(rng.uniform(-0.118, 0.118), 4)
+                        if any(math.hypot(dwx - px, dwy - py) < 0.088 for px, py in placed_xy):
+                            continue
+                        if bowl_pos_m is not None and math.hypot(dwx - bowl_pos_m[0], dwy - bowl_pos_m[1]) < 0.095:
+                            continue
+                        dcx = round(250.0 + (dwx - 0.185) / max(1e-6, float(arm_scale["sx_mm_per_unit"]) / 1000.0), 2)
+                        dcy = round(dwy / max(1e-6, float(arm_scale["sx_mm_per_unit"]) * float(arm_scale["sy_ratio"]) / 1000.0), 2)
+                        d_placed = (dcx, dcy, dwx, dwy)
+                        break
+                if d_placed is not None:
+                    dcx, dcy, dwx, dwy = d_placed
+                    dyaw = round(rng.uniform(-45.0, 45.0), 2)
+                    d_blk = {
+                        "name": f"c55_distractor_{d_idx + 1}_{d_btype}",
+                        "size_mm": d_size,
+                        "pos_m": [dwx, dwy],
+                        "z_m": 0.0,
+                        "stack_on": "",
+                        "yaw_deg": dyaw,
+                        "color": d_color,
+                        "roughness": float(d_spec["roughness"]),
+                        "mass": float(d_spec["mass"]),
+                    }
+                    if block_finish != "matte":
+                        d_blk["finish"] = block_finish
+                    blocks_out.append(d_blk)
+                    placed_xy.append((dwx, dwy))
+                    used_colors.add(d_color.lower())
+                    distractors_meta.append({
+                        "name": d_blk["name"],
+                        "block_type": d_btype,
+                        "size_mm": d_size,
+                        "color": d_color,
+                        "spawn_arm_xy_cmd": [dcx, dcy],
+                        "spawn_world_xy_m": [dwx, dwy],
+                        "yaw_deg": dyaw,
+                    })
+
+        cfg["blocks"] = blocks_out
         cfg["preset"] = "c55_twin_random_pick"
         cfg["task"] = "c55_twin_random_pick"
         spawn_meta.update({
@@ -2251,6 +2488,11 @@ def build_c55_random_pick_config(params=None):
             "block_yaw_deg": byaw_deg,
             "block_size_mm": size_mm,
             "block_color": bcolor,
+            "distractor_count": len(distractors_meta),
+            "distractors": distractors_meta,
+            "bowl_pos_m": bowl_pos_m,
+            "bowl_arm_xy_cmd": bowl_arm_xy,
+            "bowl_size_mm": list(bowl_size_mm) if include_bowl else None,
         })
 
     norm_cfg = normalize_scene_config(cfg, base=DEFAULT_SCENE_CONFIG)

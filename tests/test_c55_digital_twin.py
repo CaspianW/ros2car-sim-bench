@@ -1063,6 +1063,200 @@ class C55DigitalTwinTests(unittest.TestCase):
         self.assertEqual(truth.get("verdict"), "LIFTED_OK", f"c55_real_acrylic failed to lift sweet-spot cube_30: {truth}")
         self.assertTrue(truth.get("lifted_25mm"))
 
+    def test_16_real_stress_warp_varnish_ae_awb_and_multiblock_bowl(self):
+        """Verify real_stress nonlinear warp/sag, glossy_varnish glare, dynamic AE/AWB, multi-block + bowl drop truth, and standard/L1-L6 zero regression."""
+        import cv2
+
+        # 1. Zero regression: DASE7506 L1-L6 & default standard c55_random_pick keep all stress features strictly OFF
+        for task in scene_presets.BENCHMARK_TASKS:
+            cfg_t = scene_presets.get_preset(task, seed=42)
+            nz_t = cfg_t.get("noise") or {}
+            for k_stress in (
+                "arm_polar_warp_mm",
+                "arm_gravity_sag_mm",
+                "usb_cam_dynamic_ae_strength",
+                "usb_cam_dynamic_awb_strength",
+            ):
+                self.assertNotIn(k_stress, nz_t, f"DASE7506 {task} must not carry optional stress key {k_stress}")
+            xml_t = model_builder.build_mjcf(cfg_t)
+            self.assertNotIn("c55_varnish_glare", xml_t)
+            self.assertNotIn("_varnish", xml_t)
+
+        cfg_std, meta_std = scene_presets.build_c55_random_pick_config({"seed": 2026, "camera_pitch_deg": 30.31})
+        self.assertEqual(meta_std["realism_tier"], "standard")
+        self.assertEqual(meta_std["block_finish"], "matte")
+        self.assertEqual(meta_std["distractor_count"], 0)
+        self.assertFalse(meta_std["include_bowl"])
+        self.assertFalse(meta_std["edge_bias"])
+        self.assertEqual(float((cfg_std.get("noise") or {}).get("arm_polar_warp_mm", 0.0)), 0.0)
+        self.assertEqual(float((cfg_std.get("noise") or {}).get("usb_cam_dynamic_ae_strength", 0.0)), 0.0)
+        self.assertNotIn("c55_varnish_glare", model_builder.build_mjcf(cfg_std))
+
+        # 2. Nonlinear polar warp & gravity sag: accurate near Y=0, pronounced lateral offset at |Y|=50
+        _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {
+                "seed": 2026,
+                "empty_table": True,
+                "realism_tier": "real_stress",
+                "camera_pitch_deg": 30.31,
+                "arm_xy_jitter_mm": 0.0,
+                "arm_z_jitter_mm": 0.0,
+                "arm_deadband_mm": 0.0,
+                "post_pump_drop_first_move": False,
+            },
+        )
+        _http_post_json(
+            self.base_url,
+            "/api/scene/config",
+            {"noise": {"arm_y_backlash_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}},
+        )
+        _, st_w = _http_get_json(self.base_url, "/api/state")
+        asc = st_w["scene_config"]["car"]["arm_scale"]
+
+        def _phys_err_mm(xyz):
+            _, r = _http_post_json(
+                self.base_url,
+                "/api/shadow/step",
+                {"cmd_type": "arm", "payload": {"x": xyz[0], "y": xyz[1], "z": xyz[2]}, "wait_settle": True},
+            )
+            nom = model_builder.arm_cmd_to_local_m(xyz, arm_scale=asc)
+            act = model_builder.arm_cmd_to_local_m(r["sim_pose_xyz"], arm_scale=asc)
+            return math.sqrt(sum((a - b) ** 2 for a, b in zip(nom, act))) * 1000.0
+
+        err_center = _phys_err_mm([250.0, 0.0, 20.0])
+        err_lat_neg = _phys_err_mm([285.0, -50.0, 0.0])
+        err_lat_pos = _phys_err_mm([285.0, 50.0, 0.0])
+        self.assertLess(err_center, 2.5, f"real_stress center Y=0 error too large: {err_center:.2f} mm")
+        self.assertGreater(err_lat_neg, 5.5, f"real_stress Y=-50 polar warp too weak: {err_lat_neg:.2f} mm")
+        self.assertGreater(err_lat_pos, 5.5, f"real_stress Y=+50 polar warp too weak: {err_lat_pos:.2f} mm")
+
+        # 3. Glossy varnish glare visibly brightens yellow 50mm top face vs matte without blowing out desk
+        def _yellow_top_L(tier):
+            _http_post_json(
+                self.base_url,
+                "/api/scene/c55_random_pick",
+                {
+                    "seed": 2026,
+                    "realism_tier": tier,
+                    "camera_pitch_deg": 30.31,
+                    "camera_yaw_deg": 6.96,
+                    "camera_roll_deg": 0.98,
+                    "block_type": "cube_50",
+                    "color": "yellow",
+                    "arm_xy_cmd": [275.0, 0.0],
+                    "yaw_deg": -8.0,
+                    "post_pump_drop_first_move": False,
+                },
+            )
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 160.0, "y": 0.0, "z": 135.0}, "wait_settle": True})
+            png = urllib.request.urlopen(f"{self.base_url}/api/frame.png", timeout=10.0).read()
+            bgr = cv2.imdecode(np.frombuffer(png, dtype=np.uint8), cv2.IMREAD_COLOR)
+            lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+            sub_l = lab[175:350, 295:440, 0].astype(np.float32)
+            sub_b = lab[175:350, 295:440, 2].astype(np.float32)
+            mask = (sub_b >= 160) | (sub_l >= 225)
+            vals = sub_l[mask]
+            desk_g = cv2.cvtColor(bgr[70:150, 70:210], cv2.COLOR_BGR2GRAY)
+            return float(np.percentile(vals, 85)), float((desk_g >= 250).mean() * 100.0)
+
+        top_l_matte, desk_oe_matte = _yellow_top_L("standard")
+        top_l_varnish, desk_oe_varnish = _yellow_top_L("real_stress")
+        self.assertGreater(top_l_varnish - top_l_matte, 8.0, f"glossy_varnish did not boost top glare: {top_l_varnish:.1f} vs {top_l_matte:.1f}")
+        self.assertLess(desk_oe_varnish, 5.0, f"glossy_varnish blew out desk: {desk_oe_varnish:.2f}%")
+
+        # 4. Dynamic AE/AWB: black arm entering FOV lifts unoccluded desk patch under real_stress, invariant under standard
+        def _ae_delta(tier):
+            _http_post_json(
+                self.base_url,
+                "/api/scene/c55_random_pick",
+                {
+                    "seed": 2026,
+                    "realism_tier": tier,
+                    "camera_pitch_deg": 30.31,
+                    "camera_yaw_deg": 6.96,
+                    "camera_roll_deg": 0.98,
+                    "block_type": "cube_40",
+                    "color": "red",
+                    "arm_xy_cmd": [275.0, 0.0],
+                    "post_pump_drop_first_move": False,
+                },
+            )
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 160.0, "y": 0.0, "z": 135.0}, "wait_settle": True})
+            rgb0 = np.asarray(PILImage.open(io.BytesIO(urllib.request.urlopen(f"{self.base_url}/api/frame.png", timeout=10.0).read())).convert("RGB"), dtype=np.float32)[120:220, 40:140]
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 270.0, "y": 0.0, "z": 10.0}, "wait_settle": True})
+            rgb1 = np.asarray(PILImage.open(io.BytesIO(urllib.request.urlopen(f"{self.base_url}/api/frame.png", timeout=10.0).read())).convert("RGB"), dtype=np.float32)[120:220, 40:140]
+            l0 = float((0.299 * rgb0[:, :, 0] + 0.587 * rgb0[:, :, 1] + 0.114 * rgb0[:, :, 2]).mean())
+            l1 = float((0.299 * rgb1[:, :, 0] + 0.587 * rgb1[:, :, 1] + 0.114 * rgb1[:, :, 2]).mean())
+            rb0 = float(rgb0[:, :, 0].mean() / max(1.0, rgb0[:, :, 2].mean()))
+            rb1 = float(rgb1[:, :, 0].mean() / max(1.0, rgb1[:, :, 2].mean()))
+            return l1 - l0, rb1 - rb0
+
+        dl_std, drb_std = _ae_delta("standard")
+        dl_str, drb_str = _ae_delta("real_stress")
+        self.assertLess(abs(dl_std), 0.8, f"standard AE should stay locked, got dl={dl_std:.2f}")
+        self.assertGreater(dl_str, 2.0, f"real_stress dynamic AE did not lift brightness: dl={dl_str:.2f}")
+        self.assertGreater(abs(drb_str), 0.015, f"real_stress dynamic AWB did not shift R/B: drb={drb_str:.4f}")
+
+        # 5. Multi-block (distractor_count=2) + edge_bias + include_bowl collision-free spawn & bowl drop truth
+        for sd in (3031, 4042, 5053):
+            cfg_mb, meta_mb = scene_presets.build_c55_random_pick_config(
+                {"seed": sd, "realism_tier": "real_stress", "distractor_count": 2, "edge_bias": True, "include_bowl": True}
+            )
+            self.assertEqual(len(cfg_mb["blocks"]), 3, f"expected 3 blocks for seed={sd}")
+            self.assertEqual(len(cfg_mb["targets"]), 1, f"expected 1 light-green bowl for seed={sd}")
+            self.assertEqual(cfg_mb["targets"][0]["kind"], "bowl")
+            tx, ty = meta_mb["spawn_arm_xy_cmd"]
+            is_edge = (abs(ty) >= 34.9) or (tx <= 250.1) or (tx >= 301.9)
+            self.assertTrue(is_edge, f"edge_bias target ({tx}, {ty}) not on lateral/near/far edge for seed={sd}")
+            pts = [b["pos_m"] for b in cfg_mb["blocks"]]
+            for i in range(len(pts)):
+                for j in range(i + 1, len(pts)):
+                    sep_mm = math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]) * 1000.0
+                    self.assertGreaterEqual(sep_mm, 85.0, f"block overlap {sep_mm:.1f}mm < 85mm for seed={sd}")
+            bp = cfg_mb["targets"][0]["pos_m"]
+            for p_blk in pts:
+                bsep_mm = math.hypot(p_blk[0] - bp[0], p_blk[1] - bp[1]) * 1000.0
+                self.assertGreaterEqual(bsep_mm, 88.0, f"block-bowl overlap {bsep_mm:.1f}mm < 88mm for seed={sd}")
+
+        # End-to-end pick & release into green_bowl -> dropped_in_bowl=True & verdict=DROPPED_IN_BOWL_OK
+        _, r_setup = _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {
+                "seed": 6064,
+                "camera_pitch_deg": 30.31,
+                "block_type": "cube_30",
+                "color": "red",
+                "arm_xy_cmd": [270.0, -35.0],
+                "yaw_deg": 0.0,
+                "distractor_count": 2,
+                "include_bowl": True,
+                "bowl_arm_xy_cmd": [295.0, 68.0],
+                "post_pump_drop_first_move": False,
+            },
+        )
+        _http_post_json(
+            self.base_url,
+            "/api/scene/config",
+            {"noise": {"arm_y_backlash_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}},
+        )
+        self.assertEqual(len(r_setup["blocks"]), 3)
+        self.assertEqual(len(r_setup["targets"]), 1)
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 270.0, "y": -35.0, "z": 25.0}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "pump", "payload": {"on": True}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 270.0, "y": -35.0, "z": -16.0}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 270.0, "y": -35.0, "z": 70.0}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 295.0, "y": 68.0, "z": 70.0}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 295.0, "y": 68.0, "z": 18.0}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "pump", "payload": {"on": False}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 250.0, "y": 0.0, "z": 120.0}, "wait_settle": True})
+        _, tr_bowl = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
+        self.assertTrue(tr_bowl.get("has_bowl"))
+        self.assertTrue(tr_bowl.get("dropped_in_bowl"), f"Expected dropped_in_bowl=True, got {tr_bowl}")
+        self.assertEqual(tr_bowl.get("verdict"), "DROPPED_IN_BOWL_OK")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
