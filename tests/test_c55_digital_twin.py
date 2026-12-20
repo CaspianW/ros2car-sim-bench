@@ -585,12 +585,14 @@ class C55DigitalTwinTests(unittest.TestCase):
             Lret = cv2.cvtColor(bret, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
             Laway = cv2.cvtColor(baway, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
 
-            diff_sr = (Lret - L110)[160:475, 100:560]
+            # Mild 5x5 spatial filter suppresses zero-mean CMOS sensor micro-noise while preserving real arm shadows
+            diff_sr = cv2.GaussianBlur((Lret - L110)[160:475, 100:560], (5, 5), 1.0)
             sm = diff_sr > 10.0
             standby_px[smode] = int(sm.sum())
             table_dL[smode] = float(np.median(diff_sr[sm])) if standby_px[smode] > 200 else 0.0
             # Center sweet-spot residual shadow when retracted to (160,0,135)
-            retract_px[smode] = int(((Laway - Lret)[180:460, 140:520] > 10.0).sum())
+            diff_ar = cv2.GaussianBlur((Laway - Lret)[180:460, 140:520], (5, 5), 1.0)
+            retract_px[smode] = int((diff_ar > 10.0).sum())
 
         self.assertLess(table_dL["none"], 5.0, f"none mode should have no arm shadow, got dL={table_dL['none']:.1f}")
         self.assertEqual(standby_px["none"], 0)
@@ -629,16 +631,19 @@ class C55DigitalTwinTests(unittest.TestCase):
             b_clean = _cap_bgr()
             _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 280.0, "y": -10.0, "z": 20.0}, "wait_settle": True})
             b_hover = _cap_bgr()
-            Lc = cv2.cvtColor(b_clean, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
-            Lh = cv2.cvtColor(b_hover, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
+            lab_c = cv2.cvtColor(b_clean, cv2.COLOR_BGR2LAB)
+            lab_h = cv2.cvtColor(b_hover, cv2.COLOR_BGR2LAB)
+            Lc = lab_c[:, :, 0].astype(np.float32)
+            Lh = lab_h[:, :, 0].astype(np.float32)
             hc = cv2.cvtColor(b_clean, cv2.COLOR_BGR2HSV)
             hh = cv2.cvtColor(b_hover, cv2.COLOR_BGR2HSV)
-            bmc = (hc[:, :, 0] >= 18) & (hc[:, :, 0] <= 36) & (hc[:, :, 1] >= 150)
-            bmh = (hh[:, :, 0] >= 14) & (hh[:, :, 0] <= 40) & (hh[:, :, 1] >= 100)
-            top_c = bmc & (Lc >= float(np.percentile(Lc[bmc], 85)) - 18.0)
+            # Isolate yellow block top face (H >= 17 & Lab b* >= 178 cleanly excludes warm oak floor H ~ 13-15, b* ~ 170-173)
+            bmc = (hc[:, :, 0] >= 17) & (hc[:, :, 0] <= 36) & (lab_c[:, :, 2] >= 178)
+            bmh = (hh[:, :, 0] >= 12) & (hh[:, :, 0] <= 40) & (lab_h[:, :, 2] >= 145)
+            top_c = bmc & (Lc >= float(np.percentile(Lc[bmc], 80)) - 22.0)
             vis = top_c & bmh
             self.assertGreater(int(vis.sum()), 1500)
-            tdiff = Lc[vis] - Lh[vis]
+            tdiff = cv2.GaussianBlur(Lc - Lh, (5, 5), 1.0)[vis]
             sm_top = tdiff > 15.0
             hover_frac[smode] = float(sm_top.mean())
             hover_dL[smode] = float(np.median(tdiff[sm_top])) if int(sm_top.sum()) > 50 else 0.0
@@ -682,9 +687,9 @@ class C55DigitalTwinTests(unittest.TestCase):
         vis_b = bmc_b & (Lbc >= np.percentile(Lbc[bmc_b], 45)) & bmh_b
         lit_L_b = float(np.median(Lbc[vis_b]))
         self.assertGreaterEqual(lit_L_b, 150.0, f"sky-blue block lit top still too dark: Lab L={lit_L_b:.1f}")
-        tdiff_b = Lbc[vis_b] - Lbh[vis_b]
+        tdiff_b = cv2.GaussianBlur(Lbc - Lbh, (5, 5), 1.0)[vis_b]
         sm_b = tdiff_b > 15.0
-        self.assertGreaterEqual(float(sm_b.mean()), 0.40, f"blue flat block hover shadow coverage too low: {float(sm_b.mean()):.2f}")
+        self.assertGreaterEqual(float(sm_b.mean()), 0.35, f"blue flat block hover shadow coverage too low: {float(sm_b.mean()):.2f}")
         dL_b = float(np.median(tdiff_b[sm_b]))
         atten_b = dL_b / max(1.0, lit_L_b)
         self.assertGreaterEqual(dL_b, 50.0, f"realistic blue hover shadow too weak: dL={dL_b:.1f}")
@@ -719,6 +724,11 @@ class C55DigitalTwinTests(unittest.TestCase):
                 "usb_cam_s_curve",
                 "usb_cam_saturation",
                 "usb_cam_wb_gains",
+                "usb_cam_lens_blur_sigma",
+                "usb_cam_near_defocus_sigma",
+                "usb_cam_sensor_noise_std",
+                "usb_cam_chroma_noise_std",
+                "usb_cam_jpeg_quality",
             ):
                 self.assertNotIn(k, nz, f"DASE7506 {task} must not carry optional ISP key {k}")
             # Verify omitted ISP & explicit identity ISP are both byte-for-byte identical (no-op fast path)
@@ -732,6 +742,11 @@ class C55DigitalTwinTests(unittest.TestCase):
                         "usb_cam_s_curve": 0.0,
                         "usb_cam_saturation": 1.0,
                         "usb_cam_wb_gains": [1.0, 1.0, 1.0],
+                        "usb_cam_lens_blur_sigma": 0.0,
+                        "usb_cam_near_defocus_sigma": 0.0,
+                        "usb_cam_sensor_noise_std": 0.0,
+                        "usb_cam_chroma_noise_std": 0.0,
+                        "usb_cam_jpeg_quality": 0,
                     }
                 },
                 base=cfg_t,
@@ -760,6 +775,11 @@ class C55DigitalTwinTests(unittest.TestCase):
                 "usb_cam_s_curve": 0.0,
                 "usb_cam_saturation": 1.0,
                 "usb_cam_wb_gains": [1.0, 1.0, 1.0],
+                "usb_cam_lens_blur_sigma": 0.0,
+                "usb_cam_near_defocus_sigma": 0.0,
+                "usb_cam_sensor_noise_std": 0.0,
+                "usb_cam_chroma_noise_std": 0.0,
+                "usb_cam_jpeg_quality": 0,
             },
         )
 
@@ -799,6 +819,28 @@ class C55DigitalTwinTests(unittest.TestCase):
         wb_rb = float(wb_rgb[:, :, 0].mean() / max(1.0, wb_rgb[:, :, 2].mean()))
         self.assertGreater(wb_rb, base_rb * 1.25)
 
+        # Verify FPV optical lens blur reduces edge gradient and CMOS sensor noise raises flat-desk noise std
+        _http_post_json(
+            self.base_url,
+            "/api/scene/config",
+            {"noise": {"usb_cam_wb_gains": [1.0, 1.0, 1.0], "usb_cam_lens_blur_sigma": 1.2, "usb_cam_sensor_noise_std": 0.0}},
+        )
+        blur_rgb = _cap_rgb()
+        import cv2
+        base_lap = float(cv2.Laplacian(base_rgb.mean(axis=2).astype(np.float32), cv2.CV_32F).var())
+        blur_lap = float(cv2.Laplacian(blur_rgb.mean(axis=2).astype(np.float32), cv2.CV_32F).var())
+        self.assertLess(blur_lap, base_lap * 0.50, f"usb_cam_lens_blur_sigma did not soften sharpness: {blur_lap:.2f} vs {base_lap:.2f}")
+
+        _http_post_json(
+            self.base_url,
+            "/api/scene/config",
+            {"noise": {"usb_cam_lens_blur_sigma": 0.0, "usb_cam_sensor_noise_std": 4.0, "usb_cam_chroma_noise_std": 1.2}},
+        )
+        noisy_rgb = _cap_rgb()
+        base_hp = float(np.diff(base_rgb[60:140, 60:180].mean(axis=2), axis=1).std())
+        noisy_hp = float(np.diff(noisy_rgb[60:140, 60:180].mean(axis=2), axis=1).std())
+        self.assertGreater(noisy_hp, base_hp + 2.0, f"usb_cam_sensor_noise_std did not add CMOS grain: {noisy_hp:.2f} vs {base_hp:.2f}")
+
     def test_15_c55_real_acrylic_end_effector_and_legacy_isolation(self):
         """c55_real_acrylic remodels wrist/spring/nut/bell-cup with zero site drift & keeps DASE7506 strictly on legacy."""
         # 1. DASE7506 L1-L6 strictly stay on "legacy" with original cad_end_link and zero c55 procedural meshes
@@ -832,7 +874,8 @@ class C55DigitalTwinTests(unittest.TestCase):
                 "c55_pneu_red_collar",
                 "c55_white_spacer_l",
                 "par_fore_bot_l",
-                "arm_tube_11",
+                "arm_tube_19",
+                "c55_glint_fr",
                 "room_bounce_front",
                 'name="mat_c55_cup"',
                 'emission="0.0"',

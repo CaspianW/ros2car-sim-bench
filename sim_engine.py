@@ -255,8 +255,7 @@ def _resolve_sim_ids(model):
                 "el_bell_hyp_l", "el_bell_hyp_r",
                 "bolt_e_top", "bolt_e_mid", "bolt_e_front",
                 "par_fore_l", "par_fore_r", "par_fore_bot_l", "par_fore_bot_r",
-                "arm_tube_0", "arm_tube_1", "arm_tube_2", "arm_tube_3", "arm_tube_4", "arm_tube_5",
-                "arm_tube_6", "arm_tube_7", "arm_tube_8", "arm_tube_9", "arm_tube_10", "arm_tube_11",
+                *(f"arm_tube_{k}" for k in range(20)),
             )
         },
         "arm_collider_gids": arm_collider_gids,
@@ -299,7 +298,9 @@ def _place_3d_capsule(model, gid, p0, p1):
         vec = np.array([dx / seg_len, dy / seg_len, dz / seg_len], dtype=np.float64)
         mujoco.mju_quatZ2Vec(quat, vec)
         model.geom_quat[gid] = quat
-    model.geom_size[gid, 1] = max(0.001, 0.5 * seg_len)
+    # Tiny +2% half-length overlap on cylinders eliminates bend gaps without capsule hemispherical double-blend seams
+    is_cyl = int(model.geom_type[gid]) == int(mujoco.mjtGeom.mjGEOM_CYLINDER)
+    model.geom_size[gid, 1] = max(0.001, (0.515 if is_cyl else 0.5) * seg_len)
 
 
 def _sync_fourbar_visual_links(model, data, ids=None):
@@ -373,12 +374,12 @@ def _sync_fourbar_visual_links(model, data, ids=None):
 
         # 5. Soft curved translucent silicone air tube arching smoothly in 3D from elbow to wrist fitting
         if ids.get("is_c55_acrylic"):
-            # Silky 12-segment S-curve: exits vertically up from collet (+4mm, -20.5mm in arm_ee), bows gracefully forward-up then sweeps back between forearm bars
-            p0 = (er + 0.006, 0.000, ez - 0.008)
-            p1 = (0.48 * er + 0.52 * wr - 0.002, 0.000, 0.48 * ez + 0.52 * wz + 0.010)
-            p2 = (wr + 0.048, 0.000, wz - 0.010)
-            p3 = (wr + 0.034, 0.000, wz - 0.0290)
-            n_seg = 12
+            # Silky 20-segment S-curve: rises vertically out of collet (+4mm, -20.5mm in arm_ee), curves gently backward and glides strictly BETWEEN the dual forearm bars
+            p0 = (er + 0.010, 0.000, ez - 0.025)
+            p1 = (0.55 * er + 0.45 * wr + 0.010, 0.000, 0.55 * ez + 0.45 * wz - 0.024)
+            p2 = (wr + 0.032, 0.000, wz - 0.0165)
+            p3 = (wr + 0.034, 0.000, wz - 0.0292)
+            n_seg = 20
             pts = []
             for k in range(n_seg + 1):
                 t = k / float(n_seg)
@@ -513,27 +514,30 @@ def _apply_matte_texture_grain(model, cfg):
             if h > 0 and w > 0 and nc >= 3:
                 sl = model.tex_data[adr : adr + h * w * nc].reshape(h, w, nc)
                 base_rgb = sl[0, 0, :3].astype(np.float32)
-                # 100% seamlessly tileable longitudinal oak wood planks (zero horizontal tile seam!)
+                # 100% seamlessly tileable, band-limited oak wood planks (zero right-edge moire ripple, zero blotch, crisp natural plank joints!)
                 yy = np.arange(h, dtype=np.float32)[:, None]
                 xx = np.arange(w, dtype=np.float32)[None, :]
                 plank_w = float(h) / 4.0
                 plank_idx = np.floor(yy / plank_w).astype(np.int32)
-                plank_tone = np.array([1.022, 0.978, 1.012, 0.988], dtype=np.float32)[plank_idx % 4]
-                # Periodic integer-frequency wood grain & fiber streaks (strictly seamless at 0 and h/w!)
+                plank_tone = np.array([1.032, 0.972, 1.018, 0.980], dtype=np.float32)[plank_idx % 4]
                 phase_y = (2.0 * math.pi / float(h)) * yy
                 phase_x = (2.0 * math.pi / float(w)) * xx
+                # Band-limited longitudinal fiber streaks (max harmonic <= 20 -> zero grazing-angle ripple, rich oak character!)
                 grain = (
-                    0.45 * np.sin(14.0 * phase_y + 1.0 * phase_x + 0.6)
-                    + 0.30 * np.sin(32.0 * phase_y - 2.0 * phase_x + 1.7)
-                    + 0.25 * np.sin(64.0 * phase_y + 1.0 * phase_x + 2.4)
+                    0.50 * np.sin(8.0 * phase_y + 0.45 * np.sin(phase_x) + 0.5)
+                    + 0.35 * np.sin(14.0 * phase_y - 0.35 * np.cos(phase_x) + 1.8)
+                    + 0.15 * np.sin(20.0 * phase_y + 2.6)
                 )
-                ring = np.sin(24.0 * phase_y + 1.8 * grain + 1.0 * phase_x) * 0.5 + 0.5
-                fine_streak = rng.uniform(-0.015, 0.015, size=(h, 1)).astype(np.float32)
-                mod = plank_tone * (0.930 + 0.095 * ring + 0.040 * grain + fine_streak)
-                # Subtle crisp plank seam lines
+                fine_fiber = rng.uniform(-0.016, 0.016, size=(h, 1)).astype(np.float32)
+                mod = plank_tone * (0.968 + 0.056 * grain + fine_fiber)
+                # Soft anti-aliased longitudinal plank V-grooves + staggered cross-plank butt joints
                 dist_seam = np.minimum(yy % plank_w, plank_w - (yy % plank_w))
-                seam_mask = (dist_seam < 1.3).astype(np.float32)
-                mod = mod * (1.0 - 0.14 * seam_mask)
+                seam_y = np.exp(-0.5 * (dist_seam / 1.35) ** 2).astype(np.float32)
+                x_joint = ((plank_idx * 179 + 112) % w).astype(np.float32)
+                dist_x = np.minimum(np.abs(xx - x_joint), w - np.abs(xx - x_joint))
+                seam_x = np.exp(-0.5 * (dist_x / 1.15) ** 2).astype(np.float32)
+                seam_mask = np.maximum(seam_y, 0.72 * seam_x)
+                mod = mod * (1.0 - 0.13 * seam_mask)
                 wood_rgb = np.clip(base_rgb[None, None, :] * mod[:, :, None], 0.0, 255.0).astype(np.uint8)
                 sl[:, :, :3] = wood_rgb
     for b in cfg.get("blocks") or []:
@@ -3581,6 +3585,11 @@ class SimEngine:
         contrast = float(noise_cfg.get("usb_cam_contrast", 1.0))
         s_curve = float(noise_cfg.get("usb_cam_s_curve", 0.0))
         saturation = float(noise_cfg.get("usb_cam_saturation", 1.0))
+        lens_blur_sigma = float(noise_cfg.get("usb_cam_lens_blur_sigma", 0.0))
+        near_defocus_sigma = float(noise_cfg.get("usb_cam_near_defocus_sigma", 0.0))
+        usb_luma_noise = float(noise_cfg.get("usb_cam_sensor_noise_std", 0.0))
+        usb_chroma_noise = float(noise_cfg.get("usb_cam_chroma_noise_std", 0.0))
+        usb_jpeg_q = int(noise_cfg.get("usb_cam_jpeg_quality", 0) or 0)
         wb_raw = noise_cfg.get("usb_cam_wb_gains")
         wb_gains = None
         if isinstance(wb_raw, (list, tuple)) and len(wb_raw) == 3:
@@ -3610,6 +3619,11 @@ class SimEngine:
             or abs(s_curve) > 1e-4
             or abs(saturation - 1.0) > 1e-4
             or wb_gains is not None
+            or lens_blur_sigma > 1e-4
+            or near_defocus_sigma > 1e-4
+            or usb_luma_noise > 1e-4
+            or usb_chroma_noise > 1e-4
+            or (40 <= usb_jpeg_q < 100)
         )
         if ep_gain is None and ep_grain is None and not has_isp:
             return img
@@ -3624,40 +3638,112 @@ class SimEngine:
             gain_b = 1.0 + 0.0042 * brightness_bias
             out = out * gain_b + 0.92 * brightness_bias
 
-        if abs(gamma - 1.0) > 1e-4 or abs(contrast - 1.0) > 1e-4 or abs(s_curve) > 1e-4 or abs(saturation - 1.0) > 1e-4:
-            x = np.clip(out * (1.0 / 255.0), 0.0, 1.0)
-            if abs(gamma - 1.0) > 1e-4:
-                x = np.power(x, np.float32(1.0 / max(0.2, gamma)))
-            if abs(contrast - 1.0) > 1e-4:
-                x = np.clip(0.5 + (x - 0.5) * np.float32(contrast), 0.0, 1.0)
-            if abs(s_curve) > 1e-4:
-                # Smooth monotonic normalized logistic S-curve around 0.5 with natural highlight roll-off
-                a = np.float32(4.0 * abs(s_curve))
-                sig_0 = 1.0 / (1.0 + math.exp(0.5 * float(a)))
-                sig_1 = 1.0 / (1.0 + math.exp(-0.5 * float(a)))
-                denom = max(1e-6, sig_1 - sig_0)
-                sig_x = 1.0 / (1.0 + np.exp(-a * (x - np.float32(0.5))))
-                y_sig = (sig_x - np.float32(sig_0)) * np.float32(1.0 / denom)
-                x = np.clip(y_sig if s_curve > 0.0 else (np.float32(2.0) * x - y_sig), 0.0, 1.0)
-            if abs(saturation - 1.0) > 1e-4:
-                luma = (
-                    np.float32(0.299) * x[:, :, 0]
-                    + np.float32(0.587) * x[:, :, 1]
-                    + np.float32(0.114) * x[:, :, 2]
-                )[:, :, None]
-                x = np.clip(luma + (x - luma) * np.float32(saturation), 0.0, 1.0)
-            out = x * np.float32(255.0)
+        if abs(gamma - 1.0) > 1e-4 or abs(contrast - 1.0) > 1e-4 or abs(s_curve) > 1e-4:
+            # Cached 256-entry 1D tone LUT (~0.25 ms vs ~25 ms per-pixel exp/pow!)
+            tone_key = (round(gamma, 4), round(contrast, 4), round(s_curve, 4))
+            lut = ctx.get("_usb_tone_lut") if ctx.get("_usb_tone_key") == tone_key else None
+            if lut is None:
+                x_l = np.linspace(0.0, 1.0, 256, dtype=np.float32)
+                if abs(gamma - 1.0) > 1e-4:
+                    x_l = np.power(x_l, np.float32(1.0 / max(0.2, gamma)))
+                if abs(contrast - 1.0) > 1e-4:
+                    x_l = np.clip(0.5 + (x_l - 0.5) * np.float32(contrast), 0.0, 1.0)
+                if abs(s_curve) > 1e-4:
+                    a = np.float32(4.0 * abs(s_curve))
+                    sig_0 = 1.0 / (1.0 + math.exp(0.5 * float(a)))
+                    sig_1 = 1.0 / (1.0 + math.exp(-0.5 * float(a)))
+                    denom = max(1e-6, sig_1 - sig_0)
+                    sig_x = 1.0 / (1.0 + np.exp(-a * (x_l - np.float32(0.5))))
+                    y_sig = (sig_x - np.float32(sig_0)) * np.float32(1.0 / denom)
+                    x_l = np.clip(y_sig if s_curve > 0.0 else (np.float32(2.0) * x_l - y_sig), 0.0, 1.0)
+                lut = (x_l * np.float32(255.0)).astype(np.float32)
+                ctx["_usb_tone_key"] = tone_key
+                ctx["_usb_tone_lut"] = lut
+            out = lut[np.clip(np.rint(out), 0.0, 255.0).astype(np.uint8)]
+
+        if abs(saturation - 1.0) > 1e-4:
+            luma = (
+                np.float32(0.299) * out[:, :, 0]
+                + np.float32(0.587) * out[:, :, 1]
+                + np.float32(0.114) * out[:, :, 2]
+            )[:, :, None]
+            out = np.clip(luma + (out - luma) * np.float32(saturation), 0.0, 255.0)
+
+        # Lightweight (<0.6 ms) frosted silicone cup subsurface translucency + near-field optical defocus (FPV only)
+        is_c55_ee = str(((ctx.get("cfg") or {}).get("car") or {}).get("end_effector_style", "legacy")) == "c55_real_acrylic"
+        if is_c55_ee or near_defocus_sigma > 1e-4:
+            out = self._apply_c55_frosted_cup_sss(
+                ctx, out, apply_sss=is_c55_ee, near_defocus_sigma=near_defocus_sigma
+            )
+
+        # Optional UVC fixed-focus lens gentle softening + 4:2:2 chroma softening (FPV only, ~0.8 ms)
+        if lens_blur_sigma > 1e-4:
+            try:
+                import cv2  # type: ignore
+
+                s_scale = float(out.shape[1]) / float(FP_WIDTH)
+                sig_l = max(0.15, lens_blur_sigma * s_scale)
+                out_u8 = np.clip(out, 0.0, 255.0).astype(np.uint8)
+                out_u8 = cv2.GaussianBlur(out_u8, (0, 0), sigmaX=sig_l, sigmaY=sig_l, borderType=cv2.BORDER_REPLICATE)
+                # Fast YUV 4:2:2 horizontal chroma softening typical of UVC webcams
+                ycrcb = cv2.cvtColor(out_u8, cv2.COLOR_RGB2YCrCb)
+                sig_c = max(0.65, 1.45 * sig_l)
+                ycrcb[:, :, 1] = cv2.GaussianBlur(ycrcb[:, :, 1], (0, 0), sigmaX=sig_c, sigmaY=sig_c, borderType=cv2.BORDER_REPLICATE)
+                ycrcb[:, :, 2] = cv2.GaussianBlur(ycrcb[:, :, 2], (0, 0), sigmaX=sig_c, sigmaY=sig_c, borderType=cv2.BORDER_REPLICATE)
+                out = cv2.cvtColor(ycrcb, cv2.COLOR_YCrCb2RGB).astype(np.float32)
+            except Exception:
+                pass
 
         if ep_grain is not None and ep_grain.shape == out.shape:
             out = out + ep_grain
 
-        # Lightweight (<0.5 ms) frosted silicone cup subsurface translucency pass strictly for c55_real_acrylic FPV
-        if str(((ctx.get("cfg") or {}).get("car") or {}).get("end_effector_style", "legacy")) == "c55_real_acrylic":
-            out = self._apply_c55_frosted_cup_sss(ctx, out)
-        return np.clip(out, 0.0, 255.0).astype(np.uint8)
+        # Optional realistic CMOS luma + chroma sensor micro-noise (zero-copy padded buffer slice -> ~0.2 ms!)
+        if usb_luma_noise > 1e-4 or usb_chroma_noise > 1e-4:
+            n_key = (round(usb_luma_noise, 3), round(usb_chroma_noise, 3))
+            n_pad = ctx.get("_usb_noise_pad") if ctx.get("_usb_noise_key") == n_key else None
+            if n_pad is None:
+                n_rng = np.random.default_rng(int(((ctx.get("cfg") or {}).get("seed") or 2026)) + 7919)
+                ph, pw = FP_HEIGHT + 64, FP_WIDTH + 64
+                n_pad = np.zeros((ph, pw, 3), dtype=np.float32)
+                if usb_luma_noise > 1e-4:
+                    n_pad += np.float32(usb_luma_noise) * n_rng.normal(0.0, 1.0, size=(ph, pw, 1)).astype(np.float32)
+                if usb_chroma_noise > 1e-4:
+                    dr = n_rng.normal(0.0, 1.0, size=(ph, pw)).astype(np.float32)
+                    db = n_rng.normal(0.0, 1.0, size=(ph, pw)).astype(np.float32)
+                    dg = -(0.299 * dr + 0.114 * db) * (1.0 / 0.587)
+                    n_pad += np.float32(usb_chroma_noise) * np.stack([dr, dg, db], axis=2)
+                ctx["_usb_noise_key"] = n_key
+                ctx["_usb_noise_pad"] = n_pad
+            seq_idx = int(getattr(self, "_frame_seq", 0))
+            oy = (seq_idx * 17) % 64
+            ox = (seq_idx * 29) % 64
+            noise_slice = n_pad[oy : oy + FP_HEIGHT, ox : ox + FP_WIDTH]
+            if out.shape[0] == FP_HEIGHT and out.shape[1] == FP_WIDTH:
+                out = out + noise_slice
+            else:
+                try:
+                    import cv2  # type: ignore
 
-    def _apply_c55_frosted_cup_sss(self, ctx, out_f32):
-        """Sub-millisecond localized frosted silicone subsurface scattering on the bell cup ROI (zero cheat, c55_real_acrylic only)."""
+                    out = out + cv2.resize(noise_slice, (out.shape[1], out.shape[0]), interpolation=cv2.INTER_LINEAR)
+                except Exception:
+                    pass
+
+        res_u8 = np.clip(out, 0.0, 255.0).astype(np.uint8)
+        if 40 <= usb_jpeg_q < 100:
+            try:
+                import cv2  # type: ignore
+
+                ok_enc, enc = cv2.imencode(".jpg", res_u8[:, :, ::-1], [int(cv2.IMWRITE_JPEG_QUALITY), int(usb_jpeg_q)])
+                if ok_enc:
+                    dec = cv2.imdecode(enc, cv2.IMREAD_COLOR)
+                    if dec is not None and dec.shape == res_u8.shape:
+                        res_u8 = dec[:, :, ::-1]
+            except Exception:
+                pass
+        return res_u8
+
+    def _apply_c55_frosted_cup_sss(self, ctx, out_f32, apply_sss=True, near_defocus_sigma=0.0):
+        """Sub-millisecond localized frosted silicone subsurface scattering + near-field optical cup defocus (zero cheat, FPV only)."""
         try:
             data = ctx.get("data")
             ids = ctx.get("ids") or {}
@@ -3678,52 +3764,90 @@ class SimEngine:
             # Skip if cup is outside image frame
             if cv < 4 or nv > H - 4 or cu < -40 * sx or cu > W + 40 * sx:
                 return out_f32
-            # Tight bell-cup ROI from just below nut_bottom down to slightly below cup_mouth
-            y0 = max(0, int(round(nv + 0.10 * h_cup)))
-            y1 = min(H, int(round(cv + 0.24 * h_cup)))
             rx_lip = max(14.0 * sx, 0.85 * h_cup)
-            x0 = max(0, int(round(min(cu, nu) - 1.35 * rx_lip)))
-            x1 = min(W, int(round(max(cu, nu) + 1.35 * rx_lip)))
-            if y1 - y0 < 6 or x1 - x0 < 6:
-                return out_f32
 
-            # Sample ambient transmitted background color from a narrow band immediately below & beside the cup skirt
-            sy0 = min(H - 1, int(round(cv + 0.16 * h_cup)))
-            sy1 = min(H, int(round(cv + 0.55 * h_cup)))
-            sx0 = max(0, int(round(cu - 1.15 * rx_lip)))
-            sx1 = min(W, int(round(cu + 1.15 * rx_lip)))
-            if sy1 > sy0 + 2 and sx1 > sx0 + 4:
-                bg_patch = out_f32[sy0:sy1, sx0:sx1]
-                bg_tint = np.median(bg_patch.reshape(-1, 3), axis=0).astype(np.float32)
-            else:
-                bg_tint = np.array([210.0, 178.0, 152.0], dtype=np.float32)
+            if apply_sss:
+                # Tight bell-cup ROI from just below nut_bottom down to slightly below cup_mouth
+                y0 = max(0, int(round(nv + 0.10 * h_cup)))
+                y1 = min(H, int(round(cv + 0.24 * h_cup)))
+                x0 = max(0, int(round(min(cu, nu) - 1.35 * rx_lip)))
+                x1 = min(W, int(round(max(cu, nu) + 1.35 * rx_lip)))
+                if y1 - y0 >= 6 and x1 - x0 >= 6:
+                    # Sample ambient transmitted background color from a narrow band immediately below & beside the cup skirt
+                    sy0 = min(H - 1, int(round(cv + 0.16 * h_cup)))
+                    sy1 = min(H, int(round(cv + 0.55 * h_cup)))
+                    sx0 = max(0, int(round(cu - 1.15 * rx_lip)))
+                    sx1 = min(W, int(round(cu + 1.15 * rx_lip)))
+                    if sy1 > sy0 + 2 and sx1 > sx0 + 4:
+                        bg_patch = out_f32[sy0:sy1, sx0:sx1]
+                        bg_tint = np.median(bg_patch.reshape(-1, 3), axis=0).astype(np.float32)
+                    else:
+                        bg_tint = np.array([210.0, 178.0, 152.0], dtype=np.float32)
 
-            roi = out_f32[y0:y1, x0:x1]
-            yy = np.arange(y0, y1, dtype=np.float32)[:, None]
-            xx = np.arange(x0, x1, dtype=np.float32)[None, :]
-            t_y = np.clip((yy - nv) / max(1.0, h_cup), 0.0, 1.25)
-            cx_y = nu + (cu - nu) * np.clip(t_y, 0.0, 1.0)
-            # Bell half-width grows from neck (~0.45*rx_lip) to lip (~1.05*rx_lip)
-            hw_y = rx_lip * (0.44 + 0.62 * np.clip(t_y, 0.0, 1.0) ** 1.15)
-            dx_n = np.abs(xx - cx_y) / np.maximum(4.0, hw_y)
-            # Soft bell envelope fading smoothly at skirt edge & top nut seam
-            env_x = np.clip((1.05 - dx_n) / 0.25, 0.0, 1.0)
-            env_top = np.clip((yy - (nv + 0.14 * h_cup)) / max(2.0, 0.14 * h_cup), 0.0, 1.0)
-            env_bot = np.clip(((cv + 0.18 * h_cup) - yy) / max(2.0, 0.18 * h_cup), 0.0, 1.0)
-            bell_w = env_x * env_top * env_bot
+                    roi = out_f32[y0:y1, x0:x1]
+                    yy = np.arange(y0, y1, dtype=np.float32)[:, None]
+                    xx = np.arange(x0, x1, dtype=np.float32)[None, :]
+                    t_y = np.clip((yy - nv) / max(1.0, h_cup), 0.0, 1.25)
+                    cx_y = nu + (cu - nu) * np.clip(t_y, 0.0, 1.0)
+                    hw_y = rx_lip * (0.44 + 0.62 * np.clip(t_y, 0.0, 1.0) ** 1.15)
+                    dx_n = np.abs(xx - cx_y) / np.maximum(4.0, hw_y)
+                    env_x = np.clip((1.05 - dx_n) / 0.25, 0.0, 1.0)
+                    env_top = np.clip((yy - (nv + 0.14 * h_cup)) / max(2.0, 0.14 * h_cup), 0.0, 1.0)
+                    env_bot = np.clip(((cv + 0.18 * h_cup) - yy) / max(2.0, 0.18 * h_cup), 0.0, 1.0)
+                    bell_w = env_x * env_top * env_bot
 
-            # Gate strictly to translucent frosted silicone pixels (low-to-mid chroma silicone bell, NOT dark metallic nut or saturated background!)
-            luma = 0.299 * roi[:, :, 0] + 0.587 * roi[:, :, 1] + 0.114 * roi[:, :, 2]
-            chroma = np.max(roi, axis=2) - np.min(roi, axis=2)
-            silicone_gate = np.clip((luma - 58.0) / 36.0, 0.0, 1.0) * np.clip((105.0 - chroma) / 48.0, 0.0, 1.0)
-            alpha = (0.62 * bell_w * silicone_gate)[:, :, None]
+                    luma = 0.299 * roi[:, :, 0] + 0.587 * roi[:, :, 1] + 0.114 * roi[:, :, 2]
+                    chroma = np.max(roi, axis=2) - np.min(roi, axis=2)
+                    silicone_gate = np.clip((luma - 54.0) / 36.0, 0.0, 1.0) * np.clip((108.0 - chroma) / 48.0, 0.0, 1.0)
+                    alpha = (0.68 * bell_w * silicone_gate)[:, :, None]
 
-            # Warm frosted milky-ivory core tinted softly (~30-60%) by transmitted color of underlying block/wood
-            milky = np.array([238.0, 234.0, 226.0], dtype=np.float32)
-            # Boost warm subsurface color bleed through thin lower silicone skirt while keeping neck creamier
-            rim_boost = (0.28 + 0.34 * np.clip(t_y, 0.0, 1.0))[:, :, None]
-            sss_col = (1.0 - rim_boost) * milky[None, None, :] + rim_boost * np.clip(bg_tint * 1.15, 65.0, 255.0)[None, None, :]
-            out_f32[y0:y1, x0:x1] = roi * (1.0 - alpha) + sss_col * alpha
+                    milky = np.array([248.0, 245.0, 240.0], dtype=np.float32)
+                    rim_boost = (0.28 + 0.34 * np.clip(t_y, 0.0, 1.0))[:, :, None]
+                    sss_col = (1.0 - rim_boost) * milky[None, None, :] + rim_boost * np.clip(bg_tint * 1.15, 65.0, 255.0)[None, None, :]
+                    out_f32[y0:y1, x0:x1] = roi * (1.0 - alpha) + sss_col * alpha
+
+            # Near-field fixed-focus depth-of-field bokeh on close-up translucent suction cup (~10-15cm from lens)
+            # + gentler near-field softening on close-up upper wrist bracket while preserving nut_bottom_site seam crispness!
+            if near_defocus_sigma > 1e-4:
+                import cv2  # type: ignore
+
+                sig_d = max(0.35, float(near_defocus_sigma) * sx)
+                pad = max(4, int(round(3.0 * sig_d)))
+                # 1. Translucent frosted silicone bell cup (full neck + belly + lip edge creamy optical bokeh)
+                dy0 = max(0, int(round(nv + 0.03 * h_cup)) - pad)
+                dy1 = min(H, int(round(cv + 0.38 * h_cup)) + pad)
+                dx0 = max(0, int(round(min(cu, nu) - 1.55 * rx_lip)) - pad)
+                dx1 = min(W, int(round(max(cu, nu) + 1.55 * rx_lip)) + pad)
+                if dy1 - dy0 >= 8 and dx1 - dx0 >= 8:
+                    sub = out_f32[dy0:dy1, dx0:dx1]
+                    blurred = cv2.GaussianBlur(sub, (0, 0), sigmaX=sig_d, sigmaY=sig_d, borderType=cv2.BORDER_REPLICATE)
+                    yy_d = np.arange(dy0, dy1, dtype=np.float32)[:, None]
+                    xx_d = np.arange(dx0, dx1, dtype=np.float32)[None, :]
+                    ty_d = np.clip((yy_d - nv) / max(1.0, h_cup), 0.0, 1.35)
+                    cx_d = nu + (cu - nu) * np.clip(ty_d, 0.0, 1.0)
+                    hw_d = rx_lip * (0.56 + 0.72 * np.clip(ty_d, 0.0, 1.0) ** 1.05)
+                    dn_x = np.abs(xx_d - cx_d) / np.maximum(4.0, hw_d)
+                    wx = np.clip((1.20 - dn_x) / 0.40, 0.0, 1.0)
+                    wt = np.clip((yy_d - (nv + 0.04 * h_cup)) / max(2.0, 0.14 * h_cup), 0.0, 1.0)
+                    wb = np.clip(((cv + 0.32 * h_cup) - yy_d) / max(2.0, 0.28 * h_cup), 0.0, 1.0)
+                    w_def = (0.90 * wx * wt * wb)[:, :, None]
+                    out_f32[dy0:dy1, dx0:dx1] = sub * (1.0 - w_def) + blurred * w_def
+
+                # 2. Gentler near-field defocus on close-up upper wrist bracket/spring above nut (leaves nut_bottom_site crisp!)
+                wy0 = max(0, int(round(nv - 3.6 * h_cup)))
+                wy1 = max(0, int(round(nv - 0.22 * h_cup)))
+                wx0 = max(0, int(round(nu - 2.3 * rx_lip)))
+                wx1 = min(W, int(round(nu + 2.3 * rx_lip)))
+                if wy1 - wy0 >= 10 and wx1 - wx0 >= 10:
+                    sig_w = max(0.35, 0.58 * sig_d)
+                    w_sub = out_f32[wy0:wy1, wx0:wx1]
+                    w_blur = cv2.GaussianBlur(w_sub, (0, 0), sigmaX=sig_w, sigmaY=sig_w, borderType=cv2.BORDER_REPLICATE)
+                    yy_w = np.arange(wy0, wy1, dtype=np.float32)[:, None]
+                    xx_w = np.arange(wx0, wx1, dtype=np.float32)[None, :]
+                    wx_m = np.clip((1.0 - np.abs(xx_w - nu) / max(8.0, 2.2 * rx_lip)) / 0.30, 0.0, 1.0)
+                    wb_m = np.clip(((nv - 0.22 * h_cup) - yy_w) / max(4.0, 0.55 * h_cup), 0.0, 1.0)
+                    w_blend = (0.72 * wx_m * wb_m)[:, :, None]
+                    out_f32[wy0:wy1, wx0:wx1] = w_sub * (1.0 - w_blend) + w_blur * w_blend
             return out_f32
         except Exception:
             return out_f32
