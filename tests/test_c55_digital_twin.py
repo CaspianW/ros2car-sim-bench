@@ -223,6 +223,37 @@ class C55DigitalTwinTests(unittest.TestCase):
         self.assertTrue(p_near["near_deadzone_active"])
         self.assertIsNone(l_near["attached_block"])
 
+        # Piecewise-linear near_deadzone_x_by_z curve:
+        #   Z <= -18 -> 230, Z = -10 -> 220, Z >= 0 -> 210 (inactive when Z > near_deadzone_z=16)
+        # Verify X=227 at Z=+8 and Z=-4 does NOT trigger false near-deadzone (unlike old flat X<235)
+        fw_c55 = scene_presets.C55_FIRMWARE_CONFIG
+        self.assertAlmostEqual(scene_presets.eval_near_deadzone_x_limit(fw_c55, -19.5), 230.0, places=3)
+        self.assertAlmostEqual(scene_presets.eval_near_deadzone_x_limit(fw_c55, -10.0), 220.0, places=3)
+        self.assertAlmostEqual(scene_presets.eval_near_deadzone_x_limit(fw_c55, -4.0), 214.0, places=3)
+        self.assertAlmostEqual(scene_presets.eval_near_deadzone_x_limit(fw_c55, 8.0), 210.0, places=3)
+        # Scalar fallback when near_deadzone_x_by_z is empty/None
+        self.assertAlmostEqual(
+            scene_presets.eval_near_deadzone_x_limit({"near_deadzone_x": 235.0, "near_deadzone_x_by_z": None}, -4.0),
+            235.0,
+            places=3,
+        )
+
+        _http_post_json(self.base_url, "/api/scene/preset", {"preset": "c55_twin_31deg", "seed": 2026})
+        _http_post_json(
+            self.base_url,
+            "/api/scene/config",
+            {
+                "noise": {"arm_y_backlash_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0},
+                "firmware": {"post_pump_drop_first_move": False},
+            },
+        )
+        _, s_z8 = _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 227.0, "y": 0.0, "z": 8.0}, "wait_settle": True})
+        self.assertFalse(s_z8["near_deadzone_active"], "X=227, Z=+8 must NOT trigger near-deadzone")
+        _, s_zm4 = _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 227.0, "y": 0.0, "z": -4.0}, "wait_settle": True})
+        self.assertFalse(s_zm4["near_deadzone_active"], "X=227, Z=-4 must NOT trigger near-deadzone (x_lim=214)")
+        _, s_zm19 = _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 212.0, "y": 0.0, "z": -19.5}, "wait_settle": True})
+        self.assertTrue(s_zm19["near_deadzone_active"], "X=212, Z=-19.5 must trigger near-deadzone (x_lim=230)")
+
     def test_05_post_pump_uart_drop_and_double_send(self):
         """Default c55_twin has post_pump_drop_first_move=True: 1st move after pump toggle drops, 2nd succeeds."""
         _http_post_json(self.base_url, "/api/scene/preset", {"preset": "c55_twin_31deg", "seed": 2026})
@@ -873,8 +904,15 @@ class C55DigitalTwinTests(unittest.TestCase):
                 "c55_brass_front_h0",
                 "c55_pneu_red_collar",
                 "c55_white_spacer_l",
-                "par_fore_bot_l",
-                "arm_tube_19",
+                "c55_up_main_l",
+                "c55_fore_main_l",
+                "c55_crank_tail_l",
+                "c55_el_tri_top",
+                "c55_par_up_l",
+                "c55_par_fore_l",
+                "c55_r_horn",
+                "c55_r_pushrod",
+                "arm_tube_31",
                 "c55_glint_fr",
                 "room_bounce_front",
                 'name="mat_c55_cup"',
@@ -901,6 +939,69 @@ class C55DigitalTwinTests(unittest.TestCase):
             site_pos[style] = (d_s.site_xpos[sid_n].copy(), d_s.site_xpos[sid_c].copy())
         self.assertLess(float(np.linalg.norm(site_pos["legacy"][0] - site_pos["c55_real_acrylic"][0])), 1e-6)
         self.assertLess(float(np.linalg.norm(site_pos["legacy"][1] - site_pos["c55_real_acrylic"][1])), 1e-6)
+
+        # 3a-bis. Exact geometric closure (< 1.0 mm) of every c55_real_acrylic 4-bar linkage rod & continuous air tube across 4 representative poses
+        import sim_engine as _se
+        cfg_cl, _ = scene_presets.build_c55_random_pick_config(
+            {"seed": 2026, "empty_table": True, "camera_pitch_deg": 30.31, "end_effector_style": "c55_real_acrylic"}
+        )
+        m_cl = mujoco.MjModel.from_xml_string(model_builder.build_mjcf(cfg_cl), assets=model_builder.load_mesh_assets())
+        d_cl = mujoco.MjData(m_cl)
+        ids_cl = _se._resolve_sim_ids(m_cl)
+        asc_cl = cfg_cl["car"]["arm_scale"]
+        mujoco.mj_resetDataKeyframe(m_cl, d_cl, 0)
+        for pose_xyz in ([160.0, 0.0, 135.0], [260.0, 0.0, 90.0], [295.0, -45.0, -5.0], [320.0, 0.0, -20.0]):
+            p_loc = model_builder.arm_cmd_to_local_m(pose_xyz, arm_scale=asc_cl)
+            q_yaw_p, r_w_p, z_rel_p = model_builder.arm_local_m_to_turret_rz(p_loc)
+            d_cl.qpos[ids_cl["jnt_qpos"]["arm_yaw"]] = q_yaw_p
+            d_cl.qpos[ids_cl["jnt_qpos"]["arm_r"]] = r_w_p
+            d_cl.qpos[ids_cl["jnt_qpos"]["arm_z"]] = z_rel_p
+            _se._sync_fourbar_visual_links(m_cl, d_cl, ids=ids_cl)
+            kp = model_builder.compute_c55_linkage_keypoints(r_w_p, z_rel_p)
+            for gname, pa, pb, pad in (
+                ("c55_up_main_l", kp["S"], kp["E"], 0.0020),
+                ("c55_up_main_r", kp["S"], kp["E"], 0.0020),
+                ("c55_fore_main_l", kp["E"], kp["W_rear_ee"], 0.0015),
+                ("c55_fore_main_r", kp["E"], kp["W_rear_ee"], 0.0015),
+                ("c55_crank_tail_l", kp["E"], kp["C_rear"], 0.0020),
+                ("c55_crank_tail_r", kp["E"], kp["C_rear"], 0.0020),
+                ("c55_par_up_l", kp["S_rear"], kp["E_rear"], 0.0042),
+                ("c55_par_fore_l", kp["E_peak"], kp["W_peak_ee"], 0.0042),
+                ("c55_r_horn", kp["S"], kp["S_horn"], 0.0048),
+                ("c55_r_pushrod", kp["S_horn"], kp["C_rear"], 0.0042),
+                ("c55_el_tri_rear", kp["E"], kp["E_rear"], 0.0015),
+                ("c55_el_tri_front", kp["E"], kp["E_peak"], 0.0015),
+                ("c55_el_tri_top", kp["E_rear"], kp["E_peak"], 0.0015),
+            ):
+                gid = mujoco.mj_name2id(m_cl, mujoco.mjtObj.mjOBJ_GEOM, gname)
+                self.assertGreaterEqual(gid, 0, f"missing geom {gname}")
+                pos = np.array(m_cl.geom_pos[gid], dtype=np.float64)
+                mat = np.zeros(9, dtype=np.float64)
+                mujoco.mju_quat2Mat(mat, m_cl.geom_quat[gid])
+                ax_x = mat.reshape(3, 3)[:, 0]
+                hl = float(m_cl.geom_size[gid, 0])
+                for pt in (pa, pb):
+                    v = np.array([pt[0], pos[1], pt[1]], dtype=np.float64) - pos
+                    along = float(np.dot(v, ax_x))
+                    perp = float(np.linalg.norm(v - along * ax_x))
+                    err_mm = math.hypot(perp, abs(abs(along) - (hl - pad))) * 1000.0
+                    self.assertLess(err_mm, 1.0, f"{gname} closure error {err_mm:.3f}mm >= 1mm at {pose_xyz}")
+            # Verify continuous silicone air tube (0 gap between consecutive segments & exact wrist entry)
+            prev_end = None
+            for k in range(model_builder.C55_TUBE_SEGMENTS):
+                gid = mujoco.mj_name2id(m_cl, mujoco.mjtObj.mjOBJ_GEOM, f"arm_tube_{k}")
+                pos = np.array(m_cl.geom_pos[gid], dtype=np.float64)
+                mat = np.zeros(9, dtype=np.float64)
+                mujoco.mju_quat2Mat(mat, m_cl.geom_quat[gid])
+                ax_z = mat.reshape(3, 3)[:, 2]
+                hl_raw = float(m_cl.geom_size[gid, 1]) / 1.03
+                p0 = pos - hl_raw * ax_z
+                p1 = pos + hl_raw * ax_z
+                if prev_end is not None:
+                    self.assertLess(float(np.linalg.norm(p0 - prev_end)) * 1000.0, 0.5, f"tube gap at seg {k} {pose_xyz}")
+                prev_end = p1
+            pneu_pt = np.array([kp["W_pneu"][0], 0.0, kp["W_pneu"][1]], dtype=np.float64)
+            self.assertLess(float(np.linalg.norm(prev_end - pneu_pt)) * 1000.0, 0.5, f"tube wrist mismatch at {pose_xyz}")
 
         # 3b. Dynamic HTTP shadow_step UV equivalence (< 1.0 px across 4ms PD settling steps)
         for xyz in ((270.0, 0.0, 15.0), (270.0, 0.0, -10.0)):

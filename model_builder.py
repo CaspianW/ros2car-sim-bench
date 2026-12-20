@@ -54,6 +54,32 @@ PAR_UPPER_Y = 0.0285     # Outside cad_motor2 (+/-26.3 mm shoulder cheek) for un
 PAR_BELL_Y = 0.0240      # Outside cad_motor2 (+21.0 mm elbow boss) for clean vertical elbow bellcrank truss
 PAR_FORE_Y = 0.0195      # Outside end_link (+/-15 mm front lobe) & inside elbow bellcrank (+/-24 mm)
 
+# c55_real_acrylic exact closed asymmetric double-parallelogram geometry (m) in arm_turret / arm_ee frames:
+#   - Wrist lower rear-heel main hinge W_rear = (-28.5, -25.5 mm) in arm_ee (driven by 2-link IK S -> E -> W_rear)
+#   - Wrist upper triangular peak hinge W_peak = (-12.0, -11.5 mm) in arm_ee (W_peak - W_rear = (+16.5, +14.0 mm))
+#   - Left (+Y) compact elbow triangle vertices: E, E_peak = E + (+16.5, +14.0 mm), E_rear = E + (-24.0, +21.0 mm)
+#   - Left (+Y) parallel links: S_rear -> E_rear (length L1) and E_peak -> W_peak (length L2) — ZERO gap at any pose
+#   - Right (-Y) forearm drive: servo horn S -> S_horn (L_crank) & pushrod S_horn -> C_rear (L1) driving crank E -> C_rear
+C55_WRIST_PEAK_DX = -0.01200
+C55_WRIST_PEAK_DZ = -0.01150
+C55_WRIST_REAR_DX = -0.02850
+C55_WRIST_REAR_DZ = -0.02550
+C55_EL_PEAK_DR = C55_WRIST_PEAK_DX - C55_WRIST_REAR_DX    # +0.01650 m
+C55_EL_PEAK_DZ = C55_WRIST_PEAK_DZ - C55_WRIST_REAR_DZ    # +0.01400 m
+C55_SH_REAR_DR = -0.02400
+C55_SH_REAR_DZ = 0.02100
+C55_CRANK_LEN = 0.04400
+C55_CRANK_UP_RAD = math.radians(8.0)
+
+# Exact non-overlapping Y stack-up (m) matching real c55 photos (01/02/03_arm_*.jpg):
+C55_Y_UPPER_MAIN = 0.00770    # Main upper arm double acrylic plates (+/-7.7 mm, inner to main forearm at E)
+C55_Y_FORE_MAIN = 0.01080     # Main forearm double acrylic plates (+/-10.8 mm, straddles outside upper arm & wrist)
+C55_Y_EL_TRI_L = 0.01420      # Left (+Y) elbow triangular rocker plate & shoulder rear ear (outside left forearm)
+C55_Y_PAR_L = 0.01800         # Left (+Y) parallel bars S_rear->E_rear & E_peak->W_peak (outside white nylon spacer!)
+C55_Y_R_PUSHROD = -0.01390    # Right (-Y) forearm drive pushrod S_horn->C_rear (outside right crank tail)
+C55_Y_R_HORN = -0.01700       # Right (-Y) shoulder servo horn S->S_horn (between pushrod & right 25kg blue servo)
+C55_TUBE_SEGMENTS = 32        # Continuous turret -> upper arm -> elbow -> forearm -> wrist fitting silicone tube
+
 CAM_POS_LOCAL = (0.030, 0.0, 0.164)
 CAM_VISUAL_POS = (0.075, 0.0, 0.1585)  # Physical front-mounted USB camera on top deck ahead of arm_base
 CAM_FOVY_DEG = 51.69      # Matches K_640 fy=495.424 px at 480px height
@@ -150,10 +176,10 @@ def local_m_to_arm_cmd(pos_local_m, arm_scale=None):
     return [round(x_cmd, 2), round(y_cmd, 2), round(z_cmd, 2)]
 
 
-def arm_rz_to_sh_el(r_w, z_rel):
-    """Solve elbow-up 2-link IK `(q_sh, q_el)` connecting shoulder pivot to end_link wrist pin."""
-    dr = (float(r_w) + WRIST_PIN_DX) - ARM_SHOULDER_DX
-    dz_w = (float(z_rel) + WRIST_PIN_DZ) - ARM_SHOULDER_DZ
+def arm_rz_to_sh_el(r_w, z_rel, wrist_pin_dx=WRIST_PIN_DX, wrist_pin_dz=WRIST_PIN_DZ):
+    """Solve elbow-up 2-link IK `(q_sh, q_el)` connecting shoulder pivot to wrist main hinge."""
+    dr = (float(r_w) + float(wrist_pin_dx)) - ARM_SHOULDER_DX
+    dz_w = (float(z_rel) + float(wrist_pin_dz)) - ARM_SHOULDER_DZ
     d_min = abs(ARM_L1 - ARM_L2) + 0.002
     d_max = (ARM_L1 + ARM_L2) - 0.002
     d = math.hypot(dr, dz_w)
@@ -175,6 +201,53 @@ def arm_rz_to_sh_el(r_w, z_rel):
     alpha = math.atan2(ARM_L2 * math.sin(q_el), ARM_L1 + ARM_L2 * math.cos(q_el))
     q_sh = phi - alpha
     return (q_sh, q_el)
+
+
+def compute_c55_linkage_keypoints(r_w, z_rel):
+    """Return exact closed 4-bar linkage pivot coordinates (r, z) in `arm_turret` frame for `c55_real_acrylic`."""
+    r_wf = float(r_w)
+    z_rf = float(z_rel)
+    q_sh, q_el = arm_rz_to_sh_el(
+        r_wf, z_rf, wrist_pin_dx=C55_WRIST_REAR_DX, wrist_pin_dz=C55_WRIST_REAR_DZ
+    )
+    sr, sz = ARM_SHOULDER_DX, ARM_SHOULDER_DZ
+    er = sr + ARM_L1 * math.cos(q_sh)
+    ez = sz - ARM_L1 * math.sin(q_sh)
+    q_fa = q_sh + q_el
+    w_rear_r = er + ARM_L2 * math.cos(q_fa)
+    w_rear_z = ez - ARM_L2 * math.sin(q_fa)
+    w_peak_r = w_rear_r + C55_EL_PEAK_DR
+    w_peak_z = w_rear_z + C55_EL_PEAK_DZ
+    e_peak_r = er + C55_EL_PEAK_DR
+    e_peak_z = ez + C55_EL_PEAK_DZ
+    s_rear_r = sr + C55_SH_REAR_DR
+    s_rear_z = sz + C55_SH_REAR_DZ
+    e_rear_r = er + C55_SH_REAR_DR
+    e_rear_z = ez + C55_SH_REAR_DZ
+    q_tail = q_fa - C55_CRANK_UP_RAD
+    crank_dr = -C55_CRANK_LEN * math.cos(q_tail)
+    crank_dz = C55_CRANK_LEN * math.sin(q_tail)
+    c_rear_r = er + crank_dr
+    c_rear_z = ez + crank_dz
+    s_horn_r = sr + crank_dr
+    s_horn_z = sz + crank_dz
+    return {
+        "q_sh": q_sh,
+        "q_el": q_el,
+        "q_fa": q_fa,
+        "S": (sr, sz),
+        "S_rear": (s_rear_r, s_rear_z),
+        "S_horn": (s_horn_r, s_horn_z),
+        "E": (er, ez),
+        "E_peak": (e_peak_r, e_peak_z),
+        "E_rear": (e_rear_r, e_rear_z),
+        "C_rear": (c_rear_r, c_rear_z),
+        "W_rear": (w_rear_r, w_rear_z),
+        "W_peak": (w_peak_r, w_peak_z),
+        "W_rear_ee": (r_wf + C55_WRIST_REAR_DX, z_rf + C55_WRIST_REAR_DZ),
+        "W_peak_ee": (r_wf + C55_WRIST_PEAK_DX, z_rf + C55_WRIST_PEAK_DZ),
+        "W_pneu": (r_wf + 0.00400, z_rf - 0.01880),
+    }
 
 
 def arm_local_m_to_turret_rz(pos_local_m):
@@ -349,11 +422,122 @@ def _brass_standoffs_xml():
     return "\n".join(lines)
 
 
+def _c55_fourbar_linkage_geoms_xml():
+    """Exact asymmetric closed glossy-black-acrylic double-parallelogram linkage for `c55_real_acrylic`."""
+    sr, sz = ARM_SHOULDER_DX, ARM_SHOULDER_DZ
+    s_rear_r, s_rear_z = sr + C55_SH_REAR_DR, sz + C55_SH_REAR_DZ
+    ear_len = math.hypot(C55_SH_REAR_DR, C55_SH_REAR_DZ)
+    ear_ang = math.atan2(-C55_SH_REAR_DZ, C55_SH_REAR_DR)
+    y_up = C55_Y_UPPER_MAIN
+    y_fo = C55_Y_FORE_MAIN
+    y_tri = C55_Y_EL_TRI_L
+    y_par = C55_Y_PAR_L
+    y_rpr = C55_Y_R_PUSHROD
+    y_rhn = C55_Y_R_HORN
+
+    lines = [
+        # 1. Left (+Y) shoulder fixed rear-upper turret ear plate (S -> S_rear, group="3") + compact bolt at S_rear
+        f'        <geom name="c55_sh_ear_l" type="box" pos="{0.5 * (sr + s_rear_r):.5f} {y_tri:.5f} {0.5 * (sz + s_rear_z):.5f}" '
+        f'euler="0 {ear_ang:.5f} 0" size="{0.5 * ear_len + 0.0040:.5f} 0.00145 0.00520" material="mat_c55_acrylic" group="3" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_sh_ear_base_l" type="box" pos="{0.5 * (sr + s_rear_r):.5f} {y_tri:.5f} 0.02800" '
+        f'size="0.01500 0.00145 0.02000" material="mat_c55_acrylic" group="3" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_sh_ear_hub_l" type="cylinder" pos="{s_rear_r:.5f} {y_tri:.5f} {s_rear_z:.5f}" euler="1.5708 0 0" '
+        f'size="0.00460 0.00145" material="mat_c55_acrylic" group="3" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_bolt_s_rear" type="cylinder" pos="{s_rear_r:.5f} {0.5 * (y_tri + y_par):.5f} {s_rear_z:.5f}" euler="1.5708 0 0" '
+        f'size="0.00260 0.00410" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>',
+
+        # 2. Main Upper Arm (S -> E): glossy black acrylic double plates (+/-7.7 mm) + rounded end bosses + 2 internal brass spacers + 4 Phillips screws
+        f'        <geom name="c55_up_main_l" type="box" pos="{sr:.5f} {y_up:.5f} {sz:.5f}" euler="0 0.05 0" '
+        f'size="{0.5 * ARM_L1 + 0.0020:.5f} 0.00145 0.01020" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_up_main_r" type="box" pos="{sr:.5f} {-y_up:.5f} {sz:.5f}" euler="0 0.05 0" '
+        f'size="{0.5 * ARM_L1 + 0.0020:.5f} 0.00145 0.01020" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_up_hub_sl" type="cylinder" pos="{sr:.5f} {y_up:.5f} {sz:.5f}" euler="1.5708 0 0" '
+        f'size="0.01020 0.00145" material="mat_c55_acrylic" group="3" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_up_hub_sr" type="cylinder" pos="{sr:.5f} {-y_up:.5f} {sz:.5f}" euler="1.5708 0 0" '
+        f'size="0.01020 0.00145" material="mat_c55_acrylic" group="3" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_up_hub_el" type="cylinder" pos="0.10 {y_up:.5f} 0.10" euler="1.5708 0 0" '
+        f'size="0.00980 0.00145" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_up_hub_er" type="cylinder" pos="0.10 {-y_up:.5f} 0.10" euler="1.5708 0 0" '
+        f'size="0.00980 0.00145" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        '        <geom name="c55_up_brass_0" type="cylinder" pos="0.05 0.00000 0.08" euler="1.5708 0 0" size="0.00250 0.00625" material="mat_c55_brass" contype="0" conaffinity="0"/>',
+        '        <geom name="c55_up_brass_1" type="cylinder" pos="0.08 0.00000 0.12" euler="1.5708 0 0" size="0.00250 0.00625" material="mat_c55_brass" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_up_scr_0l" type="cylinder" pos="0.05 {y_up + 0.00175:.5f} 0.08" euler="1.5708 0 0" size="0.00230 0.00060" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_up_scr_0r" type="cylinder" pos="0.05 {-(y_up + 0.00175):.5f} 0.08" euler="1.5708 0 0" size="0.00230 0.00060" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_up_scr_1l" type="cylinder" pos="0.08 {y_up + 0.00175:.5f} 0.12" euler="1.5708 0 0" size="0.00230 0.00060" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_up_scr_1r" type="cylinder" pos="0.08 {-(y_up + 0.00175):.5f} 0.12" euler="1.5708 0 0" size="0.00230 0.00060" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+
+        # 3. Main Forearm (E -> W_rear) + Rear Crank Tail (E -> C_rear): glossy black acrylic double plates (+/-10.8 mm) straddling outside upper arm & wrist
+        f'        <geom name="c55_fore_main_l" type="box" pos="0.15 {y_fo:.5f} 0.05" euler="0 0.05 0" '
+        f'size="{0.5 * ARM_L2 + 0.0015:.5f} 0.00145 0.00880" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_fore_main_r" type="box" pos="0.15 {-y_fo:.5f} 0.05" euler="0 0.05 0" '
+        f'size="{0.5 * ARM_L2 + 0.0015:.5f} 0.00145 0.00880" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_fore_hub_el" type="cylinder" pos="0.10 {y_fo:.5f} 0.10" euler="1.5708 0 0" '
+        f'size="0.00880 0.00145" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_fore_hub_er" type="cylinder" pos="0.10 {-y_fo:.5f} 0.10" euler="1.5708 0 0" '
+        f'size="0.00880 0.00145" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_fore_hub_wl" type="cylinder" pos="0.18 {y_fo:.5f} 0.02" euler="1.5708 0 0" '
+        f'size="0.00720 0.00145" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_fore_hub_wr" type="cylinder" pos="0.18 {-y_fo:.5f} 0.02" euler="1.5708 0 0" '
+        f'size="0.00720 0.00145" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_crank_tail_l" type="box" pos="0.08 {y_fo:.5f} 0.12" euler="0 0.05 0" '
+        f'size="{0.5 * C55_CRANK_LEN + 0.0020:.5f} 0.00145 0.00680" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_crank_tail_r" type="box" pos="0.08 {-y_fo:.5f} 0.12" euler="0 0.05 0" '
+        f'size="{0.5 * C55_CRANK_LEN + 0.0020:.5f} 0.00145 0.00680" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_crank_hub_l" type="cylinder" pos="0.06 {y_fo:.5f} 0.14" euler="1.5708 0 0" '
+        f'size="0.00520 0.00145" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_crank_hub_r" type="cylinder" pos="0.06 {-y_fo:.5f} 0.14" euler="1.5708 0 0" '
+        f'size="0.00520 0.00145" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        '        <geom name="c55_fore_brass_0" type="cylinder" pos="0.13 0.00000 0.07" euler="1.5708 0 0" size="0.00250 0.00935" material="mat_c55_brass" contype="0" conaffinity="0"/>',
+        '        <geom name="c55_fore_brass_1" type="cylinder" pos="0.16 0.00000 0.04" euler="1.5708 0 0" size="0.00250 0.00935" material="mat_c55_brass" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_fore_scr_0l" type="cylinder" pos="0.13 {y_fo + 0.00175:.5f} 0.07" euler="1.5708 0 0" size="0.00230 0.00060" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_fore_scr_0r" type="cylinder" pos="0.13 {-(y_fo + 0.00175):.5f} 0.07" euler="1.5708 0 0" size="0.00230 0.00060" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_fore_scr_1l" type="cylinder" pos="0.16 {y_fo + 0.00175:.5f} 0.04" euler="1.5708 0 0" size="0.00230 0.00060" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_fore_scr_1r" type="cylinder" pos="0.16 {-(y_fo + 0.00175):.5f} 0.04" euler="1.5708 0 0" size="0.00230 0.00060" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+
+        # 4. Left (+Y) ONLY compact elbow triangular rocker plate (E, E_peak, E_rear) with genuine open triangular cutout + rounded corner bosses
+        f'        <geom name="c55_el_tri_rear" type="box" pos="0.10 {y_tri:.5f} 0.11" euler="0 0.05 0" size="0.01600 0.00145 0.00245" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_el_tri_front" type="box" pos="0.11 {y_tri:.5f} 0.11" euler="0 0.05 0" size="0.01100 0.00145 0.00245" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_el_tri_top" type="box" pos="0.10 {y_tri:.5f} 0.12" euler="0 0.05 0" size="0.02050 0.00145 0.00245" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_el_hub_e" type="cylinder" pos="0.10 {y_tri:.5f} 0.10" euler="1.5708 0 0" size="0.00480 0.00145" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_el_hub_peak" type="cylinder" pos="0.11 {y_tri:.5f} 0.11" euler="1.5708 0 0" size="0.00440 0.00145" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_el_hub_rear" type="cylinder" pos="0.08 {y_tri:.5f} 0.12" euler="1.5708 0 0" size="0.00440 0.00145" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+
+        # Compact flush silver hex pivot bolts at E, E_peak, E_rear, C_rear, S_horn (ZERO protruding overhang!)
+        '        <geom name="c55_bolt_e_main" type="cylinder" pos="0.10 0.00170 0.10" euler="1.5708 0 0" size="0.00290 0.01510" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_bolt_e_peak" type="cylinder" pos="0.11 {0.5 * (y_tri + y_par):.5f} 0.11" euler="1.5708 0 0" size="0.00255 0.00410" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_bolt_e_rear" type="cylinder" pos="0.08 {0.5 * (y_tri + y_par):.5f} 0.12" euler="1.5708 0 0" size="0.00255 0.00410" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        '        <geom name="c55_bolt_c_rear" type="cylinder" pos="0.06 -0.00160 0.14" euler="1.5708 0 0" size="0.00255 0.01470" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+
+        # 5. Left (+Y) ONLY dual-stage parallel links (S_rear -> E_rear & E_peak -> W_peak at Y=+18.0 mm outside white nylon spacer!)
+        f'        <geom name="c55_par_up_l" type="box" pos="{s_rear_r:.5f} {y_par:.5f} {s_rear_z:.5f}" euler="0 0.05 0" '
+        f'size="{0.5 * ARM_L1 + 0.0042:.5f} 0.00145 0.00360" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_par_fore_l" type="box" pos="0.15 {y_par:.5f} 0.05" euler="0 0.05 0" '
+        f'size="{0.5 * ARM_L2 + 0.0042:.5f} 0.00145 0.00340" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+
+        # 6. Right (-Y) ONLY forearm servo horn (S -> S_horn) & drive pushrod (S_horn -> C_rear)
+        f'        <geom name="c55_r_horn" type="box" pos="{sr:.5f} {y_rhn:.5f} {sz:.5f}" euler="0 0.05 0" '
+        f'size="{0.5 * C55_CRANK_LEN + 0.0048:.5f} 0.00145 0.00520" material="mat_c55_acrylic" group="3" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_r_pushrod" type="box" pos="0.06 {y_rpr:.5f} 0.10" euler="0 0.05 0" '
+        f'size="{0.5 * ARM_L1 + 0.0042:.5f} 0.00145 0.00360" material="mat_c55_acrylic" contype="0" conaffinity="0"/>',
+        f'        <geom name="c55_bolt_r_horn" type="cylinder" pos="0.01 {0.5 * (y_rhn + y_rpr):.5f} 0.08" euler="1.5708 0 0" '
+        f'size="0.00245 0.00380" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>',
+
+        # 7. Full-path continuous milky-white translucent silicone air tube (turret -> upper arm -> elbow arch -> forearm -> wrist fitting)
+        *(
+            f'        <geom name="arm_tube_{k}" type="cylinder" pos="0.14 0.000 0.08" euler="0 0.05 0" '
+            'size="0.00205 0.005" material="mat_c55_tube" contype="0" conaffinity="0"/>'
+            for k in range(C55_TUBE_SEGMENTS)
+        ),
+    ]
+    return "\n".join(lines)
+
+
 def _fourbar_linkage_geoms_xml(end_effector_style="legacy"):
     """Pure-visual double-parallelogram linkage geoms inside arm_turret, synced analytically each step."""
-    is_c55 = str(end_effector_style or "legacy") == "c55_real_acrylic"
-    tube_mat = "mat_c55_tube" if is_c55 else "mat_tube"
-    link_mat = "mat_c55_acrylic" if is_c55 else "mat_linkage_alu"
+    if str(end_effector_style or "legacy") == "c55_real_acrylic":
+        return _c55_fourbar_linkage_geoms_xml()
+    tube_mat = "mat_tube"
+    link_mat = "mat_linkage_alu"
     sr = ARM_SHOULDER_DX
     sz = ARM_SHOULDER_DZ
     stop_r, stop_z = sr + PAR_SH_TOP_DR, sz + PAR_SH_TOP_DZ
@@ -399,38 +583,19 @@ def _fourbar_linkage_geoms_xml(end_effector_style="legacy"):
         f'        <geom name="bolt_e_front" type="cylinder" pos="0.10 0.00000 0.10" euler="1.5708 0 0" '
         f'size="0.00330 {PAR_BELL_Y + 0.0038:.5f}" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
 
-        # Forearm parallel linkage bar(s) — glossy black acrylic in c55_real_acrylic, aluminum in legacy
+        # Forearm parallel linkage bar(s) — aluminum in legacy
         f'        <geom name="par_fore_l" type="box" pos="0.15 {PAR_FORE_Y:.5f} 0.05" euler="0 0.05 0" '
-        f'size="{0.5 * ARM_L2 + 0.0045:.5f} {"0.00145 0.00280" if is_c55 else "0.00170 0.00340"}" material="{link_mat}" contype="0" conaffinity="0"/>',
+        f'size="{0.5 * ARM_L2 + 0.0045:.5f} 0.00170 0.00340" material="{link_mat}" contype="0" conaffinity="0"/>',
         f'        <geom name="par_fore_r" type="box" pos="0.15 {-PAR_FORE_Y:.5f} 0.05" euler="0 0.05 0" '
-        f'size="{0.5 * ARM_L2 + 0.0045:.5f} {"0.00145 0.00280" if is_c55 else "0.00170 0.00340"}" material="{link_mat}" contype="0" conaffinity="0"/>',
-        *(
-            [
-                f'        <geom name="par_fore_bot_l" type="box" pos="0.15 0.01100 0.03" euler="0 0.05 0" '
-                f'size="{0.5 * ARM_L2 + 0.0045:.5f} 0.00145 0.00280" material="{link_mat}" contype="0" conaffinity="0"/>',
-                f'        <geom name="par_fore_bot_r" type="box" pos="0.15 -0.01100 0.03" euler="0 0.05 0" '
-                f'size="{0.5 * ARM_L2 + 0.0045:.5f} 0.00145 0.00280" material="{link_mat}" contype="0" conaffinity="0"/>',
-            ]
-            if is_c55
-            else []
-        ),
+        f'size="{0.5 * ARM_L2 + 0.0045:.5f} 0.00170 0.00340" material="{link_mat}" contype="0" conaffinity="0"/>',
 
         # Soft translucent silicone pneumatic air tube arching smoothly from elbow to wrist fitting
-        *(
-            [
-                f'        <geom name="arm_tube_{k}" type="cylinder" pos="0.14 0.000 0.08" euler="0 0.05 0" size="0.00205 0.004" material="{tube_mat}" contype="0" conaffinity="0"/>'
-                for k in range(20)
-            ]
-            if is_c55
-            else [
-                f'        <geom name="arm_tube_0" type="capsule" pos="0.12 0.008 0.10" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
-                f'        <geom name="arm_tube_1" type="capsule" pos="0.13 0.008 0.09" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
-                f'        <geom name="arm_tube_2" type="capsule" pos="0.14 0.008 0.08" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
-                f'        <geom name="arm_tube_3" type="capsule" pos="0.15 0.008 0.07" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
-                f'        <geom name="arm_tube_4" type="capsule" pos="0.16 0.008 0.06" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
-                f'        <geom name="arm_tube_5" type="capsule" pos="0.17 0.008 0.05" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
-            ]
-        ),
+        f'        <geom name="arm_tube_0" type="capsule" pos="0.12 0.008 0.10" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
+        f'        <geom name="arm_tube_1" type="capsule" pos="0.13 0.008 0.09" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
+        f'        <geom name="arm_tube_2" type="capsule" pos="0.14 0.008 0.08" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
+        f'        <geom name="arm_tube_3" type="capsule" pos="0.15 0.008 0.07" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
+        f'        <geom name="arm_tube_4" type="capsule" pos="0.16 0.008 0.06" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
+        f'        <geom name="arm_tube_5" type="capsule" pos="0.17 0.008 0.05" euler="0 0.05 0" size="0.00225 0.016" material="{tube_mat}" contype="0" conaffinity="0"/>',
     ]
     return "\n".join(lines)
 
@@ -653,17 +818,17 @@ def _c55_wrist_assembly_xml():
         '          <geom name="c55_bot_tab_f" type="box" pos="0.00450 0.00000 -0.03300" size="0.00360 0.00930 0.00145" '
         'material="mat_c55_acrylic_edge" contype="0" conaffinity="0"/>',
 
-        # Upper triangular peak bolt (asymmetric span y=-12.2..+19.4 mm -> flush inside right & left screw heads, ZERO protruding shaft!)
-        f'          <geom name="wrist_pin_bolt" type="cylinder" pos="{peak_x:.5f} 0.00360 {peak_z:.5f}" euler="1.5708 0 0" '
-        'size="0.00160 0.01580" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
-        f'          <geom name="bolt_w_front" type="cylinder" pos="{peak_x:.5f} 0.00360 {peak_z:.5f}" euler="1.5708 0 0" '
-        'size="0.00155 0.01580" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_white_spacer_l" type="cylinder" pos="{peak_x:.5f} 0.01340 {peak_z:.5f}" euler="1.5708 0 0" '
-        'size="0.00440 0.00400" material="mat_c55_spacer" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_peak_screw_l" type="cylinder" pos="{peak_x:.5f} 0.02030 {peak_z:.5f}" euler="1.5708 0 0" '
-        'size="0.00260 0.00080" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
-        f'          <geom name="c55_peak_screw_r" type="cylinder" pos="{peak_x:.5f} -0.01280 {peak_z:.5f}" euler="1.5708 0 0" '
-        'size="0.00260 0.00080" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        # Upper triangular peak bolt (asymmetric span y=-9.5..+19.8 mm: right side flush on wrist plate with NO right bar; left spans white spacer + c55_par_fore_l)
+        f'          <geom name="wrist_pin_bolt" type="cylinder" pos="{peak_x:.5f} 0.00515 {peak_z:.5f}" euler="1.5708 0 0" '
+        'size="0.00160 0.01465" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'          <geom name="bolt_w_front" type="cylinder" pos="{peak_x:.5f} 0.00515 {peak_z:.5f}" euler="1.5708 0 0" '
+        'size="0.00155 0.01465" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'          <geom name="c55_white_spacer_l" type="cylinder" pos="{peak_x:.5f} 0.01300 {peak_z:.5f}" euler="1.5708 0 0" '
+        'size="0.00440 0.00360" material="mat_c55_spacer" contype="0" conaffinity="0"/>',
+        f'          <geom name="c55_peak_screw_l" type="cylinder" pos="{peak_x:.5f} 0.02010 {peak_z:.5f}" euler="1.5708 0 0" '
+        'size="0.00260 0.00075" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
+        f'          <geom name="c55_peak_screw_r" type="cylinder" pos="{peak_x:.5f} -0.00985 {peak_z:.5f}" euler="1.5708 0 0" '
+        'size="0.00250 0.00070" material="mat_bolt_silver" contype="0" conaffinity="0"/>',
 
         # Flush compact silver cap screws + thin washers at lower rear-heel brass standoff (-28.5, -25.5 mm)
         f'          <geom name="c55_rear_washer_l" type="cylinder" pos="{rear_x:.5f} 0.01260 {rear_z:.5f}" euler="1.5708 0 0" '
@@ -984,7 +1149,12 @@ def build_mjcf(cfg=None):
         drift_deg=z_drift_deg,
     )
     q_yaw, r_w, z_rel = arm_local_m_to_turret_rz(arm_local_m)
-    q_sh, q_el = arm_rz_to_sh_el(r_w, z_rel)
+    if ee_style == "c55_real_acrylic":
+        q_sh, q_el = arm_rz_to_sh_el(
+            r_w, z_rel, wrist_pin_dx=C55_WRIST_REAR_DX, wrist_pin_dz=C55_WRIST_REAR_DZ
+        )
+    else:
+        q_sh, q_el = arm_rz_to_sh_el(r_w, z_rel)
     lights_xml = _lights_xml(
         lp, fill_diffuse, soft_shadow=soft_shadow,
         metallic_nut=(nut_style == "metallic_hex" and ee_style != "c55_real_acrylic"),
@@ -1068,6 +1238,7 @@ def build_mjcf(cfg=None):
             '\n    <material name="mat_c55_nut_bevel" rgba="0.8200 0.8400 0.8700 1.0" specular="1.00" shininess="0.99" reflectance="0.52"/>'
             '\n    <material name="mat_c55_cup" rgba="0.9600 0.9450 0.9200 0.48" emission="0.0" specular="0.22" shininess="0.28"/>'
             '\n    <material name="mat_c55_cup_bore" rgba="0.4800 0.4800 0.5000 0.12" emission="0.0" specular="0.08" shininess="0.12"/>'
+            '\n    <material name="mat_c55_servo_blue" rgba="0.0950 0.3900 0.8000 1.0" specular="0.72" shininess="0.80" reflectance="0.10"/>'
         )
         wrist_visual_xml = _c55_wrist_assembly_xml()
         z_cup_top = -WRIST_DROP_M + float(nut_to_cup_mm) / 1000.0
@@ -1269,15 +1440,15 @@ def build_mjcf(cfg=None):
       <body name="arm_turret" pos="{ARM_TURRET_X:.5f} 0.00000 {ARM_TURRET_Z:.5f}" gravcomp="1">
         <joint name="arm_yaw" type="hinge" axis="0 0 1" range="-1.57 1.57" damping="1.8"/>
 
-        <!-- Official CAD waist turret + teal shoulder servo accents (group 3 hidden from robot_cam) -->
+        <!-- Official CAD waist turret + shoulder 25kg servo accents (group 3 hidden from robot_cam) -->
         <geom name="cad_motor1" type="mesh" mesh="mesh_motor1" pos="0.00000 0.00000 0.00000"
               material="mat_cad_arm" group="3" contype="0" conaffinity="0"/>
-        <geom name="servo_accent_l" type="box" pos="0.01740 0.03650 0.03950" size="0.01450 0.00650 0.01250"
-              material="mat_servo_teal" group="3" contype="0" conaffinity="0"/>
-        <geom name="servo_accent_r" type="box" pos="0.01740 -0.03650 0.03950" size="0.01450 0.00650 0.01250"
-              material="mat_servo_teal" group="3" contype="0" conaffinity="0"/>
+        <geom name="servo_accent_l" type="box" pos="{"0.00650 0.03650 0.03850" if ee_style == "c55_real_acrylic" else "0.01740 0.03650 0.03950"}" size="{"0.01900 0.00950 0.01300" if ee_style == "c55_real_acrylic" else "0.01450 0.00650 0.01250"}"
+              material="{"mat_c55_servo_blue" if ee_style == "c55_real_acrylic" else "mat_servo_teal"}" group="3" contype="0" conaffinity="0"/>
+        <geom name="servo_accent_r" type="box" pos="{"0.00650 -0.03650 0.03850" if ee_style == "c55_real_acrylic" else "0.01740 -0.03650 0.03950"}" size="{"0.01900 0.00950 0.01300" if ee_style == "c55_real_acrylic" else "0.01450 0.00650 0.01250"}"
+              material="{"mat_c55_servo_blue" if ee_style == "c55_real_acrylic" else "mat_servo_teal"}" group="3" contype="0" conaffinity="0"/>
         <geom name="sh_axle_bolt" type="cylinder" pos="0.01740 0.00000 0.04000" euler="1.5708 0 0"
-              size="0.00420 0.04500" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>
+              size="{"0.00340 0.02450" if ee_style == "c55_real_acrylic" else "0.00420 0.04500"}" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>
 
         <!-- Double-parallelogram upper pushrods, elbow triangular bellcrank, forearm pull-rod & air tube -->
 {fourbar_xml}
@@ -1306,9 +1477,9 @@ def build_mjcf(cfg=None):
         <body name="arm_upper" pos="{ARM_SHOULDER_DX:.5f} 0.00000 {ARM_SHOULDER_DZ:.5f}" gravcomp="1">
           <joint name="arm_sh" type="hinge" axis="0 1 0" range="-2.80 1.20" damping="1.0"/>
           <geom name="cad_motor2" type="mesh" mesh="mesh_motor2" pos="0.00000 0.00000 0.00000"
-                euler="0 {ARM_M2_MESH_PITCH:.5f} 0" material="mat_cad_arm" mass="0.001" contype="0" conaffinity="0"/>
+                euler="0 {ARM_M2_MESH_PITCH:.5f} 0" {"rgba=\"0 0 0 0\"" if ee_style == "c55_real_acrylic" else "material=\"mat_cad_arm\""} mass="0.001" contype="0" conaffinity="0"/>
           <geom name="el_axle_bolt" type="cylinder" pos="{ARM_L1:.5f} 0.00000 0.00000" euler="1.5708 0 0"
-                size="0.00400 {PAR_BELL_Y + 0.0045:.5f}" material="mat_bolt_silver" contype="0" conaffinity="0"/>
+                size="0.00400 {PAR_BELL_Y + 0.0045:.5f}" {"rgba=\"0 0 0 0\"" if ee_style == "c55_real_acrylic" else "material=\"mat_bolt_silver\""} contype="0" conaffinity="0"/>
 
           <body name="arm_forearm" pos="{ARM_L1:.5f} 0.00000 0.00000" gravcomp="1">
             <joint name="arm_el" type="hinge" axis="0 1 0" range="0.05 3.00" damping="1.0"/>

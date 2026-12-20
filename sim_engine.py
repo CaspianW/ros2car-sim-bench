@@ -50,6 +50,13 @@ from model_builder import (  # noqa: E402
     ARM_Z_REF,
     ARM_Z_SCALE,
     CAM_FOVY_DEG,
+    C55_TUBE_SEGMENTS,
+    C55_Y_EL_TRI_L,
+    C55_Y_FORE_MAIN,
+    C55_Y_PAR_L,
+    C55_Y_R_HORN,
+    C55_Y_R_PUSHROD,
+    C55_Y_UPPER_MAIN,
     PAR_BELL_Y,
     PAR_FORE_Y,
     PAR_FRONT_DR,
@@ -69,6 +76,7 @@ from model_builder import (  # noqa: E402
     cam_head_quat_for_pitch,
     camera_quat_for_pitch,
     camera_quat_from_rpy,
+    compute_c55_linkage_keypoints,
     load_mesh_assets,
     local_m_to_arm_cmd,
     resolve_arm_scale,
@@ -79,6 +87,7 @@ from scene_presets import (  # noqa: E402
     DEFAULT_EVAL_RULES,
     PRESETS,
     build_c55_random_pick_config,
+    eval_near_deadzone_x_limit,
     generate_batch_blocks,
     get_preset,
     load_config_file,
@@ -248,14 +257,32 @@ def _resolve_sim_ids(model):
         "fourbar_gids": {
             gname: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, gname)
             for gname in (
+                # Legacy 4-bar linkage geoms
                 "par_up_top_l", "par_up_top_r",
                 "par_up_mid_l", "par_up_mid_r",
                 "el_bell_rear_l", "el_bell_rear_r",
                 "el_bell_bot_l", "el_bell_bot_r",
                 "el_bell_hyp_l", "el_bell_hyp_r",
                 "bolt_e_top", "bolt_e_mid", "bolt_e_front",
-                "par_fore_l", "par_fore_r", "par_fore_bot_l", "par_fore_bot_r",
-                *(f"arm_tube_{k}" for k in range(20)),
+                "par_fore_l", "par_fore_r",
+                # c55_real_acrylic closed asymmetric double-parallelogram geoms
+                "c55_up_main_l", "c55_up_main_r",
+                "c55_up_hub_el", "c55_up_hub_er",
+                "c55_up_brass_0", "c55_up_brass_1",
+                "c55_up_scr_0l", "c55_up_scr_0r", "c55_up_scr_1l", "c55_up_scr_1r",
+                "c55_fore_main_l", "c55_fore_main_r",
+                "c55_fore_hub_el", "c55_fore_hub_er",
+                "c55_fore_hub_wl", "c55_fore_hub_wr",
+                "c55_crank_tail_l", "c55_crank_tail_r",
+                "c55_crank_hub_l", "c55_crank_hub_r",
+                "c55_fore_brass_0", "c55_fore_brass_1",
+                "c55_fore_scr_0l", "c55_fore_scr_0r", "c55_fore_scr_1l", "c55_fore_scr_1r",
+                "c55_el_tri_rear", "c55_el_tri_front", "c55_el_tri_top",
+                "c55_el_hub_e", "c55_el_hub_peak", "c55_el_hub_rear",
+                "c55_bolt_e_main", "c55_bolt_e_peak", "c55_bolt_e_rear", "c55_bolt_c_rear",
+                "c55_par_up_l", "c55_par_fore_l",
+                "c55_r_horn", "c55_r_pushrod", "c55_bolt_r_horn",
+                *(f"arm_tube_{k}" for k in range(C55_TUBE_SEGMENTS)),
             )
         },
         "arm_collider_gids": arm_collider_gids,
@@ -303,13 +330,79 @@ def _place_3d_capsule(model, gid, p0, p1):
     model.geom_size[gid, 1] = max(0.001, (0.515 if is_cyl else 0.5) * seg_len)
 
 
+def _sample_catmull_rom_equal_arc(knots_rz, n_seg):
+    """Evaluate a smooth centripetal Catmull-Rom spline in (r, z) and resample to `n_seg` equal-arc spans."""
+    pts = [tuple(p) for p in knots_rz]
+    if len(pts) < 2:
+        return [(0.0, 0.0, 0.0)] * (n_seg + 1)
+    # Phantom endpoints for natural start/end tangents (preserves vertical tube entry at wrist)
+    ext = [
+        (2.0 * pts[0][0] - pts[1][0], 2.0 * pts[0][1] - pts[1][1]),
+        *pts,
+        (2.0 * pts[-1][0] - pts[-2][0], 2.0 * pts[-1][1] - pts[-2][1]),
+    ]
+    dense = []
+    sub = 8
+    for i in range(1, len(ext) - 2):
+        p0, p1, p2, p3 = ext[i - 1], ext[i], ext[i + 1], ext[i + 2]
+        d01 = max(1e-5, math.hypot(p1[0] - p0[0], p1[1] - p0[1])) ** 0.5
+        d12 = max(1e-5, math.hypot(p2[0] - p1[0], p2[1] - p1[1])) ** 0.5
+        d23 = max(1e-5, math.hypot(p3[0] - p2[0], p3[1] - p2[1])) ** 0.5
+        t0 = 0.0
+        t1 = t0 + d01
+        t2 = t1 + d12
+        t3 = t2 + d23
+        j_start = 0 if i == 1 else 1
+        for j in range(j_start, sub + 1):
+            t = t1 + (t2 - t1) * (j / float(sub))
+            a1r = ((t1 - t) * p0[0] + (t - t0) * p1[0]) / (t1 - t0)
+            a1z = ((t1 - t) * p0[1] + (t - t0) * p1[1]) / (t1 - t0)
+            a2r = ((t2 - t) * p1[0] + (t - t1) * p2[0]) / (t2 - t1)
+            a2z = ((t2 - t) * p1[1] + (t - t1) * p2[1]) / (t2 - t1)
+            a3r = ((t3 - t) * p2[0] + (t - t2) * p3[0]) / (t3 - t2)
+            a3z = ((t3 - t) * p2[1] + (t - t2) * p3[1]) / (t3 - t2)
+            b1r = ((t2 - t) * a1r + (t - t0) * a2r) / (t2 - t0)
+            b1z = ((t2 - t) * a1z + (t - t0) * a2z) / (t2 - t0)
+            b2r = ((t3 - t) * a2r + (t - t1) * a3r) / (t3 - t1)
+            b2z = ((t3 - t) * a2z + (t - t1) * a3z) / (t3 - t1)
+            cr = ((t2 - t) * b1r + (t - t1) * b2r) / (t2 - t1)
+            cz = ((t2 - t) * b1z + (t - t1) * b2z) / (t2 - t1)
+            dense.append((cr, cz))
+
+    # Resample uniformly by arc length
+    cum = [0.0]
+    for k in range(1, len(dense)):
+        cum.append(cum[-1] + math.hypot(dense[k][0] - dense[k - 1][0], dense[k][1] - dense[k - 1][1]))
+    total = max(1e-6, cum[-1])
+    out = []
+    idx = 0
+    for k in range(n_seg + 1):
+        s = total * (k / float(n_seg))
+        while idx + 1 < len(cum) - 1 and cum[idx + 1] < s:
+            idx += 1
+        span = max(1e-9, cum[idx + 1] - cum[idx])
+        frac = max(0.0, min(1.0, (s - cum[idx]) / span))
+        r = dense[idx][0] + frac * (dense[idx + 1][0] - dense[idx][0])
+        z = dense[idx][1] + frac * (dense[idx + 1][1] - dense[idx][1])
+        out.append((r, 0.0, z))
+    return out
+
+
 def _sync_fourbar_visual_links(model, data, ids=None):
     """Sync visual double-parallelogram 4-bar linkages, elbow bellcrank, air tube, and coil spring."""
     if ids is None:
         ids = _resolve_sim_ids(model)
     jq = ids["jnt_qpos"]
     jd = ids["jnt_dof"]
-    q_sh, q_el = arm_rz_to_sh_el(float(data.qpos[jq["arm_r"]]), float(data.qpos[jq["arm_z"]]))
+    r_w = float(data.qpos[jq["arm_r"]])
+    z_rel = float(data.qpos[jq["arm_z"]])
+    is_c55 = bool(ids.get("is_c55_acrylic"))
+    if is_c55:
+        kp = compute_c55_linkage_keypoints(r_w, z_rel)
+        q_sh, q_el = kp["q_sh"], kp["q_el"]
+    else:
+        kp = None
+        q_sh, q_el = arm_rz_to_sh_el(r_w, z_rel)
     data.qpos[jq["arm_sh"]] = q_sh
     data.qpos[jq["arm_el"]] = q_el
     data.qvel[jd["arm_sh"]] = 0.0
@@ -317,7 +410,96 @@ def _sync_fourbar_visual_links(model, data, ids=None):
 
     # Exact analytical double-parallelogram linkage sync in arm_turret (r, z) plane
     fb = ids.get("fourbar_gids") or {}
-    if fb:
+    if fb and is_c55 and kp is not None:
+        sr, sz = kp["S"]
+        s_rear_r, s_rear_z = kp["S_rear"]
+        s_horn_r, s_horn_z = kp["S_horn"]
+        er, ez = kp["E"]
+        e_peak_r, e_peak_z = kp["E_peak"]
+        e_rear_r, e_rear_z = kp["E_rear"]
+        c_rear_r, c_rear_z = kp["C_rear"]
+        w_rear_r, w_rear_z = kp["W_rear"]
+        w_peak_r, w_peak_z = kp["W_peak"]
+        pneu_r, pneu_z = kp["W_pneu"]
+        q_fa = kp["q_fa"]
+
+        def _set_pos(gname, r_v, y_v, z_v):
+            gid = fb.get(gname, -1)
+            if gid >= 0:
+                model.geom_pos[gid] = (r_v, y_v, z_v)
+
+        # 1. Main Upper Arm (S -> E) double acrylic plates (+/-7.7 mm) + elbow hubs + 2 brass spacers + 4 screws
+        _place_rz_bar(model, fb.get("c55_up_main_l", -1), sr, sz, er, ez, C55_Y_UPPER_MAIN)
+        _place_rz_bar(model, fb.get("c55_up_main_r", -1), sr, sz, er, ez, -C55_Y_UPPER_MAIN)
+        _set_pos("c55_up_hub_el", er, C55_Y_UPPER_MAIN, ez)
+        _set_pos("c55_up_hub_er", er, -C55_Y_UPPER_MAIN, ez)
+        for idx_s, frac in enumerate((0.34, 0.68)):
+            mr = sr + frac * (er - sr)
+            mz = sz + frac * (ez - sz)
+            _set_pos(f"c55_up_brass_{idx_s}", mr, 0.0, mz)
+            _set_pos(f"c55_up_scr_{idx_s}l", mr, C55_Y_UPPER_MAIN + 0.00175, mz)
+            _set_pos(f"c55_up_scr_{idx_s}r", mr, -(C55_Y_UPPER_MAIN + 0.00175), mz)
+
+        # 2. Main Forearm (E -> W_rear) + Rear Crank Tail (E -> C_rear) double acrylic plates (+/-10.8 mm) + hubs + 2 brass spacers + 4 screws
+        _place_rz_bar(model, fb.get("c55_fore_main_l", -1), er, ez, w_rear_r, w_rear_z, C55_Y_FORE_MAIN)
+        _place_rz_bar(model, fb.get("c55_fore_main_r", -1), er, ez, w_rear_r, w_rear_z, -C55_Y_FORE_MAIN)
+        _set_pos("c55_fore_hub_el", er, C55_Y_FORE_MAIN, ez)
+        _set_pos("c55_fore_hub_er", er, -C55_Y_FORE_MAIN, ez)
+        _set_pos("c55_fore_hub_wl", w_rear_r, C55_Y_FORE_MAIN, w_rear_z)
+        _set_pos("c55_fore_hub_wr", w_rear_r, -C55_Y_FORE_MAIN, w_rear_z)
+        _place_rz_bar(model, fb.get("c55_crank_tail_l", -1), er, ez, c_rear_r, c_rear_z, C55_Y_FORE_MAIN)
+        _place_rz_bar(model, fb.get("c55_crank_tail_r", -1), er, ez, c_rear_r, c_rear_z, -C55_Y_FORE_MAIN)
+        _set_pos("c55_crank_hub_l", c_rear_r, C55_Y_FORE_MAIN, c_rear_z)
+        _set_pos("c55_crank_hub_r", c_rear_r, -C55_Y_FORE_MAIN, c_rear_z)
+        for idx_s, frac in enumerate((0.35, 0.68)):
+            mr = er + frac * (w_rear_r - er)
+            mz = ez + frac * (w_rear_z - ez)
+            _set_pos(f"c55_fore_brass_{idx_s}", mr, 0.0, mz)
+            _set_pos(f"c55_fore_scr_{idx_s}l", mr, C55_Y_FORE_MAIN + 0.00175, mz)
+            _set_pos(f"c55_fore_scr_{idx_s}r", mr, -(C55_Y_FORE_MAIN + 0.00175), mz)
+
+        # 3. Left (+Y) ONLY compact elbow triangular rocker plate (E, E_peak, E_rear) with open triangle cutout + 3 vertex hubs & compact bolts
+        _place_rz_bar(model, fb.get("c55_el_tri_rear", -1), er, ez, e_rear_r, e_rear_z, C55_Y_EL_TRI_L, True, 0.0015)
+        _place_rz_bar(model, fb.get("c55_el_tri_front", -1), er, ez, e_peak_r, e_peak_z, C55_Y_EL_TRI_L, True, 0.0015)
+        _place_rz_bar(model, fb.get("c55_el_tri_top", -1), e_rear_r, e_rear_z, e_peak_r, e_peak_z, C55_Y_EL_TRI_L, True, 0.0015)
+        _set_pos("c55_el_hub_e", er, C55_Y_EL_TRI_L, ez)
+        _set_pos("c55_el_hub_peak", e_peak_r, C55_Y_EL_TRI_L, e_peak_z)
+        _set_pos("c55_el_hub_rear", e_rear_r, C55_Y_EL_TRI_L, e_rear_z)
+        _set_pos("c55_bolt_e_main", er, 0.00170, ez)
+        _set_pos("c55_bolt_e_peak", e_peak_r, 0.5 * (C55_Y_EL_TRI_L + C55_Y_PAR_L), e_peak_z)
+        _set_pos("c55_bolt_e_rear", e_rear_r, 0.5 * (C55_Y_EL_TRI_L + C55_Y_PAR_L), e_rear_z)
+        _set_pos("c55_bolt_c_rear", c_rear_r, -0.00160, c_rear_z)
+
+        # 4. Left (+Y) ONLY dual-stage parallel links (S_rear -> E_rear & E_peak -> W_peak at Y=+18.0 mm)
+        _place_rz_bar(model, fb.get("c55_par_up_l", -1), s_rear_r, s_rear_z, e_rear_r, e_rear_z, C55_Y_PAR_L)
+        _place_rz_bar(model, fb.get("c55_par_fore_l", -1), e_peak_r, e_peak_z, w_peak_r, w_peak_z, C55_Y_PAR_L)
+
+        # 5. Right (-Y) ONLY forearm drive servo horn (S -> S_horn) & pushrod (S_horn -> C_rear)
+        _place_rz_bar(model, fb.get("c55_r_horn", -1), sr, sz, s_horn_r, s_horn_z, C55_Y_R_HORN)
+        _place_rz_bar(model, fb.get("c55_r_pushrod", -1), s_horn_r, s_horn_z, c_rear_r, c_rear_z, C55_Y_R_PUSHROD)
+        _set_pos("c55_bolt_r_horn", s_horn_r, 0.5 * (C55_Y_R_HORN + C55_Y_R_PUSHROD), s_horn_z)
+
+        # 6. Full-path continuous milky-white silicone air tube: turret base -> between upper arm plates -> elbow arch -> between forearm plates -> red collar fitting
+        u1_r, u1_z = math.cos(q_sh), -math.sin(q_sh)
+        n1_r, n1_z = math.sin(q_sh), math.cos(q_sh)
+        u2_r, u2_z = math.cos(q_fa), -math.sin(q_fa)
+        n2_r, n2_z = math.sin(q_fa), math.cos(q_fa)
+        ns_r, ns_z = n1_r + n2_r, n1_z + n2_z
+        ns_len = max(0.35, math.hypot(ns_r, ns_z))
+        knots_rz = [
+            (sr - 0.020, 0.014),
+            (sr + 0.16 * ARM_L1 * u1_r + 0.0055 * n1_r, sz + 0.16 * ARM_L1 * u1_z + 0.0055 * n1_z),
+            (sr + 0.56 * ARM_L1 * u1_r + 0.0095 * n1_r, sz + 0.56 * ARM_L1 * u1_z + 0.0095 * n1_z),
+            (er + 0.0200 * ns_r / ns_len, ez + 0.0200 * ns_z / ns_len),
+            (er + 0.30 * ARM_L2 * u2_r + 0.0068 * n2_r, ez + 0.30 * ARM_L2 * u2_z + 0.0068 * n2_z),
+            (er + 0.64 * ARM_L2 * u2_r + 0.0105 * n2_r, ez + 0.64 * ARM_L2 * u2_z + 0.0105 * n2_z),
+            (pneu_r, pneu_z + 0.0135),
+            (pneu_r, pneu_z),
+        ]
+        pts = _sample_catmull_rom_equal_arc(knots_rz, C55_TUBE_SEGMENTS)
+        for k in range(C55_TUBE_SEGMENTS):
+            _place_3d_capsule(model, fb.get(f"arm_tube_{k}", -1), pts[k], pts[k + 1])
+    elif fb:
         sr, sz = ARM_SHOULDER_DX, ARM_SHOULDER_DZ
         er = sr + ARM_L1 * math.cos(q_sh)
         ez = sz - ARM_L1 * math.sin(q_sh)
@@ -357,52 +539,23 @@ def _sync_fourbar_visual_links(model, data, ids=None):
                 model.geom_pos[gid] = (br, 0.0, bz)
 
         # 4. Forearm front parallel pull-rod (E_front <-> W_front)
-        if ids.get("is_c55_acrylic"):
-            # c55: two strictly parallel slender glossy black acrylic forearm bar pairs separated fore-and-aft (~21.5mm perpendicular -> wide crisp open gap!):
-            # Upper-front bar pins to triangular peak (-12.0, -11.5 mm in arm_ee); Lower-rear bar pins to rear heel (-28.5, -25.5 mm in arm_ee).
-            w_top_r, w_top_z = wr + 0.0180, wz - 0.0200
-            e_top_r, e_top_z = er + 0.0180, ez - 0.0200
-            w_bot_r, w_bot_z = wr + 0.0015, wz - 0.0340
-            e_bot_r, e_bot_z = er + 0.0015, ez - 0.0340
-            _place_rz_bar(model, fb.get("par_fore_l", -1), e_top_r, e_top_z, w_top_r, w_top_z, 0.0185)
-            _place_rz_bar(model, fb.get("par_fore_r", -1), e_top_r, e_top_z, w_top_r, w_top_z, -0.0110)
-            _place_rz_bar(model, fb.get("par_fore_bot_l", -1), e_bot_r, e_bot_z, w_bot_r, w_bot_z, 0.0110)
-            _place_rz_bar(model, fb.get("par_fore_bot_r", -1), e_bot_r, e_bot_z, w_bot_r, w_bot_z, -0.0110)
-        else:
-            _place_rz_bar(model, fb.get("par_fore_l", -1), e_fr_r, e_fr_z, w_fr_r, w_fr_z, PAR_FORE_Y)
-            _place_rz_bar(model, fb.get("par_fore_r", -1), e_fr_r, e_fr_z, w_fr_r, w_fr_z, -PAR_FORE_Y)
+        _place_rz_bar(model, fb.get("par_fore_l", -1), e_fr_r, e_fr_z, w_fr_r, w_fr_z, PAR_FORE_Y)
+        _place_rz_bar(model, fb.get("par_fore_r", -1), e_fr_r, e_fr_z, w_fr_r, w_fr_z, -PAR_FORE_Y)
 
         # 5. Soft curved translucent silicone air tube arching smoothly in 3D from elbow to wrist fitting
-        if ids.get("is_c55_acrylic"):
-            # Silky 20-segment S-curve: rises vertically out of collet (+4mm, -20.5mm in arm_ee), curves gently backward and glides strictly BETWEEN the dual forearm bars
-            p0 = (er + 0.010, 0.000, ez - 0.025)
-            p1 = (0.55 * er + 0.45 * wr + 0.010, 0.000, 0.55 * ez + 0.45 * wz - 0.024)
-            p2 = (wr + 0.032, 0.000, wz - 0.0165)
-            p3 = (wr + 0.034, 0.000, wz - 0.0292)
-            n_seg = 20
-            pts = []
-            for k in range(n_seg + 1):
-                t = k / float(n_seg)
-                u = 1.0 - t
-                pts.append((
-                    u*u*u*p0[0] + 3*u*u*t*p1[0] + 3*u*t*t*p2[0] + t*t*t*p3[0],
-                    u*u*u*p0[1] + 3*u*u*t*p1[1] + 3*u*t*t*p2[1] + t*t*t*p3[1],
-                    u*u*u*p0[2] + 3*u*u*t*p1[2] + 3*u*t*t*p2[2] + t*t*t*p3[2],
-                ))
-        else:
-            p0 = (er - 0.006, 0.011, ez + 0.014)
-            p2 = (wr + 0.028, 0.002, wz - 0.032)
-            p1 = (0.5 * (p0[0] + p2[0]) + 0.022, 0.014, 0.5 * (p0[2] + p2[2]) + 0.042)
-            n_seg = 6
-            pts = []
-            for k in range(n_seg + 1):
-                t = k / float(n_seg)
-                u = 1.0 - t
-                pts.append((
-                    u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0],
-                    u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1],
-                    u * u * p0[2] + 2.0 * u * t * p1[2] + t * t * p2[2],
-                ))
+        p0 = (er - 0.006, 0.011, ez + 0.014)
+        p2 = (wr + 0.028, 0.002, wz - 0.032)
+        p1 = (0.5 * (p0[0] + p2[0]) + 0.022, 0.014, 0.5 * (p0[2] + p2[2]) + 0.042)
+        n_seg = 6
+        pts = []
+        for k in range(n_seg + 1):
+            t = k / float(n_seg)
+            u = 1.0 - t
+            pts.append((
+                u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0],
+                u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1],
+                u * u * p0[2] + 2.0 * u * t * p1[2] + t * t * p2[2],
+            ))
         for k in range(n_seg):
             _place_3d_capsule(model, fb.get(f"arm_tube_{k}", -1), pts[k], pts[k + 1])
 
@@ -2306,12 +2459,12 @@ class SimEngine:
         return True, None
 
     def _apply_near_deadzone_kink(self, ctx, tx, tz, pos_local_m):
-        """Apply c55 4-bar near-elbow-fold low-Z sag/inward-retract bias when X < near_deadzone_x."""
+        """Apply c55 4-bar near-elbow-fold low-Z sag/inward-retract bias when X < x_lim(Z)."""
         fw = ctx["cfg"].get("firmware") or {}
         if not bool(fw.get("enabled", False)):
             ctx["near_deadzone_active"] = False
             return pos_local_m
-        x_lim = fw.get("near_deadzone_x")
+        x_lim = eval_near_deadzone_x_limit(fw, tz)
         z_lim = float(fw.get("near_deadzone_z", 22.0))
         if x_lim is None or float(tx) >= float(x_lim) or float(tz) > z_lim:
             ctx["near_deadzone_active"] = False

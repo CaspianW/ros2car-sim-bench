@@ -129,6 +129,7 @@ DEFAULT_FIRMWARE_CONFIG = {
     "low_z_radial_xy_hard": None,
     "low_z_radial_z_thresh": 10.0,
     "near_deadzone_x": None,
+    "near_deadzone_x_by_z": None,
     "near_deadzone_z": 22.0,
     "near_deadzone_dx_mm": 0.0,
     "near_deadzone_dz_mm": 0.0,
@@ -153,12 +154,45 @@ C55_FIRMWARE_CONFIG = {
     "low_z_radial_xy_hard": 334.0,
     "low_z_radial_z_thresh": 10.0,
     "near_deadzone_x": 235.0,
+    "near_deadzone_x_by_z": [[-18.0, 230.0], [-10.0, 220.0], [0.0, 210.0]],
     "near_deadzone_z": 16.0,
     "near_deadzone_dx_mm": -5.5,
     "near_deadzone_dz_mm": -3.5,
     "near_deadzone_seal_penalty": 0.35,
     "post_pump_drop_first_move": True,
 }
+
+
+def eval_near_deadzone_x_limit(fw, tz):
+    """Evaluate c55 near-elbow-fold X threshold (cmd units) at height `tz`.
+
+    Uses piecewise-linear `near_deadzone_x_by_z` (`[[z, x], ...]`, clamped at endpoints)
+    when present and non-empty; otherwise falls back to scalar `near_deadzone_x`.
+    """
+    if not isinstance(fw, dict):
+        return None
+    curve = fw.get("near_deadzone_x_by_z")
+    if isinstance(curve, (list, tuple)) and len(curve) > 0:
+        pts = []
+        for item in curve:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                pts.append((float(item[0]), float(item[1])))
+        if pts:
+            pts.sort(key=lambda p: p[0])
+            zf = float(tz)
+            if zf <= pts[0][0]:
+                return pts[0][1]
+            if zf >= pts[-1][0]:
+                return pts[-1][1]
+            for (z0, x0), (z1, x1) in zip(pts[:-1], pts[1:]):
+                if z0 <= zf <= z1:
+                    if abs(z1 - z0) < 1e-9:
+                        return x1
+                    t = (zf - z0) / (z1 - z0)
+                    return x0 + t * (x1 - x0)
+            return pts[-1][1]
+    x_lim = fw.get("near_deadzone_x")
+    return None if x_lim is None else float(x_lim)
 
 C55_ARM_SCALE_TRIAL15 = {
     "sx_mm_per_unit": 0.567,
@@ -1508,8 +1542,27 @@ def normalize_scene_config(cfg=None, base=None):
         ):
             if k_num in fw_in and fw_in[k_num] is not None:
                 fw_out[k_num] = round(_clamp(fw_in[k_num], lo, hi), nd)
+        if "near_deadzone_x_by_z" in fw_in:
+            raw_curve = fw_in["near_deadzone_x_by_z"]
+            if raw_curve is None or (isinstance(raw_curve, (list, tuple)) and len(raw_curve) == 0):
+                fw_out["near_deadzone_x_by_z"] = None
+            elif isinstance(raw_curve, (list, tuple)):
+                pts = []
+                for pair in raw_curve:
+                    if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                        pts.append([
+                            round(_clamp(pair[0], -60.0, 80.0), 2),
+                            round(_clamp(pair[1], 100.0, 300.0), 2),
+                        ])
+                if pts:
+                    pts.sort(key=lambda p: p[0])
+                    fw_out["near_deadzone_x_by_z"] = pts
+                else:
+                    fw_out["near_deadzone_x_by_z"] = None
         if "post_pump_drop_first_move" in fw_in:
             fw_out["post_pump_drop_first_move"] = bool(fw_in["post_pump_drop_first_move"])
+        for k_def, v_def in DEFAULT_FIRMWARE_CONFIG.items():
+            fw_out.setdefault(k_def, copy.deepcopy(v_def))
         out["firmware"] = fw_out
 
     out.setdefault("eval_rules", copy.deepcopy(BENCHMARK_EVAL_RULES.get(out.get("preset", ""), DEFAULT_EVAL_RULES)))
