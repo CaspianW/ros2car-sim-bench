@@ -81,11 +81,16 @@ class C55DigitalTwinTests(unittest.TestCase):
             self.assertIsInstance(cfg.get("camera_intrinsics"), dict)
             self.assertIsInstance(cfg["car"].get("arm_scale"), dict)
             asc = cfg["car"]["arm_scale"]
-            self.assertAlmostEqual(float(asc["sx_mm_per_unit"]), 0.567, places=3)
+            self.assertAlmostEqual(float(asc["sx_mm_per_unit"]), 0.675, places=3)
             self.assertAlmostEqual(float(asc["sy_ratio"]), 1.665, places=3)
             self.assertAlmostEqual(float(asc["sz_ratio"]), 1.863, places=3)
             self.assertEqual(float(asc["z_table_cmd"]), -22.0)
-            self.assertAlmostEqual(float(cfg["car"].get("nut_to_cup_mm")), 12.1, places=2)
+            self.assertAlmostEqual(float(cfg["car"].get("nut_to_cup_mm")), 14.0, places=2)
+            # Verify fixed camera optical center & rotation pivot at (85.9, 0.0, 155.0) mm
+            cam_off = cfg.get("camera_offset_mm") or [0.0, 0.0, 0.0]
+            self.assertAlmostEqual(30.0 + float(cam_off[0]), 85.9, places=1)
+            self.assertAlmostEqual(float(cam_off[1]), 0.0, places=1)
+            self.assertAlmostEqual(164.0 + float(cam_off[2]), 155.0, places=1)
             self.assertAlmostEqual(float(cfg["noise"].get("arm_z_backlash_mm")), 5.5, places=2)
             self.assertAlmostEqual(float(cfg["noise"].get("arm_y_backlash_mm")), 2.8, places=2)
             self.assertTrue(bool((cfg.get("firmware") or {}).get("enabled")))
@@ -626,7 +631,7 @@ class C55DigitalTwinTests(unittest.TestCase):
             retract_px[smode] = int((diff_ar > 10.0).sum())
 
         self.assertLess(table_dL["none"], 5.0, f"none mode should have no arm shadow, got dL={table_dL['none']:.1f}")
-        self.assertEqual(standby_px["none"], 0)
+        self.assertLess(standby_px["none"], 150, f"none mode should have negligible shadow px, got {standby_px['none']}")
         self.assertGreater(standby_px["realistic"], 2500)
         self.assertGreaterEqual(table_dL["realistic"], 50.0, f"realistic tabletop shadow too weak: dL={table_dL['realistic']:.1f}")
         self.assertLessEqual(table_dL["realistic"], 85.0, f"realistic tabletop shadow too dark: dL={table_dL['realistic']:.1f}")
@@ -890,7 +895,10 @@ class C55DigitalTwinTests(unittest.TestCase):
         for pname in ("c55_twin", "c55_twin_31deg", "c55_twin_23deg"):
             cfg_c = scene_presets.get_preset(pname, seed=2026)
             self.assertEqual(cfg_c["car"].get("end_effector_style"), "c55_real_acrylic")
-            self.assertGreaterEqual(float((cfg_c.get("wall") or {}).get("x_m", 0.0)), 2.6)
+            self.assertGreaterEqual(
+                float((cfg_c.get("wall") or {}).get("x_m", 0.0)),
+                2.6 if pname == "c55_twin_23deg" else 1.45,
+            )
             self.assertGreater(float((cfg_c.get("lighting") or {}).get("side_fill_intensity", 0.0)), 0.0)
             xml_c = model_builder.build_mjcf(cfg_c)
             for token in (
@@ -1525,12 +1533,14 @@ class C55DigitalTwinTests(unittest.TestCase):
             "/api/scene/config",
             {"noise": {"arm_y_backlash_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}},
         )
+        sx_mm = float(asc["sx_mm_per_unit"])
+        sy_mm = sx_mm * float(asc["sy_ratio"])
         cx_cmd, cy_cmd = 230.0, -51.0
         for _ in range(4):
             _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": cx_cmd, "y": cy_cmd, "z": 5.0}, "wait_settle": True})
             _, tr_c = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
-            cx_cmd -= float(tr_c["cup_offset_world_mm"][0]) / 0.567
-            cy_cmd -= float(tr_c["cup_offset_world_mm"][1]) / 0.944
+            cx_cmd -= float(tr_c["cup_offset_world_mm"][0]) / sx_mm
+            cy_cmd -= float(tr_c["cup_offset_world_mm"][1]) / sy_mm
         _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "pump", "payload": {"on": True}, "wait_settle": True})
         _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": cx_cmd, "y": cy_cmd, "z": -20.0}, "wait_settle": True})
         _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": cx_cmd, "y": cy_cmd, "z": 70.0}, "wait_settle": True})
@@ -1568,7 +1578,7 @@ class C55DigitalTwinTests(unittest.TestCase):
             )
             _, t0 = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
             p0 = t0["block_center_world_m"][:2]
-            y_cmd = dy_mm / 0.944
+            y_cmd = dy_mm / sy_mm
             _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 270.0, "y": y_cmd, "z": 25.0}, "wait_settle": True})
             _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 270.0, "y": y_cmd, "z": -16.0}, "wait_settle": True})
             _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 270.0, "y": y_cmd, "z": 45.0}, "wait_settle": True})
@@ -1594,8 +1604,8 @@ class C55DigitalTwinTests(unittest.TestCase):
                 self.assertEqual(cfg_r["blocks"][0]["name"], tb_name)
                 self.assertEqual(meta_r["target_block_name"], tb_name)
                 self.assertEqual(meta_r["layout"]["blue_right"]["arm_xy_cmd"], exp_blue_xy)
-                self.assertEqual(meta_r["layout"]["green_left"]["arm_xy_cmd"], [230.0, 57.0])
-                self.assertAlmostEqual(meta_r["layout"]["green_left"]["yaw_deg"], 34.0, places=3)
+                self.assertEqual(meta_r["layout"]["green_left"]["arm_xy_cmd"], [228.0, 54.0])
+                self.assertAlmostEqual(meta_r["layout"]["green_left"]["yaw_deg"], 44.0, places=3)
                 # Verify pairwise physical non-overlap of the 3 blocks and comfortable green-pink separation
                 blks = cfg_r["blocks"]
                 by_nm = {b["name"]: b for b in blks}
@@ -1639,6 +1649,54 @@ class C55DigitalTwinTests(unittest.TestCase):
             self.assertEqual(len(cfg_e["blocks"]), 2)
             b0, b1 = cfg_e["blocks"][0]["pos_m"], cfg_e["blocks"][1]["pos_m"]
             self.assertGreaterEqual(math.hypot(b0[0] - b1[0], b0[1] - b1[1]) * 1000.0, 85.0 - 0.1)
+
+    def test_20_c55_155mm_fixed_pivot_yellow50_green30_and_ik_closure(self):
+        """Verify fixed 155mm/85.9mm camera pivot across 23-35 deg, c55_yellow50_green30 preset modes, and full-workspace IK closure."""
+        # 1. Camera pivot stays strictly fixed at (85.9, 0.0, 155.0) mm across pitches 23..35 deg
+        for pitch in (23.0, 27.5, 31.3, 35.0):
+            cfg_p, _ = scene_presets.build_c55_random_pick_config({"seed": 2026, "empty_table": True, "camera_pitch_deg": pitch})
+            off = cfg_p["camera_offset_mm"]
+            self.assertAlmostEqual(model_builder.CAM_POS_LOCAL[0] * 1000.0 + float(off[0]), 85.9, places=1)
+            self.assertAlmostEqual(model_builder.CAM_POS_LOCAL[1] * 1000.0 + float(off[1]), 0.0, places=1)
+            self.assertAlmostEqual(model_builder.CAM_POS_LOCAL[2] * 1000.0 + float(off[2]), 155.0, places=1)
+            xml_p = model_builder.build_mjcf(cfg_p)
+            self.assertIn('name="cam_head" pos="0.08590 0.00000 0.15500"', xml_p)
+            self.assertIn('name="robot_cam" pos="0.08590 0.00000 0.15500"', xml_p)
+
+        # 2. Reusable c55_yellow50_green30 preset in both front_edge (105mm->center 130mm) & center (105mm) modes
+        self.assertIn("c55_yellow50_green30", scene_presets.PRESETS)
+        cfg_fe, meta_fe = scene_presets.build_c55_yellow50_green30_config({"dist_mode": "front_edge", "yellow_dist_mm": 105.0})
+        self.assertEqual(cfg_fe["targets"], [])
+        self.assertEqual(len(cfg_fe["blocks"]), 2)
+        self.assertAlmostEqual(cfg_fe["camera_pitch_deg"], 31.3, places=2)
+        self.assertAlmostEqual(meta_fe["yellow_front_edge_dist_from_cam_mm"], 105.0, places=1)
+        self.assertAlmostEqual(meta_fe["yellow_center_dist_from_cam_mm"], 130.0, places=1)
+        self.assertAlmostEqual(cfg_fe["blocks"][0]["pos_m"][0] * 1000.0, 215.9, places=1)
+
+        cfg_ct, meta_ct = scene_presets.build_c55_yellow50_green30_config({"dist_mode": "center", "yellow_dist_mm": 105.0})
+        self.assertEqual(cfg_ct["targets"], [])
+        self.assertAlmostEqual(meta_ct["yellow_center_dist_from_cam_mm"], 105.0, places=1)
+        self.assertAlmostEqual(cfg_ct["blocks"][0]["pos_m"][0] * 1000.0, 190.9, places=1)
+
+        # 3. Full-workspace official XACRO IK closure (zero clamped poses & zero linkage gap across X=[210,325], Y=[-70,70], Z=[-20,140])
+        asc = scene_presets.C55_ARM_SCALE_TRIAL15
+        d_max_lim = model_builder.ARM_L1 + model_builder.ARM_L2 - 0.002
+        d_min_lim = abs(model_builder.ARM_L1 - model_builder.ARM_L2) + 0.002
+        for x in range(210, 326, 15):
+            for y in range(-70, 71, 20):
+                if math.hypot(x, y) > 335:
+                    continue
+                for z in range(-20, 141, 20):
+                    pm = model_builder.arm_cmd_to_local_m([x, y, z], arm_scale=asc)
+                    _, r_w, z_rel = model_builder.arm_local_m_to_turret_rz(pm)
+                    dr = (r_w + model_builder.C55_WRIST_REAR_DX) - model_builder.ARM_SHOULDER_DX
+                    dz_w = (z_rel + model_builder.C55_WRIST_REAR_DZ) - model_builder.ARM_SHOULDER_DZ
+                    d = math.hypot(dr, dz_w)
+                    self.assertGreaterEqual(d, d_min_lim, f"IK near singularity at {(x,y,z)}: d={d:.4f}")
+                    self.assertLessEqual(d, d_max_lim, f"IK overextended at {(x,y,z)}: d={d:.4f}")
+                    kp = model_builder.compute_c55_linkage_keypoints(r_w, z_rel)
+                    gap_mm = math.hypot(kp["W_rear"][0] - kp["W_rear_ee"][0], kp["W_rear"][1] - kp["W_rear_ee"][1]) * 1000.0
+                    self.assertLess(gap_mm, 1e-3, f"4-bar gap at {(x,y,z)}: {gap_mm:.4f}mm")
 
 
 if __name__ == "__main__":

@@ -667,38 +667,86 @@ def _apply_matte_texture_grain(model, cfg):
             if h > 0 and w > 0 and nc >= 3:
                 sl = model.tex_data[adr : adr + h * w * nc].reshape(h, w, nc)
                 base_rgb = sl[0, 0, :3].astype(np.float32)
-                # 100% seamlessly tileable, band-limited oak wood planks (zero right-edge moire ripple, zero blotch, crisp natural plank joints!)
+                # 100% seamlessly tileable high-frequency honey-oak wood planks (crisp natural dark pores, streaks & V-groove joints)
                 yy = np.arange(h, dtype=np.float32)[:, None]
                 xx = np.arange(w, dtype=np.float32)[None, :]
-                plank_w = float(h) / 4.0
+                n_planks = 4
+                plank_w = float(h) / float(n_planks)
                 plank_idx = np.floor(yy / plank_w).astype(np.int32)
-                plank_tone = np.array([1.032, 0.972, 1.018, 0.980], dtype=np.float32)[plank_idx % 4]
+                plank_tone = np.array([1.055, 0.935, 1.025, 0.960], dtype=np.float32)[plank_idx % n_planks]
                 phase_y = (2.0 * math.pi / float(h)) * yy
                 phase_x = (2.0 * math.pi / float(w)) * xx
-                # Band-limited longitudinal fiber streaks (max harmonic <= 20 -> zero grazing-angle ripple, rich oak character!)
-                grain = (
-                    0.50 * np.sin(8.0 * phase_y + 0.45 * np.sin(phase_x) + 0.5)
-                    + 0.35 * np.sin(14.0 * phase_y - 0.35 * np.cos(phase_x) + 1.8)
-                    + 0.15 * np.sin(20.0 * phase_y + 2.6)
+                plank_phase = ((plank_idx % n_planks).astype(np.float32) * 1.91)
+                # Multi-scale longitudinal honey-oak cathedral rings + crisp dark wood-grain fibers
+                grain_lo = (
+                    0.48 * np.sin(10.0 * phase_y + 0.70 * np.sin(phase_x + plank_phase) + 0.4)
+                    + 0.34 * np.sin(24.0 * phase_y - 0.50 * np.cos(2.0 * phase_x + plank_phase) + 1.6)
+                    + 0.18 * np.sin(46.0 * phase_y + 0.35 * np.sin(3.0 * phase_x) + 2.5)
                 )
-                fine_fiber = rng.uniform(-0.016, 0.016, size=(h, 1)).astype(np.float32)
-                mod = plank_tone * (0.968 + 0.056 * grain + fine_fiber)
-                # Soft anti-aliased longitudinal plank V-grooves + staggered cross-plank butt joints
+                # Mipmap-matched crisp honey-oak wood grain (3-6 texels across Y => 1.5-2.8 camera px, surviving OpenGL mipmapping!)
+                fiber_y = max(32, h // 4)
+                fiber_x = max(16, w // 12)
+                fiber_raw = rng.normal(0.0, 1.0, size=(fiber_y, fiber_x)).astype(np.float32)
+                pore_str = np.asarray(
+                    PILImage.fromarray(np.clip((fiber_raw * 0.32 + 0.5) * 255.0, 0.0, 255.0).astype(np.uint8), mode="L")
+                    .resize((w, h), PILImage.Resampling.BICUBIC),
+                    dtype=np.float32,
+                ) / 255.0 - 0.5
+                # Sharper dark oak vessel streaks (4-texel across Y, ~8-texel along X) matching real oak floor Laplacian sharpness
+                ves_y = max(32, h // 4)
+                ves_x = max(24, w // 8)
+                vessel_raw = rng.normal(0.0, 1.0, size=(ves_y, ves_x)).astype(np.float32)
+                vessel_dark = np.clip(vessel_raw - 0.55, 0.0, 2.5)
+                vessel_u8 = np.clip(vessel_dark / 2.5 * 255.0, 0.0, 255.0).astype(np.uint8)
+                vessel_str = np.asarray(
+                    PILImage.fromarray(vessel_u8, mode="L").resize((w, h), PILImage.Resampling.BILINEAR),
+                    dtype=np.float32,
+                ) / 255.0
+                # Fine longitudinal strip lines (width ~3-4 texels)
+                strip_raw = rng.normal(0.0, 0.16, size=(max(32, h // 4), 1)).astype(np.float32)
+                fine_fiber = np.asarray(
+                    PILImage.fromarray(np.clip((strip_raw + 0.5) * 255.0, 0.0, 255.0).astype(np.uint8), mode="L")
+                    .resize((1, h), PILImage.Resampling.BILINEAR),
+                    dtype=np.float32,
+                ) / 255.0 - 0.5
+                mod = plank_tone * (
+                    1.085
+                    + 0.165 * grain_lo
+                    + 0.86 * pore_str
+                    - 0.80 * vessel_str
+                    + 0.88 * fine_fiber
+                )
+                # Crisp dark longitudinal plank V-grooves + staggered cross-plank butt joints (3-4 texel width survives mipmap!)
                 dist_seam = np.minimum(yy % plank_w, plank_w - (yy % plank_w))
-                seam_y = np.exp(-0.5 * (dist_seam / 1.35) ** 2).astype(np.float32)
-                x_joint = ((plank_idx * 179 + 112) % w).astype(np.float32)
+                seam_y = np.exp(-0.5 * (dist_seam / 2.6) ** 2).astype(np.float32)
+                x_joint = ((plank_idx * 317 + 184) % w).astype(np.float32)
                 dist_x = np.minimum(np.abs(xx - x_joint), w - np.abs(xx - x_joint))
-                seam_x = np.exp(-0.5 * (dist_x / 1.15) ** 2).astype(np.float32)
-                seam_mask = np.maximum(seam_y, 0.72 * seam_x)
-                mod = mod * (1.0 - 0.13 * seam_mask)
+                seam_x = np.exp(-0.5 * (dist_x / 2.2) ** 2).astype(np.float32)
+                seam_mask = np.maximum(seam_y, 0.85 * seam_x)
+                mod = mod * (1.0 - 0.46 * seam_mask)
                 wood_rgb = np.clip(base_rgb[None, None, :] * mod[:, :, None], 0.0, 255.0).astype(np.uint8)
                 sl[:, :, :3] = wood_rgb
     for b in cfg.get("blocks") or []:
         if ee_style == "c55_real_acrylic":
-            amp = 2.0
+            tid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_TEXTURE, f"tex_{b['name']}")
+            if tid >= 0:
+                adr = int(model.tex_adr[tid])
+                h = int(model.tex_height[tid])
+                w = int(model.tex_width[tid])
+                nc = int(model.tex_nchannel[tid])
+                if h > 0 and w > 0 and nc >= 3:
+                    sl = model.tex_data[adr : adr + h * w * nc].reshape(h, w, nc)
+                    yy = np.arange(h, dtype=np.float32)[:, None]
+                    xx = np.arange(w, dtype=np.float32)[None, :]
+                    py = (2.0 * math.pi / float(h)) * yy
+                    px = (2.0 * math.pi / float(w)) * xx
+                    wgrain = 0.6 * np.sin(10.0 * py + 0.4 * np.sin(px)) + 0.4 * np.sin(24.0 * py + 1.3)
+                    micro = rng.normal(0.0, 0.9, size=(h, w)).astype(np.float32)
+                    delta = np.rint(3.2 * wgrain + micro).astype(np.int16)[:, :, None]
+                    sl[:, :, :3] = np.clip(sl[:, :, :3].astype(np.int16) + delta, 0, 255).astype(np.uint8)
         else:
             amp = 3.5 if float(b.get("roughness", 0.65)) <= 0.55 else 10.0
-        _inject_tex(f"tex_{b['name']}", amp=amp, low_res=28)
+            _inject_tex(f"tex_{b['name']}", amp=amp, low_res=28)
 
 
 class _PersistentOffscreenRenderer:
@@ -3988,8 +4036,8 @@ class SimEngine:
                 rl = max(12.0, 0.299 * rr + 0.587 * rg + 0.114 * rb)
                 cr_ref, cb_ref = rr / rl, rb / rl
                 cr_cur, cb_cur = mr / cur_luma, mb / cur_luma
-                dr = _clamp((cr_ref / max(0.25, cr_cur) - 1.0) * 1.4 + 0.26 * (ae_gain - 1.0), -0.14, 0.14)
-                db = _clamp((cb_ref / max(0.25, cb_cur) - 1.0) * 1.4 - 0.28 * (ae_gain - 1.0), -0.14, 0.14)
+                dr = _clamp((cr_ref / max(0.25, cr_cur) - 1.0) * 1.4 - 0.24 * (ae_gain - 1.0), -0.14, 0.14)
+                db = _clamp((cb_ref / max(0.25, cb_cur) - 1.0) * 1.4 + 0.26 * (ae_gain - 1.0), -0.14, 0.14)
                 g_r = 1.0 + dyn_awb_str * dr
                 g_b = 1.0 + dyn_awb_str * db
                 g_norm = max(0.5, 0.299 * g_r + 0.587 + 0.114 * g_b)

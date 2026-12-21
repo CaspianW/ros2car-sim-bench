@@ -81,7 +81,8 @@ C55_Y_R_HORN = -0.01700       # Right (-Y) shoulder servo horn S->S_horn (betwee
 C55_TUBE_SEGMENTS = 32        # Continuous turret -> upper arm -> elbow -> forearm -> wrist fitting silicone tube
 
 CAM_POS_LOCAL = (0.030, 0.0, 0.164)
-CAM_VISUAL_POS = (0.075, 0.0, 0.1585)  # Physical front-mounted USB camera on top deck ahead of arm_base
+CAM_VISUAL_POS = (0.075, 0.0, 0.1585)  # Legacy front-mounted USB camera on top deck ahead of arm_base
+C55_CAM_POS_LOCAL = (0.0859, 0.0, 0.1550)  # Real c55 ruler-measured optical center & fixed pitch pivot (top deck front 110.9mm - 25.0mm, H=155.0mm)
 CAM_FOVY_DEG = 51.69      # Matches K_640 fy=495.424 px at 480px height
 US_BUMPER_LOCAL = (0.112, 0.0, 0.050)
 US_RAY_ORIGIN_X = 0.040   # Strictly inside chassis_main so ray never starts inside a wall
@@ -662,7 +663,7 @@ def _c55_procedural_meshes_xml(nut_to_cup_mm=12.1, cup_mouth_r_m=0.0100):
     z_bot = -WRIST_DROP_M
     h_cup = max(0.0085, float(nut_to_cup_mm) / 1000.0)
     z_top = z_bot + h_cup
-    r_lip = max(0.0088, min(0.0100, float(cup_mouth_r_m) * 0.96))
+    r_lip = max(0.0088, min(0.0112, float(cup_mouth_r_m) * 1.10))
     # 1. Watertight bell-shaped frosted silicone cup: cylindrical neck -> convex mid-belly -> crisp step crease -> thick stepped sealing lip
     outer_pts = [
         (0.00520, 0.00),
@@ -717,15 +718,15 @@ def _c55_procedural_meshes_xml(nut_to_cup_mm=12.1, cup_mouth_r_m=0.0100):
         f'face="{" ".join(str(idx) for idx in s_faces)}"/>'
     )
 
-    # 3. Crisp split-normal 6-faceted polished stainless/nickel hex nut (each hex flat catches distinct metallic specular reflection!)
-    h_nut = 0.00800
-    r_hex = 0.01140 / math.sqrt(3.0)
-    r_top = 0.00495
-    r_wash = 0.00565
-    r_in = 0.00250
+    # 3. Crisp split-normal 6-faceted polished stainless/nickel M8/M10 pneumatic fitting hex nut (~14.6 mm across flats, 7.4 mm height)
+    h_nut = 0.00740
+    r_hex = 0.01460 / math.sqrt(3.0)
+    r_top = 0.00635
+    r_wash = 0.00720
+    r_in = 0.00300
     z_hi = z_top + h_nut
-    z_sh = z_top + h_nut - 0.00125
-    z_lo = z_top + 0.00105
+    z_sh = z_top + h_nut - 0.00115
+    z_lo = z_top + 0.00100
     z_bot = z_top
     nv_verts, nv_faces = [], []
 
@@ -866,12 +867,18 @@ def _c55_wrist_assembly_xml():
     return "\n".join(lines)
 
 
-def _spring_coil_geoms(end_effector_style="legacy"):
+def _spring_coil_geoms(end_effector_style="legacy", nut_to_cup_mm=13.5):
     """Exposed coil spring rings around central steel rod inside arm_ee."""
     if str(end_effector_style or "legacy") == "c55_real_acrylic":
-        zs = (-0.0468, -0.0445, -0.0422, -0.0399, -0.0376, -0.0354)
+        z_nut_top = -WRIST_DROP_M + float(nut_to_cup_mm) / 1000.0 + 0.00740
+        z_lo = min(-0.0405, z_nut_top + 0.0012)
+        z_hi = -0.0354
+        n_coils = 5 if (z_hi - z_lo) < 0.0105 else 6
+        zs = [z_lo + (z_hi - z_lo) * (i / float(max(1, n_coils - 1))) for i in range(n_coils)]
+        z_mid = 0.5 * (z_nut_top + z_hi)
+        hz_rod = max(0.0040, 0.5 * (z_hi - z_nut_top) + 0.0008)
         lines = [
-            '          <geom name="spring_core" type="cylinder" pos="0 0 -0.04120" size="0.00220 0.00680" '
+            f'          <geom name="spring_core" type="cylinder" pos="0 0 {z_mid:.5f}" size="0.00220 {hz_rod:.5f}" '
             'material="mat_c55_thread_rod" contype="0" conaffinity="0"/>'
         ]
         for i, zv in enumerate(zs):
@@ -966,16 +973,16 @@ def _hex_nut_geoms(nut_style="matte_cyl", nut_to_cup_mm=13.5, end_effector_style
         f'size="0.0015" rgba="0 0 0 0"/>'
     )
     if str(end_effector_style or "legacy") == "c55_real_acrylic":
-        nut_mid_z = nut_bottom_z + 0.00390
-        top_bevel_z = nut_bottom_z + 0.00745
+        nut_mid_z = nut_bottom_z + 0.00370
+        top_bevel_z = nut_bottom_z + 0.00690
         lines = [
-            # Preserve exact collision geom name/footprint while rendering high-fidelity chamfered 6-sided metallic nut
+            # Preserve exact collision geom name/footprint while rendering high-fidelity chamfered 6-sided M8/M10 metallic nut (~14.6 mm AF)
             f'            <geom name="hex_nut" type="cylinder" pos="0 0.00025 {nut_mid_z:.5f}" '
-            'size="0.00580 0.00390" rgba="0 0 0 0" mass="0.025" contype="4" conaffinity="1"/>',
+            'size="0.00740 0.00370" rgba="0 0 0 0" mass="0.025" contype="4" conaffinity="1"/>',
             '            <geom name="hex_nut_vis" type="mesh" mesh="mesh_c55_hex_nut" pos="0 0.00025 0.00000" '
             'material="mat_c55_nut_metal" contype="0" conaffinity="0"/>',
             f'            <geom name="hex_nut_chamfer" type="cylinder" pos="0 0.00025 {top_bevel_z:.5f}" '
-            'size="0.00490 0.00035" material="mat_c55_nut_bevel" contype="0" conaffinity="0"/>',
+            'size="0.00630 0.00035" material="mat_c55_nut_bevel" contype="0" conaffinity="0"/>',
             site_line,
         ]
         return "\n".join(lines)
@@ -1117,8 +1124,8 @@ def build_mjcf(cfg=None):
     wall_x = float(wall_cfg.get("x_m", 1.35))
     extended_floor = (ee_style == "c55_real_acrylic") or (wall_x >= 2.4)
     if fl_tex == "wood" and ee_style == "c55_real_acrylic":
-        tex_repeat = "5 5"
-        floor_tex_xml = f'<texture name="floor_tex" type="2d" builtin="flat" rgb1="{_fmt(fl_rgb1)}" width="512" height="512"/>'
+        tex_repeat = "8 8"
+        floor_tex_xml = f'<texture name="floor_tex" type="2d" builtin="flat" rgb1="{_fmt(fl_rgb1)}" width="1024" height="1024"/>'
     elif fl_tex == "wood":
         tex_repeat = "60 12"
         floor_tex_xml = f'<texture name="floor_tex" type="2d" builtin="checker" rgb1="{_fmt(fl_rgb1)}" rgb2="{_fmt(fl_rgb2)}" width="512" height="512"/>'
@@ -1201,19 +1208,20 @@ def build_mjcf(cfg=None):
             refl = round(float(b["reflectance"]), 3) if b.get("reflectance") is not None else 0.02
 
         tex_name = f"tex_{bname}"
+        blk_tex_dim = 128 if ee_style == "c55_real_acrylic" else 64
         block_assets.append(
-            f'    <texture name="{tex_name}" type="2d" builtin="flat" rgb1="{_fmt(b_rgb)}" width="64" height="64"/>\n'
+            f'    <texture name="{tex_name}" type="2d" builtin="flat" rgb1="{_fmt(b_rgb)}" width="{blk_tex_dim}" height="{blk_tex_dim}"/>\n'
             f'    <material name="{mat_name}" texture="{tex_name}" texuniform="true" texrepeat="16 16" specular="{spec}" shininess="{shin}" reflectance="{refl}"/>'
         )
         varnish_cap_xml = ""
         if finish == "glossy_varnish":
-            # Thin visual-only Fresnel clear-coat polyurethane top sheen (reproduces real trial19 broad overhead varnish glare on top face without muddying saturated side faces)
+            # Thin visual-only Fresnel clear-coat polyurethane top sheen (controlled satin-varnish glare without chalky pastel washout)
             luma_b = 0.299 * b_rgb[0] + 0.587 * b_rgb[1] + 0.114 * b_rgb[2]
-            coat_alpha = round(min(0.38, max(0.14, 0.12 + 0.28 * luma_b)), 3)
+            coat_alpha = round(min(0.24, max(0.06, 0.04 + 0.18 * luma_b)), 3)
             coat_mat = f"mat_{bname}_varnish"
             block_assets.append(
-                f'    <material name="{coat_mat}" rgba="1.00 0.99 0.94 {coat_alpha:.3f}" emission="{round(0.05 + 0.14 * luma_b, 3):.3f}" '
-                f'specular="1.00" shininess="{shin}" reflectance="0.12"/>'
+                f'    <material name="{coat_mat}" rgba="1.00 0.99 0.94 {coat_alpha:.3f}" emission="{round(0.015 + 0.08 * luma_b, 3):.3f}" '
+                f'specular="1.00" shininess="{shin}" reflectance="0.14"/>'
             )
             varnish_cap_xml = (
                 f'\n      <geom name="geom_block_{idx}_varnish" type="box" pos="0 0 {hz + 0.00012:.5f}" '
@@ -1250,7 +1258,7 @@ def build_mjcf(cfg=None):
     blocks_asset_xml = "\n".join(block_assets) + ("\n" + target_assets_xml if target_assets_xml else "")
     blocks_body_xml = "\n".join(block_bodies) + ("\n" + target_bodies_xml if target_bodies_xml else "")
     welds_xml = "\n".join(weld_lines)
-    spring_xml = _spring_coil_geoms(end_effector_style=ee_style)
+    spring_xml = _spring_coil_geoms(end_effector_style=ee_style, nut_to_cup_mm=nut_to_cup_mm)
     standoffs_xml = _brass_standoffs_xml()
     fourbar_xml = _fourbar_linkage_geoms_xml(end_effector_style=ee_style)
     extra_qpos_parts = block_qpos_parts + target_qpos_parts
@@ -1268,7 +1276,7 @@ def build_mjcf(cfg=None):
             '\n    <material name="mat_c55_thread_rod" rgba="0.6200 0.6400 0.6700 1.0" specular="0.90" shininess="0.90"/>'
             '\n    <material name="mat_c55_nut_metal" rgba="0.3800 0.3900 0.4100 1.0" specular="1.00" shininess="0.97" reflectance="0.38"/>'
             '\n    <material name="mat_c55_nut_bevel" rgba="0.8200 0.8400 0.8700 1.0" specular="1.00" shininess="0.99" reflectance="0.52"/>'
-            '\n    <material name="mat_c55_cup" rgba="0.9600 0.9450 0.9200 0.48" emission="0.0" specular="0.22" shininess="0.28"/>'
+            '\n    <material name="mat_c55_cup" rgba="0.9950 0.9900 0.9800 0.90" emission="0.0" specular="0.24" shininess="0.30"/>'
             '\n    <material name="mat_c55_cup_bore" rgba="0.4800 0.4800 0.5000 0.12" emission="0.0" specular="0.08" shininess="0.12"/>'
             '\n    <material name="mat_c55_servo_blue" rgba="0.0950 0.3900 0.8000 1.0" specular="0.72" shininess="0.80" reflectance="0.10"/>'
         )
@@ -1390,7 +1398,7 @@ def build_mjcf(cfg=None):
     <geom name="room_floor" type="plane" pos="0.0 0.0 -0.740" size="8.0 8.0 0.1" material="mat_room_floor"
           contype="0" conaffinity="0"/>
     <geom name="rear_wall" type="box" pos="{wall_x:.3f} 0.0 0.450" size="0.030 2.400 1.200" material="mat_wall"
-          contype="1" conaffinity="1"/>
+          contype="1" conaffinity="1"/>{"" if ee_style != "c55_real_acrylic" else f'\n    <geom name="rear_baseboard" type="box" pos="{wall_x - 0.032:.3f} 0.0 0.022" size="0.008 2.400 0.022" rgba="0.54 0.50 0.46 1.0" contype="0" conaffinity="0"/>'}
 
     <body name="car_base" pos="0 0 0">
       <inertial pos="0.005 0.0 0.068" mass="2.5" diaginertia="0.020 0.020 0.032"/>
@@ -1446,17 +1454,17 @@ def build_mjcf(cfg=None):
             material="mat_cad_black" group="3" contype="0" conaffinity="0"/>
 
       <!-- Visible Front-Mounted Upright U-Bracket + Dynamically Pitched USB Camera (group 3 hidden from robot_cam) -->
-      <geom name="cam_bracket_foot" type="box" pos="0.07400 0.00000 0.13900" size="0.01100 0.02250 0.00180"
+      <geom name="cam_bracket_foot" type="box" pos="{"0.08490 0.00000 0.13800" if ee_style == "c55_real_acrylic" else "0.07400 0.00000 0.13900"}" size="0.01100 0.02250 0.00180"
             material="mat_anodized" group="3" contype="0" conaffinity="0"/>
-      <geom name="cam_bracket_ear_l" type="box" pos="0.07500 0.02050 0.15100" size="0.00650 0.00200 0.01250"
+      <geom name="cam_bracket_ear_l" type="box" pos="{"0.08590 0.02050 0.14750" if ee_style == "c55_real_acrylic" else "0.07500 0.02050 0.15100"}" size="{"0.00650 0.00200 0.01050" if ee_style == "c55_real_acrylic" else "0.00650 0.00200 0.01250"}"
             material="mat_anodized" group="3" contype="0" conaffinity="0"/>
-      <geom name="cam_bracket_ear_r" type="box" pos="0.07500 -0.02050 0.15100" size="0.00650 0.00200 0.01250"
+      <geom name="cam_bracket_ear_r" type="box" pos="{"0.08590 -0.02050 0.14750" if ee_style == "c55_real_acrylic" else "0.07500 -0.02050 0.15100"}" size="{"0.00650 0.00200 0.01050" if ee_style == "c55_real_acrylic" else "0.00650 0.00200 0.01250"}"
             material="mat_anodized" group="3" contype="0" conaffinity="0"/>
-      <geom name="cam_pivot_screw_l" type="cylinder" pos="0.07500 0.02300 0.15850" euler="1.5708 0 0"
+      <geom name="cam_pivot_screw_l" type="cylinder" pos="{"0.08590 0.02300 0.15500" if ee_style == "c55_real_acrylic" else "0.07500 0.02300 0.15850"}" euler="1.5708 0 0"
             size="0.00280 0.00150" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>
-      <geom name="cam_pivot_screw_r" type="cylinder" pos="0.07500 -0.02300 0.15850" euler="1.5708 0 0"
+      <geom name="cam_pivot_screw_r" type="cylinder" pos="{"0.08590 -0.02300 0.15500" if ee_style == "c55_real_acrylic" else "0.07500 -0.02300 0.15850"}" euler="1.5708 0 0"
             size="0.00280 0.00150" material="mat_bolt_silver" group="3" contype="0" conaffinity="0"/>
-      <body name="cam_head" pos="{_fmt(CAM_VISUAL_POS)}" euler="0 {th:.5f} 0">
+      <body name="cam_head" pos="{_fmt(C55_CAM_POS_LOCAL if ee_style == 'c55_real_acrylic' else CAM_VISUAL_POS)}" euler="0 {th:.5f} 0">
         <geom name="cam_housing" type="box" pos="0.00000 0.00000 0.00000" size="0.00700 0.01700 0.01700"
               material="mat_cam_body" group="3" contype="0" conaffinity="0"/>
         <geom name="cam_bezel" type="box" pos="0.00680 0.00000 0.00000" size="0.00060 0.01500 0.01500"
