@@ -1457,6 +1457,47 @@ class C55DigitalTwinTests(unittest.TestCase):
         self.assertGreater(dx_lo_r, dx_lo_l + 2.5, f"right -Y should have stronger low-Z forward than left +Y: {dx_lo_r:.2f} vs {dx_lo_l:.2f}")
         self.assertGreater(dz_lo_r, dz_lo_l + 0.8, f"right -Y should have stronger low-Z compress than left +Y: {dz_lo_r:.2f} vs {dz_lo_l:.2f}")
 
+        # 2b. Zero global sy_ratio stretch under full real_stress polar warp + sag + low-Z on --high-pitch grid (Z=40 & Z=5)
+        _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {
+                "seed": 2026,
+                "empty_table": True,
+                "realism_tier": "real_stress",
+                "camera_pitch_deg": 30.3,
+                "arm_xy_jitter_mm": 0.0,
+                "arm_z_jitter_mm": 0.0,
+                "arm_deadband_mm": 0.0,
+                "post_pump_drop_first_move": False,
+            },
+        )
+        _http_post_json(
+            self.base_url,
+            "/api/scene/config",
+            {"noise": {"arm_y_backlash_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}},
+        )
+
+        def _world_xy_mm(xyz):
+            _, r = _http_post_json(
+                self.base_url,
+                "/api/shadow/step",
+                {"cmd_type": "arm", "payload": {"x": xyz[0], "y": xyz[1], "z": xyz[2]}, "wait_settle": True},
+            )
+            p = model_builder.arm_cmd_to_local_m(r["sim_pose_xyz"], arm_scale=asc)
+            return p[0] * 1000.0, p[1] * 1000.0
+
+        for z_chk in (40.0, 5.0):
+            x0, _ = _world_xy_mm([230.0, 0.0, z_chk])
+            x1, _ = _world_xy_mm([295.0, 0.0, z_chk])
+            _, ym = _world_xy_mm([250.0, -24.0, z_chk])
+            _, yp = _world_xy_mm([250.0, 24.0, z_chk])
+            sx_eff = (x1 - x0) / 65.0
+            sy_eff = (yp - ym) / 48.0
+            sy_ratio_eff = sy_eff / max(1e-6, sx_eff)
+            self.assertGreaterEqual(sy_ratio_eff, 1.55, f"Z={z_chk} effective sy_ratio too low: {sy_ratio_eff:.4f}")
+            self.assertLessEqual(sy_ratio_eff, 1.80, f"Z={z_chk} effective sy_ratio stretched past 1.80: {sy_ratio_eff:.4f}")
+
         # Verify cube_30 at (230, -51) in c55_trial20_replay (retest) is physically liftable at Z=-20 under full real_stress v2 warp
         _http_post_json(
             self.base_url,
@@ -1546,13 +1587,21 @@ class C55DigitalTwinTests(unittest.TestCase):
                 self.assertEqual(cfg_r["blocks"][0]["name"], tb_name)
                 self.assertEqual(meta_r["target_block_name"], tb_name)
                 self.assertEqual(meta_r["layout"]["blue_right"]["arm_xy_cmd"], exp_blue_xy)
-                # Verify pairwise physical non-overlap of the 3 blocks
+                self.assertEqual(meta_r["layout"]["green_left"]["arm_xy_cmd"], [230.0, 57.0])
+                self.assertAlmostEqual(meta_r["layout"]["green_left"]["yaw_deg"], 34.0, places=3)
+                # Verify pairwise physical non-overlap of the 3 blocks and comfortable green-pink separation
                 blks = cfg_r["blocks"]
+                by_nm = {b["name"]: b for b in blks}
+                gp_mm = math.hypot(
+                    by_nm["green_left"]["pos_m"][0] - by_nm["pink_center"]["pos_m"][0],
+                    by_nm["green_left"]["pos_m"][1] - by_nm["pink_center"]["pos_m"][1],
+                ) * 1000.0
+                self.assertGreaterEqual(gp_mm, 47.0, f"green_left too close to pink_center: {gp_mm:.2f}mm")
                 for i in range(3):
                     for j in range(i + 1, 3):
                         dx_mm = (blks[i]["pos_m"][0] - blks[j]["pos_m"][0]) * 1000.0
                         dy_mm = (blks[i]["pos_m"][1] - blks[j]["pos_m"][1]) * 1000.0
-                        self.assertGreater(math.hypot(dx_mm, dy_mm), 41.0, f"trial20 overlap between {blks[i]['name']} and {blks[j]['name']}")
+                        self.assertGreater(math.hypot(dx_mm, dy_mm), 47.0, f"trial20 overlap between {blks[i]['name']} and {blks[j]['name']}")
         # Verify HTTP target_block switching reflects in /api/eval/c55_pick_truth
         _http_post_json(self.base_url, "/api/scene/c55_random_pick", {"preset": "c55_trial20_replay", "target_block": "green", "variant": "trial20"})
         _, tr_g = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")

@@ -2486,29 +2486,36 @@ class SimEngine:
         if abs(warp_mm) > 1e-6:
             yn = _clamp(y_cmd / 50.0, -1.8, 1.8)
             xn = _clamp((x_cmd - 250.0) / 50.0, -1.5, 1.5)
-            zn = _clamp((z_cmd - 30.0) / 30.0, -2.0, 2.0)
             asym = float(ctx.get("warp_asym_sign", 1.0))
             yn2 = yn * yn
-            # Polar arc inward pull + coupled Z droop + waist-gear lateral nonlinearity, L/R asymmetry & mild XZ pitch curvature
-            dx_mm += -0.82 * warp_mm * yn2 * (1.0 + 0.25 * max(-0.4, xn))
+            # Zero at sweet spot (x=250) and balanced across x=230..280/295 => zero net sx/sy_ratio bias
+            x_bow = (xn - 0.20) ** 2 - 0.04
+            # Real polar waist-turntable & 4-bar nonlinearity (strictly monotonic in Y everywhere up to |Y|=85):
+            # - Pure polar inward arc (-Y^2) + zero-slope X bow (no linear sx/sy_ratio bias)
+            # - Bounded saturating polar inward Y compression (-Y^3/(1+0.35*Y^2)) + even L/R asymmetry (zero global sy_ratio inflation)
+            # - Lateral waist droop (-Y^2) + zero-slope 4-bar X-Z bow (no pitch/sz_ratio corruption)
+            dx_mm += -0.86 * warp_mm * yn2 + 0.50 * warp_mm * x_bow
             dy_mm += warp_mm * (
-                0.58 * math.sin(1.25 * yn) * abs(yn)
-                + 0.34 * asym * yn2 * (0.65 + 0.45 * xn)
+                -0.28 * yn * yn2 / (1.0 + 0.35 * yn2)
+                + 0.38 * asym * yn2 * (0.75 + 0.25 * xn)
+                + 0.18 * asym * x_bow
             )
-            dz_mm += -0.34 * warp_mm * yn2 + 0.18 * warp_mm * xn * zn
+            dz_mm += -0.28 * warp_mm * yn2 + 0.50 * warp_mm * x_bow
         if abs(sag_mm) > 1e-6:
             u_ext = max(0.0, (x_cmd - 220.0) / 100.0)
             z_fac = 1.0 + 0.15 * _clamp((30.0 - z_cmd) / 50.0, -0.3, 1.0)
             sag_cur = sag_mm * (u_ext ** 1.6) * z_fac
             dz_mm += -sag_cur
-            dx_mm += -0.22 * sag_cur
-        if (abs(low_z_fwd_mm) > 1e-6 or abs(low_z_comp_mm) > 1e-6) and z_cmd < 15.0:
-            # Low-Z (Z < 15) 4-bar stroke compression & forward extension creep (stronger on right -Y side, matching real c55 trial20)
-            z_low = _clamp((15.0 - z_cmd) / 35.0, 0.0, 1.2)
-            z_pow = z_low ** 1.35
+            dx_mm += -0.06 * sag_cur
+        if (abs(low_z_fwd_mm) > 1e-6 or abs(low_z_comp_mm) > 1e-6) and z_cmd < 4.5:
+            # Low-Z (Z < 4.5) 4-bar stroke compression & forward extension creep (stronger on right -Y side,
+            # strictly inactive on --high-pitch calibration z_lo=5 while Z=-18..-20 reproduces real trial20
+            # -15..-28px upward/forward extrapolation bias without harsh Z=-16->-20 kickback)
+            z_low = _clamp((4.5 - z_cmd) / 24.5, 0.0, 1.2)
+            z_pow = z_low ** 1.05
             y_right_bias = _clamp(-y_cmd / 55.0, -1.0, 1.2)
-            fwd_lat_scale = 1.0 + 0.95 * max(0.0, y_right_bias) - 0.15 * max(0.0, -y_right_bias)
-            comp_lat_scale = 0.90 + 0.42 * max(0.0, y_right_bias)
+            fwd_lat_scale = 1.0 + 0.50 * max(0.0, y_right_bias) - 0.15 * max(0.0, -y_right_bias)
+            comp_lat_scale = 0.90 + 0.50 * max(0.0, y_right_bias)
             if abs(low_z_fwd_mm) > 1e-6:
                 dx_mm += low_z_fwd_mm * z_pow * fwd_lat_scale
             if abs(low_z_comp_mm) > 1e-6:
