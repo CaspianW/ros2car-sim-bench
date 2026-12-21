@@ -3969,6 +3969,21 @@ class SimEngine:
             wb_arr = np.array([float(wb_raw[0]), float(wb_raw[1]), float(wb_raw[2])], dtype=np.float32)
             if np.any(np.abs(wb_arr - 1.0) > 1e-4):
                 wb_gains = wb_arr
+        ccm_raw = noise_cfg.get("usb_cam_ccm")
+        ccm_mat = None
+        if isinstance(ccm_raw, (list, tuple)):
+            try:
+                ccm_arr = np.asarray(ccm_raw, dtype=np.float32).reshape(3, 3)
+                if np.any(np.abs(ccm_arr - np.eye(3, dtype=np.float32)) > 1e-4):
+                    ccm_mat = ccm_arr
+            except Exception:
+                ccm_mat = None
+        bl_raw = noise_cfg.get("usb_cam_black_lift_rgb")
+        black_lift = None
+        if isinstance(bl_raw, (list, tuple)) and len(bl_raw) == 3:
+            bl_arr = np.array([float(bl_raw[0]), float(bl_raw[1]), float(bl_raw[2])], dtype=np.float32)
+            if np.any(np.abs(bl_arr) > 1e-4):
+                black_lift = bl_arr
 
         dist_maps_wide = ctx.get("dist_maps_wide")
         dist_maps = ctx.get("dist_maps")
@@ -4013,6 +4028,8 @@ class SimEngine:
             or abs(s_curve) > 1e-4
             or abs(saturation - 1.0) > 1e-4
             or wb_gains is not None
+            or ccm_mat is not None
+            or black_lift is not None
             or lens_blur_sigma > 1e-4
             or near_defocus_sigma > 1e-4
             or usb_luma_noise > 1e-4
@@ -4054,8 +4071,8 @@ class SimEngine:
                 rl = max(12.0, 0.299 * rr + 0.587 * rg + 0.114 * rb)
                 cr_ref, cb_ref = rr / rl, rb / rl
                 cr_cur, cb_cur = mr / cur_luma, mb / cur_luma
-                dr = _clamp((cr_ref / max(0.25, cr_cur) - 1.0) * 1.4 - 0.24 * (ae_gain - 1.0), -0.14, 0.14)
-                db = _clamp((cb_ref / max(0.25, cb_cur) - 1.0) * 1.4 + 0.26 * (ae_gain - 1.0), -0.14, 0.14)
+                dr = _clamp((cr_ref / max(0.25, cr_cur) - 1.0) * 1.4 - 0.52 * (ae_gain - 1.0), -0.18, 0.18)
+                db = _clamp((cb_ref / max(0.25, cb_cur) - 1.0) * 1.4 + 0.54 * (ae_gain - 1.0), -0.18, 0.18)
                 g_r = 1.0 + dyn_awb_str * dr
                 g_b = 1.0 + dyn_awb_str * db
                 g_norm = max(0.5, 0.299 * g_r + 0.587 + 0.114 * g_b)
@@ -4071,6 +4088,9 @@ class SimEngine:
             # Simulates factory usb_cam V4L2 brightness=+50 lift & highlight washout on sunlit targets
             gain_b = 1.0 + 0.0042 * brightness_bias
             out = out * gain_b + 0.92 * brightness_bias
+        if ccm_mat is not None:
+            # 3x3 USB camera sensor Color Correction Matrix (FPV robot_cam only)
+            out = np.clip(out @ ccm_mat.T, 0.0, 255.0)
 
         if abs(gamma - 1.0) > 1e-4 or abs(contrast - 1.0) > 1e-4 or abs(s_curve) > 1e-4:
             # Cached 256-entry 1D tone LUT (~0.25 ms vs ~25 ms per-pixel exp/pow!)
@@ -4094,6 +4114,9 @@ class SimEngine:
                 ctx["_usb_tone_key"] = tone_key
                 ctx["_usb_tone_lut"] = lut
             out = lut[np.clip(np.rint(out), 0.0, 255.0).astype(np.uint8)]
+        if black_lift is not None:
+            # USB camera sensor dark-level pedestal lift (FPV robot_cam only)
+            out = np.clip(out + black_lift[None, None, :], 0.0, 255.0)
 
         if abs(saturation - 1.0) > 1e-4:
             luma = (

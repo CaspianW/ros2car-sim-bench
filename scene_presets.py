@@ -238,11 +238,13 @@ C55_ARM_SCALE_TRIAL15 = {
     "z_max_cmd": 140.0,
 }
 
+C55_TRUE_COLORS = ("#d31e26", "#009e77", "#007ee1", "#d6b037")
+
 C55_BLOCK_POOL = {
     "cube_30": {
         "block_type": "cube_30",
         "size_mm": [30.0, 30.0, 30.0],
-        "colors": ("#e84a4c", "#30b96e", "#3286f0", "#f2bc38", "#ee8b34", "#8e5ee6"),
+        "colors": C55_TRUE_COLORS,
         "is_ultra_short": False,
         "mass": 0.035,
         "stress_mass": 0.025,
@@ -251,7 +253,7 @@ C55_BLOCK_POOL = {
     "cube_40": {
         "block_type": "cube_40",
         "size_mm": [40.0, 40.0, 40.0],
-        "colors": ("#e84a4c", "#30b96e", "#3286f0", "#f2bc38"),
+        "colors": C55_TRUE_COLORS,
         "is_ultra_short": False,
         "mass": 0.060,
         "roughness": 0.56,
@@ -259,7 +261,7 @@ C55_BLOCK_POOL = {
     "cube_50": {
         "block_type": "cube_50",
         "size_mm": [50.0, 50.0, 50.0],
-        "colors": ("#e84a4c", "#30b96e", "#3286f0", "#f2bc38"),
+        "colors": C55_TRUE_COLORS,
         "is_ultra_short": False,
         "mass": 0.095,
         "roughness": 0.58,
@@ -267,7 +269,7 @@ C55_BLOCK_POOL = {
     "flat_40x40x20": {
         "block_type": "flat_40x40x20",
         "size_mm": [40.0, 40.0, 20.0],
-        "colors": ("#4abbe8", "#3286f0", "#f2bc38", "#ee8b34"),
+        "colors": C55_TRUE_COLORS,
         "is_ultra_short": True,
         "mass": 0.042,
         "roughness": 0.52,
@@ -275,24 +277,28 @@ C55_BLOCK_POOL = {
 }
 
 C55_COLOR_NAMES = {
-    "red": "#e84a4c",
-    "pink": "#f75d68",
-    "green": "#30b96e",
-    "blue": "#3286f0",
-    "yellow": "#f2bc38",
-    "orange": "#ee8b34",
-    "cyan": "#4abbe8",
-    "purple": "#8e5ee6",
+    "red": "#d31e26",
+    "green": "#009e77",
+    "blue": "#007ee1",
+    "yellow": "#d6b037",
 }
+
+C55_USB_CAM_CCM = [
+    [0.9550, 0.2350, 0.0820],
+    [0.1420, 0.7780, 0.1900],
+    [0.2180, -0.1580, 1.0350],
+]
 
 C55_ISP_PROFILES = {
     "c55_warm_wood_night": {
-        "usb_cam_brightness_bias": 3.0,
-        "usb_cam_gamma": 1.10,
-        "usb_cam_contrast": 1.05,
-        "usb_cam_s_curve": 0.50,
-        "usb_cam_saturation": 1.12,
-        "usb_cam_wb_gains": [1.02, 1.00, 0.99],
+        "usb_cam_brightness_bias": 0.0,
+        "usb_cam_gamma": 1.19,
+        "usb_cam_contrast": 1.00,
+        "usb_cam_s_curve": 0.42,
+        "usb_cam_saturation": 1.00,
+        "usb_cam_wb_gains": [1.00, 1.00, 1.00],
+        "usb_cam_ccm": copy.deepcopy(C55_USB_CAM_CCM),
+        "usb_cam_black_lift_rgb": [22.0, 10.0, 10.0],
         "usb_cam_lens_blur_sigma": 0.08,
         "usb_cam_near_defocus_sigma": 1.55,
         "usb_cam_sensor_noise_std": 3.2,
@@ -300,12 +306,14 @@ C55_ISP_PROFILES = {
         "usb_cam_jpeg_quality": 0,
     },
     "c55_bright_daylight_wood": {
-        "usb_cam_brightness_bias": 3.5,
-        "usb_cam_gamma": 1.06,
-        "usb_cam_contrast": 1.04,
-        "usb_cam_s_curve": 0.50,
-        "usb_cam_saturation": 1.10,
-        "usb_cam_wb_gains": [1.02, 1.00, 0.98],
+        "usb_cam_brightness_bias": 0.0,
+        "usb_cam_gamma": 1.10,
+        "usb_cam_contrast": 1.00,
+        "usb_cam_s_curve": 0.40,
+        "usb_cam_saturation": 1.00,
+        "usb_cam_wb_gains": [1.00, 1.00, 1.00],
+        "usb_cam_ccm": copy.deepcopy(C55_USB_CAM_CCM),
+        "usb_cam_black_lift_rgb": [20.0, 10.0, 10.0],
         "usb_cam_lens_blur_sigma": 0.30,
         "usb_cam_near_defocus_sigma": 1.45,
         "usb_cam_sensor_noise_std": 2.6,
@@ -313,12 +321,14 @@ C55_ISP_PROFILES = {
         "usb_cam_jpeg_quality": 0,
     },
     "c55_dim_wood": {
-        "usb_cam_brightness_bias": -1.0,
-        "usb_cam_gamma": 1.06,
-        "usb_cam_contrast": 1.05,
-        "usb_cam_s_curve": 0.50,
-        "usb_cam_saturation": 1.10,
-        "usb_cam_wb_gains": [1.03, 0.99, 0.97],
+        "usb_cam_brightness_bias": -2.0,
+        "usb_cam_gamma": 1.12,
+        "usb_cam_contrast": 1.00,
+        "usb_cam_s_curve": 0.40,
+        "usb_cam_saturation": 1.00,
+        "usb_cam_wb_gains": [1.00, 1.00, 1.00],
+        "usb_cam_ccm": copy.deepcopy(C55_USB_CAM_CCM),
+        "usb_cam_black_lift_rgb": [18.0, 9.0, 10.0],
         "usb_cam_lens_blur_sigma": 0.34,
         "usb_cam_near_defocus_sigma": 1.55,
         "usb_cam_sensor_noise_std": 3.8,
@@ -1041,7 +1051,7 @@ PRESETS = {
         "camera_roll_deg": 0.15,
         "camera_offset_mm": list(C55_FIXED_CAM_OFFSET_MM),
         "camera_intrinsics": copy.deepcopy(C55_CAMERA_INTRINSICS),
-        "floor": {"color": "#ce9f74", "texture": "wood", "reflectance": 0.05, "specular": 0.14},
+        "floor": {"color": "#8e7b65", "texture": "wood", "reflectance": 0.05, "specular": 0.14},
         "wall": {"color": "#c2b8aa", "x_m": 1.68},
         "lighting": {"preset": "c55_warm_wood_night", **LIGHTING_PRESETS["c55_warm_wood_night"]},
         "car": {
@@ -1078,7 +1088,7 @@ PRESETS = {
         "camera_roll_deg": -0.08,
         "camera_offset_mm": list(C55_FIXED_CAM_OFFSET_MM),
         "camera_intrinsics": copy.deepcopy(C55_CAMERA_INTRINSICS),
-        "floor": {"color": "#d0a376", "texture": "wood", "reflectance": 0.06, "specular": 0.14},
+        "floor": {"color": "#9f8c75", "texture": "wood", "reflectance": 0.06, "specular": 0.14},
         "wall": {"color": "#cfc6b9", "x_m": 2.80},
         "lighting": {"preset": "c55_bright_daylight_wood", **LIGHTING_PRESETS["c55_bright_daylight_wood"]},
         "car": {
@@ -1601,6 +1611,25 @@ def normalize_scene_config(cfg=None, base=None):
                 out["noise"].pop("usb_cam_wb_gains", None)
             elif isinstance(wbg, (list, tuple)) and len(wbg) == 3:
                 out["noise"]["usb_cam_wb_gains"] = [round(_clamp(v, 0.5, 1.8), 3) for v in wbg]
+        if "usb_cam_ccm" in nz:
+            ccm_in = nz["usb_cam_ccm"]
+            if ccm_in is None:
+                out["noise"].pop("usb_cam_ccm", None)
+            elif isinstance(ccm_in, (list, tuple)):
+                if len(ccm_in) == 3 and all(isinstance(r, (list, tuple)) and len(r) == 3 for r in ccm_in):
+                    out["noise"]["usb_cam_ccm"] = [
+                        [round(_clamp(v, -2.0, 2.5), 4) for v in row] for row in ccm_in
+                    ]
+                elif len(ccm_in) == 9:
+                    out["noise"]["usb_cam_ccm"] = [
+                        [round(_clamp(ccm_in[r * 3 + c], -2.0, 2.5), 4) for c in range(3)] for r in range(3)
+                    ]
+        if "usb_cam_black_lift_rgb" in nz:
+            bl_in = nz["usb_cam_black_lift_rgb"]
+            if bl_in is None:
+                out["noise"].pop("usb_cam_black_lift_rgb", None)
+            elif isinstance(bl_in, (list, tuple)) and len(bl_in) == 3:
+                out["noise"]["usb_cam_black_lift_rgb"] = [round(_clamp(v, -64.0, 80.0), 2) for v in bl_in]
     for k, v in ZERO_NOISE.items():
         out["noise"].setdefault(k, v)
 
@@ -2174,13 +2203,15 @@ def build_c55_trial20_replay_config(params=None):
     target_map = {
         "green": "green_left",
         "green_left": "green_left",
+        "red": "pink_center",
+        "red_center": "pink_center",
         "pink": "pink_center",
         "pink_center": "pink_center",
         "blue": "blue_right",
         "blue_right": "blue_right",
     }
     if target_key not in target_map:
-        raise ValueError(f"unknown target_block '{target_key}'; expected 'green', 'pink', or 'blue'")
+        raise ValueError(f"unknown target_block '{target_key}'; expected 'green', 'red'/'pink', or 'blue'")
     target_name = target_map[target_key]
 
     base_params = {
@@ -2230,7 +2261,7 @@ def build_c55_trial20_replay_config(params=None):
             "size_mm": [30.0, 30.0, 30.0],
             "arm_xy": (228.0, 54.0),
             "yaw_deg": 44.0,
-            "color": "#30b96e",
+            "color": "#009e77",
             "mass": 0.025 if is_stress else 0.035,
             "roughness": 0.54,
             "is_ultra_short": False,
@@ -2241,7 +2272,7 @@ def build_c55_trial20_replay_config(params=None):
             "size_mm": [40.0, 40.0, 20.0],
             "arm_xy": (254.0, 6.0),
             "yaw_deg": 0.0,
-            "color": "#f75d68",
+            "color": "#d31e26",
             "mass": 0.036 if is_stress else 0.042,
             "roughness": 0.50,
             "is_ultra_short": True,
@@ -2252,7 +2283,7 @@ def build_c55_trial20_replay_config(params=None):
             "size_mm": [30.0, 30.0, 30.0],
             "arm_xy": blue_xy,
             "yaw_deg": 8.0,
-            "color": "#3286f0",
+            "color": "#007ee1",
             "mass": 0.025 if is_stress else 0.035,
             "roughness": 0.54,
             "is_ultra_short": False,
@@ -2324,8 +2355,8 @@ def build_c55_yellow50_green30_config(params=None):
     Supports:
       - `camera_pitch_deg` (or `pitch_deg`): default 31.3 deg (inclinometer 58.7 deg -> 90 - 58.7 = 31.3 deg)
       - `yellow_dist_mm`: horizontal distance from camera optical center X_cam=85.9mm (default 105.0 mm)
-      - `dist_mode`: `"center"` (default: yellow center at X_cam + 105mm = 190.9mm, front face at 80mm, bottom crops cleanly at v=480)
-                     or `"front_edge"` (yellow front face at X_cam + 105mm -> center at X_cam + 130mm = 215.9mm)
+      - `dist_mode`: `"front_edge"` (default: yellow front face at X_cam + 105mm = 190.9mm -> center at X_cam + 130mm = 215.9mm)
+                     or `"center"` (yellow center at X_cam + 105mm = 190.9mm)
       - `green_side`: `"right"` (default, -Y) or `"left"` (+Y)
       - `green_align`: `"front_flush"` (default: 30mm green front face coplanar with 50mm yellow front face -> green_cx = yellow_cx - 10mm)
                        or `"center"` (green center aligned in X with yellow center)
@@ -2342,7 +2373,7 @@ def build_c55_yellow50_green30_config(params=None):
     if realism_tier not in C55_REALISM_TIERS:
         raise ValueError(f"unknown realism_tier '{realism_tier}'; expected one of {C55_REALISM_TIERS}")
 
-    dist_mode = str(p.get("dist_mode") or "center").strip().lower()
+    dist_mode = str(p.get("dist_mode") or "front_edge").strip().lower()
     if dist_mode not in ("front_edge", "center"):
         raise ValueError(f"unknown dist_mode '{dist_mode}'; expected 'front_edge' or 'center'")
     yellow_dist_mm = float(p.get("yellow_dist_mm", 105.0))
@@ -2411,8 +2442,8 @@ def build_c55_yellow50_green30_config(params=None):
 
     blocks_out = []
     for nm, sz_mm, cx_mm, cy_mm, yw_deg, col, mass_v in (
-        ("yellow_50", [50.0, 50.0, 50.0], yellow_cx_mm, yellow_cy_mm, yellow_yaw_deg, "#f2bc38", 0.095),
-        ("green_30", [30.0, 30.0, 30.0], green_cx_mm, green_cy_mm, green_yaw_deg, "#30b96e", 0.025 if is_stress else 0.035),
+        ("yellow_50", [50.0, 50.0, 50.0], yellow_cx_mm, yellow_cy_mm, yellow_yaw_deg, "#d6b037", 0.095),
+        ("green_30", [30.0, 30.0, 30.0], green_cx_mm, green_cy_mm, green_yaw_deg, "#009e77", 0.025 if is_stress else 0.035),
     ):
         blk = {
             "name": nm,
@@ -2453,7 +2484,7 @@ def build_c55_yellow50_green30_config(params=None):
         "is_ultra_short": False,
         "spawn_world_xy_m": list(blocks_out[0]["pos_m"]),
         "block_size_mm": [50.0, 50.0, 50.0],
-        "block_color": "#f2bc38",
+        "block_color": "#d6b037",
         "distractor_count": 1,
         "include_bowl": False,
     })
@@ -2528,13 +2559,13 @@ def build_c55_random_pick_config(params=None):
         cfg["lighting"] = {"preset": lp_name, **copy.deepcopy(LIGHTING_PRESETS[lp_name])}
 
     if lp_name == "c55_bright_daylight_wood":
-        cfg["floor"] = {"color": "#d0a376", "texture": "wood", "reflectance": 0.0, "specular": 0.08}
+        cfg["floor"] = {"color": "#9f8c75", "texture": "wood", "reflectance": 0.0, "specular": 0.08}
         isp_prof = copy.deepcopy(C55_ISP_PROFILES["c55_bright_daylight_wood"])
     elif lp_name == "c55_dim_wood":
-        cfg["floor"] = {"color": "#a97d54", "texture": "wood", "reflectance": 0.0, "specular": 0.06}
+        cfg["floor"] = {"color": "#7c6a56", "texture": "wood", "reflectance": 0.0, "specular": 0.06}
         isp_prof = copy.deepcopy(C55_ISP_PROFILES["c55_dim_wood"])
     else:
-        cfg["floor"] = {"color": "#ce9f74", "texture": "wood", "reflectance": 0.0, "specular": 0.08}
+        cfg["floor"] = {"color": "#8e7b65", "texture": "wood", "reflectance": 0.0, "specular": 0.08}
         isp_prof = copy.deepcopy(C55_ISP_PROFILES["c55_warm_wood_night"])
     default_bias = float(isp_prof.get("usb_cam_brightness_bias", 0.0))
 
@@ -2617,12 +2648,15 @@ def build_c55_random_pick_config(params=None):
                 lt_cur["key_diffuse_scale"] = 0.54
                 lt_cur["side_fill_intensity"] = 0.11
 
-    # Apply matched UVC camera ISP profile (allows explicit caller overrides)
+    # Apply matched UVC camera ISP profile (allows explicit caller overrides including None to disable CCM/black lift)
     for k_isp, v_isp in isp_prof.items():
-        if p.get(k_isp) is not None:
-            cfg["noise"][k_isp] = p[k_isp]
+        if k_isp in p:
+            if p[k_isp] is None:
+                cfg["noise"].pop(k_isp, None)
+            else:
+                cfg["noise"][k_isp] = copy.deepcopy(p[k_isp])
         else:
-            cfg["noise"][k_isp] = v_isp
+            cfg["noise"][k_isp] = copy.deepcopy(v_isp)
     if p.get("usb_cam_brightness_bias") is not None:
         cfg["noise"]["usb_cam_brightness_bias"] = round(_clamp(p["usb_cam_brightness_bias"], -64.0, 64.0), 2)
     else:

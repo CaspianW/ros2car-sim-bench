@@ -1288,7 +1288,7 @@ def build_mjcf(cfg=None):
             '\n    <material name="mat_c55_tube" rgba="0.9650 0.9650 0.9550 0.88" emission="0.16" specular="0.30" shininess="0.38"/>'
             '\n    <material name="mat_spring_steel" rgba="0.8400 0.8650 0.8950 1.0" specular="1.00" shininess="0.97" reflectance="0.36"/>'
             '\n    <material name="mat_c55_thread_rod" rgba="0.6200 0.6400 0.6700 1.0" specular="0.90" shininess="0.90"/>'
-            '\n    <material name="mat_c55_nut_metal" rgba="0.3800 0.3900 0.4100 1.0" specular="1.00" shininess="0.97" reflectance="0.38"/>'
+            '\n    <material name="mat_c55_nut_metal" rgba="0.2200 0.2300 0.2500 1.0" specular="1.00" shininess="0.97" reflectance="0.38"/>'
             '\n    <material name="mat_c55_nut_bevel" rgba="0.8200 0.8400 0.8700 1.0" specular="1.00" shininess="0.99" reflectance="0.52"/>'
             '\n    <material name="mat_c55_cup" rgba="0.9950 0.9900 0.9800 0.90" emission="0.0" specular="0.24" shininess="0.30"/>'
             '\n    <material name="mat_c55_cup_bore" rgba="0.4800 0.4800 0.5000 0.12" emission="0.0" specular="0.08" shininess="0.12"/>'

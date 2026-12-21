@@ -760,6 +760,8 @@ class C55DigitalTwinTests(unittest.TestCase):
                 "usb_cam_s_curve",
                 "usb_cam_saturation",
                 "usb_cam_wb_gains",
+                "usb_cam_ccm",
+                "usb_cam_black_lift_rgb",
                 "usb_cam_lens_blur_sigma",
                 "usb_cam_near_defocus_sigma",
                 "usb_cam_sensor_noise_std",
@@ -778,6 +780,8 @@ class C55DigitalTwinTests(unittest.TestCase):
                         "usb_cam_s_curve": 0.0,
                         "usb_cam_saturation": 1.0,
                         "usb_cam_wb_gains": [1.0, 1.0, 1.0],
+                        "usb_cam_ccm": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                        "usb_cam_black_lift_rgb": [0.0, 0.0, 0.0],
                         "usb_cam_lens_blur_sigma": 0.0,
                         "usb_cam_near_defocus_sigma": 0.0,
                         "usb_cam_sensor_noise_std": 0.0,
@@ -811,6 +815,8 @@ class C55DigitalTwinTests(unittest.TestCase):
                 "usb_cam_s_curve": 0.0,
                 "usb_cam_saturation": 1.0,
                 "usb_cam_wb_gains": [1.0, 1.0, 1.0],
+                "usb_cam_ccm": None,
+                "usb_cam_black_lift_rgb": None,
                 "usb_cam_lens_blur_sigma": 0.0,
                 "usb_cam_near_defocus_sigma": 0.0,
                 "usb_cam_sensor_noise_std": 0.0,
@@ -1664,31 +1670,78 @@ class C55DigitalTwinTests(unittest.TestCase):
             self.assertIn('name="robot_cam" pos="0.08590 0.00000 0.15500"', xml_p)
             self.assertIn('name="robot_cam_wide" pos="0.08590 0.00000 0.15500"', xml_p)
 
-        # 2. Reusable c55_yellow50_green30 preset: default dist_mode="center" & green_align="front_flush", plus optional modes
+        # 2. Reusable c55_yellow50_green30 preset: default dist_mode="front_edge" (105mm->center 130mm) & green_align="front_flush", plus optional modes
         self.assertIn("c55_yellow50_green30", scene_presets.PRESETS)
         cfg_def, meta_def = scene_presets.build_c55_yellow50_green30_config()
         self.assertEqual(cfg_def["targets"], [])
         self.assertEqual(len(cfg_def["blocks"]), 2)
         self.assertAlmostEqual(cfg_def["camera_pitch_deg"], 31.3, places=2)
-        self.assertEqual(meta_def["dist_mode"], "center")
+        self.assertEqual(meta_def["dist_mode"], "front_edge")
         self.assertEqual(meta_def["green_align"], "front_flush")
-        self.assertAlmostEqual(meta_def["yellow_center_dist_from_cam_mm"], 105.0, places=1)
-        self.assertAlmostEqual(meta_def["yellow_front_edge_dist_from_cam_mm"], 80.0, places=1)
+        self.assertAlmostEqual(meta_def["yellow_front_edge_dist_from_cam_mm"], 105.0, places=1)
+        self.assertAlmostEqual(meta_def["yellow_center_dist_from_cam_mm"], 130.0, places=1)
         y_x_mm = cfg_def["blocks"][0]["pos_m"][0] * 1000.0
         g_x_mm = cfg_def["blocks"][1]["pos_m"][0] * 1000.0
-        self.assertAlmostEqual(y_x_mm, 190.9, places=1)
-        self.assertAlmostEqual(g_x_mm, 180.9, places=1)
+        self.assertAlmostEqual(y_x_mm, 215.9, places=1)
+        self.assertAlmostEqual(g_x_mm, 205.9, places=1)
         # Yellow front face (y_x - 25) and green front face (g_x - 15) must be strictly coplanar
         self.assertAlmostEqual(y_x_mm - 25.0, g_x_mm - 15.0, places=3)
+        # True physical PLA colors (no fake pink)
+        self.assertEqual(cfg_def["blocks"][0]["color"], "#d6b037")
+        self.assertEqual(cfg_def["blocks"][1]["color"], "#009e77")
 
-        cfg_fe, meta_fe = scene_presets.build_c55_yellow50_green30_config(
-            {"dist_mode": "front_edge", "green_align": "center", "yellow_dist_mm": 105.0}
+        cfg_ct, meta_ct = scene_presets.build_c55_yellow50_green30_config(
+            {"dist_mode": "center", "green_align": "center", "yellow_dist_mm": 105.0}
         )
-        self.assertEqual(cfg_fe["targets"], [])
-        self.assertAlmostEqual(meta_fe["yellow_front_edge_dist_from_cam_mm"], 105.0, places=1)
-        self.assertAlmostEqual(meta_fe["yellow_center_dist_from_cam_mm"], 130.0, places=1)
-        self.assertAlmostEqual(cfg_fe["blocks"][0]["pos_m"][0] * 1000.0, 215.9, places=1)
-        self.assertAlmostEqual(cfg_fe["blocks"][1]["pos_m"][0] * 1000.0, 215.9, places=1)
+        self.assertEqual(cfg_ct["targets"], [])
+        self.assertAlmostEqual(meta_ct["yellow_center_dist_from_cam_mm"], 105.0, places=1)
+        self.assertAlmostEqual(meta_ct["yellow_front_edge_dist_from_cam_mm"], 80.0, places=1)
+        self.assertAlmostEqual(cfg_ct["blocks"][0]["pos_m"][0] * 1000.0, 190.9, places=1)
+        self.assertAlmostEqual(cfg_ct["blocks"][1]["pos_m"][0] * 1000.0, 190.9, places=1)
+
+        # 2b. Verify true 4-color pool (no fake pink) + trial20_replay true red albedo with "red"/"pink" aliases + 3rd-person vs 1st-person ISP color isolation
+        expected_4 = {"#d31e26", "#009e77", "#007ee1", "#d6b037"}
+        self.assertEqual(set(scene_presets.C55_COLOR_NAMES.values()), expected_4)
+        for bspec in scene_presets.C55_BLOCK_POOL.values():
+            self.assertEqual(set(bspec["colors"]), expected_4)
+        cfg_t20_red, meta_t20_red = scene_presets.build_c55_trial20_replay_config({"target_block": "red"})
+        cfg_t20_pink, meta_t20_pink = scene_presets.build_c55_trial20_replay_config({"target_block": "pink"})
+        self.assertEqual(meta_t20_red["target_block_name"], "pink_center")
+        self.assertEqual(meta_t20_pink["target_block_name"], "pink_center")
+        self.assertEqual(cfg_t20_red["blocks"][0]["color"], "#d31e26")
+
+        # 1st-person CCM + black_lift_rgb shifts true red (#d31e26) toward rose-pink in FPV while 3rd-person stays untouched true red
+        _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {
+                "seed": 77,
+                "camera_pitch_deg": 31.3,
+                "lighting": "c55_warm_wood_night",
+                "arm_shadow_mode": "realistic",
+                "block_type": "cube_30",
+                "color": "red",
+                "arm_xy_cmd": [255.0, 0.0],
+                "yaw_deg": 0.0,
+                "post_pump_drop_first_move": False,
+            },
+        )
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 160.0, "y": 0.0, "z": 135.0}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/camera/orbit", {"d_azimuth": 0.0, "interactive": False})
+        fp_with_ccm = np.asarray(PILImage.open(io.BytesIO(urllib.request.urlopen(f"{self.base_url}/api/frame.png", timeout=10.0).read())).convert("RGB"), dtype=np.float32)
+        tp_with_ccm = np.asarray(PILImage.open(io.BytesIO(urllib.request.urlopen(f"{self.base_url}/api/view/third.png", timeout=10.0).read())).convert("RGB"), dtype=np.float32)
+        _http_post_json(self.base_url, "/api/scene/config", {"noise": {"usb_cam_ccm": None, "usb_cam_black_lift_rgb": None}})
+        _http_post_json(self.base_url, "/api/camera/orbit", {"d_azimuth": 0.0, "interactive": False})
+        fp_no_ccm = np.asarray(PILImage.open(io.BytesIO(urllib.request.urlopen(f"{self.base_url}/api/frame.png", timeout=10.0).read())).convert("RGB"), dtype=np.float32)
+        tp_no_ccm = np.asarray(PILImage.open(io.BytesIO(urllib.request.urlopen(f"{self.base_url}/api/view/third.png", timeout=10.0).read())).convert("RGB"), dtype=np.float32)
+        # FPV red-block region shifts strongly toward rose-pink (higher B & G channels) under c55 CCM
+        red_roi_ccm = fp_with_ccm[280:400, 260:420]
+        red_roi_raw = fp_no_ccm[280:400, 260:420]
+        rm = (red_roi_raw[:, :, 0] > 180) & (red_roi_raw[:, :, 1] < 80)
+        self.assertGreater(int(rm.sum()), 200)
+        self.assertGreater(float(red_roi_ccm[rm, 2].mean() - red_roi_raw[rm, 2].mean()), 45.0, "c55 CCM did not shift FPV red toward rose-pink")
+        # 3rd-person view must be completely unaffected by FPV-only usb_cam_ccm / usb_cam_black_lift_rgb
+        self.assertLess(float(np.abs(tp_with_ccm - tp_no_ccm).mean()), 0.5, "3rd-person view must remain invariant to FPV USB CCM")
 
         # 3. Full-workspace official XACRO IK closure (zero clamped poses & zero linkage gap across X=[210,325], Y=[-70,70], Z=[-20,140])
         asc = scene_presets.C55_ARM_SCALE_TRIAL15
