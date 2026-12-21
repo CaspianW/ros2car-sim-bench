@@ -1220,11 +1220,13 @@ def build_mjcf(cfg=None):
                 f'size="{max(0.002, hx - 0.0006):.5f} {max(0.002, hy - 0.0006):.5f} 0.00008" '
                 f'material="{coat_mat}" contype="0" conaffinity="0"/>'
             )
+        blk_fric = str(b.get("friction") or "0.95 0.005 0.0001")
+        blk_prio_xml = ' priority="1"' if b.get("friction") is not None else ""
         block_bodies.append(
             f'''    <body name="block_{idx}" pos="{px:.5f} {py:.5f} {pz:.5f}" euler="0 0 {yaw_r:.5f}">
       <freejoint name="j_block_{idx}"/>
       <geom name="geom_block_{idx}" type="box" size="{hx:.5f} {hy:.5f} {hz:.5f}" material="{mat_name}"
-            mass="{float(b.get("mass", 0.08)):.4f}" friction="0.95 0.005 0.0001" condim="4"
+            mass="{float(b.get("mass", 0.08)):.4f}" friction="{blk_fric}"{blk_prio_xml} condim="4"
             solimp="0.95 0.99 0.001" solref="0.004 1"/>{varnish_cap_xml}
     </body>'''
         )
@@ -1272,6 +1274,8 @@ def build_mjcf(cfg=None):
         )
         wrist_visual_xml = _c55_wrist_assembly_xml()
         z_cup_top = -WRIST_DROP_M + float(nut_to_cup_mm) / 1000.0
+        cup_fric = str(car_cfg.get("cup_friction") or "0.02 0.001 0.0001")
+        cup_prio_xml = ' priority="2"' if car_cfg.get("cup_friction") is not None else ""
         cup_visual_xml = (
             '            <!-- Invisible physics colliders identical to legacy + smooth translucent frosted silicone bell cup -->\n'
             '            <geom name="cup_neck" type="cylinder" pos="0 0 -0.05680" size="0.00650 0.00230"\n'
@@ -1279,7 +1283,7 @@ def build_mjcf(cfg=None):
             '            <geom name="cup_bellows" type="cylinder" pos="0 0 -0.06130" size="0.00900 0.00230"\n'
             '                  rgba="0 0 0 0" mass="0.01" contype="4" conaffinity="1"/>\n'
             f'            <geom name="cup_mouth" type="cylinder" pos="0 0 -0.06575" size="{cup_mouth_r_m:.5f} 0.00225"\n'
-            '                  rgba="0 0 0 0" mass="0.02" friction="0.02 0.001 0.0001" condim="4"\n'
+            f'                  rgba="0 0 0 0" mass="0.02" friction="{cup_fric}"{cup_prio_xml} condim="4"\n'
             '                  contype="4" conaffinity="1" solimp="0.95 0.99 0.001" solref="0.01 1"/>\n'
             f'            <geom name="cup_bore_vis" type="cylinder" pos="0 0 {z_cup_top - 0.00210:.5f}" size="0.00260 0.00200"\n'
             '                  material="mat_c55_cup_bore" contype="0" conaffinity="0"/>\n'
@@ -1305,6 +1309,8 @@ def build_mjcf(cfg=None):
             '          <geom name="ee_fitting" type="cylinder" pos="0.00000 0.00000 -0.02750" size="0.00420 0.00420"\n'
             '                material="mat_bolt_silver" contype="0" conaffinity="0"/>'
         )
+        cup_fric_leg = str(car_cfg.get("cup_friction") or "0.02 0.001 0.0001")
+        cup_prio_leg = ' priority="2"' if car_cfg.get("cup_friction") is not None else ""
         cup_visual_xml = (
             '            <!-- Translucent white dual-bellows silicone suction cup flush with cup_mouth_site at z=-0.0680 -->\n'
             '            <geom name="cup_neck" type="cylinder" pos="0 0 -0.05680" size="0.00650 0.00230"\n'
@@ -1314,13 +1320,14 @@ def build_mjcf(cfg=None):
             '            <geom name="cup_bellows_rim" type="cylinder" pos="0 0 -0.06130" size="0.00940 0.00055"\n'
             '                  material="mat_cup_rim" mass="0.001" contype="0" conaffinity="0"/>\n'
             f'            <geom name="cup_mouth" type="cylinder" pos="0 0 -0.06575" size="{cup_mouth_r_m:.5f} 0.00225"\n'
-            '                  material="mat_cup" mass="0.02" friction="0.02 0.001 0.0001" condim="4"\n'
+            f'                  material="mat_cup" mass="0.02" friction="{cup_fric_leg}"{cup_prio_leg} condim="4"\n'
             '                  contype="4" conaffinity="1" solimp="0.95 0.99 0.001" solref="0.01 1"/>\n'
             f'            <geom name="cup_mouth_rim" type="cylinder" pos="0 0 -0.06720" size="{cup_mouth_rim_r_m:.5f} 0.00055"\n'
             '                  material="mat_cup_rim" mass="0.001" contype="0" conaffinity="0"/>\n'
             '            <site name="cup_mouth_site" pos="0 0 -0.06800" size="0.002" rgba="0 0 0 0"/>'
         )
 
+    floor_fric = str(c["floor"].get("friction") or "0.85 0.005 0.0001")
     xml = f'''<mujoco model="crobot_suction_sim">
   <compiler angle="radian" coordinate="local" inertiafromgeom="auto"/>
   <option timestep="0.004" integrator="implicitfast" iterations="50" cone="pyramidal"/>
@@ -1377,7 +1384,7 @@ def build_mjcf(cfg=None):
 
     <!-- Finite matte tabletop slab (top surface z=0.0) + outer lower room floor + rear wall -->
     <geom name="tabletop" type="box" pos="{"0.80" if extended_floor else "0.0"} 0.0 -0.020" size="{"2.40 2.20" if extended_floor else "1.40 1.20"} 0.020" material="mat_floor"
-          friction="0.85 0.005 0.0001" contype="1" conaffinity="1"/>
+          friction="{floor_fric}" contype="1" conaffinity="1"/>
     <geom name="tabletop_trim" type="box" pos="{"0.80" if extended_floor else "0.0"} 0.0 -0.046" size="{"2.402 2.202" if extended_floor else "1.402 1.202"} 0.006" material="mat_desk_edge"
           contype="0" conaffinity="0"/>
     <geom name="room_floor" type="plane" pos="0.0 0.0 -0.740" size="8.0 8.0 0.1" material="mat_room_floor"

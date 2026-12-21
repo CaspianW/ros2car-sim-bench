@@ -2095,6 +2095,7 @@ class SimEngine:
             "arm_move_seq": 0,
             "arm_press_descending": False,
             "overpress_kicked_keys": set(),
+            "edge_grazed_keys": set(),
             "post_pump_drop_armed": False,
             "last_fw_accepted": True,
             "last_fw_dropped_reason": None,
@@ -2222,6 +2223,7 @@ class SimEngine:
                         ctx["arm_move_seq"] = int(ctx.get("arm_move_seq", 0)) + 1
                         ctx["arm_press_descending"] = bool(float(new_goal_m[2]) < prev_arm_z - 1e-4)
                         ctx["overpress_kicked_keys"] = set()
+                        ctx["edge_grazed_keys"] = set()
                         ctx["arm_goal_m"][:] = new_goal_m
                         ctx["arm_slew_done_sim_t"] = None
                         if evt is not None:
@@ -2463,11 +2465,18 @@ class SimEngine:
         return True, None
 
     def _apply_arm_nonlinear_warp(self, ctx, cmd_xyz, pos_local_m):
-        """Apply optional real-car polar waist nonlinearity & cantilever gravity sag (mm) in car-local frame."""
+        """Apply optional real-car polar waist nonlinearity, gravity sag, and low-Z forward/compression warp (mm)."""
         noise_cfg = ctx["cfg"].get("noise") or {}
         warp_mm = float(noise_cfg.get("arm_polar_warp_mm", 0.0))
         sag_mm = float(noise_cfg.get("arm_gravity_sag_mm", 0.0))
-        if abs(warp_mm) <= 1e-6 and abs(sag_mm) <= 1e-6:
+        low_z_fwd_mm = float(noise_cfg.get("arm_low_z_forward_mm", 0.0))
+        low_z_comp_mm = float(noise_cfg.get("arm_low_z_compress_mm", 0.0))
+        if (
+            abs(warp_mm) <= 1e-6
+            and abs(sag_mm) <= 1e-6
+            and abs(low_z_fwd_mm) <= 1e-6
+            and abs(low_z_comp_mm) <= 1e-6
+        ):
             return pos_local_m
         x_cmd, y_cmd, z_cmd = (float(v) for v in cmd_xyz[:3])
         x_m, y_m, z_m = (float(v) for v in pos_local_m[:3])
@@ -2493,6 +2502,17 @@ class SimEngine:
             sag_cur = sag_mm * (u_ext ** 1.6) * z_fac
             dz_mm += -sag_cur
             dx_mm += -0.22 * sag_cur
+        if (abs(low_z_fwd_mm) > 1e-6 or abs(low_z_comp_mm) > 1e-6) and z_cmd < 15.0:
+            # Low-Z (Z < 15) 4-bar stroke compression & forward extension creep (stronger on right -Y side, matching real c55 trial20)
+            z_low = _clamp((15.0 - z_cmd) / 35.0, 0.0, 1.2)
+            z_pow = z_low ** 1.35
+            y_right_bias = _clamp(-y_cmd / 55.0, -1.0, 1.2)
+            fwd_lat_scale = 1.0 + 0.95 * max(0.0, y_right_bias) - 0.15 * max(0.0, -y_right_bias)
+            comp_lat_scale = 0.90 + 0.42 * max(0.0, y_right_bias)
+            if abs(low_z_fwd_mm) > 1e-6:
+                dx_mm += low_z_fwd_mm * z_pow * fwd_lat_scale
+            if abs(low_z_comp_mm) > 1e-6:
+                dz_mm += low_z_comp_mm * z_pow * comp_lat_scale
         return (
             max(0.05, x_m + dx_mm / 1000.0),
             y_m + dy_mm / 1000.0,
@@ -3281,6 +3301,8 @@ class SimEngine:
 
         if ctx["pump_on"] and ctx["attached_idx"] is None:
             self._try_attach_suction(ctx)
+        if ctx["attached_idx"] is None:
+            self._apply_soft_cup_edge_graze(ctx)
         elif ctx["attached_idx"] is not None:
             blk = ctx["blocks"][ctx["attached_idx"]]
             p_blk = data.xpos[blk["body_id"]]
@@ -3367,6 +3389,86 @@ class SimEngine:
                     ready.append((evt, res_box, status_info))
                 return True
         return False
+
+    def _apply_soft_cup_edge_graze(self, ctx):
+        """Reproduce real soft-silicone suction cup edge-press sliding/twisting of light wood blocks on smooth floor.
+
+        Strictly gated on high cup friction (`car.cup_friction` sliding >= 0.20, e.g. real_stress=0.45);
+        fires at most ONCE per downward move (`arm_move_seq`) on off-center edge presses (`raw_cov < 0.88`),
+        never on centered presses and never when stationary.
+        """
+        if ctx["attached_idx"] is not None:
+            return
+        car_cfg = ctx["cfg"].get("car") or {}
+        cup_fric_raw = car_cfg.get("cup_friction")
+        if not cup_fric_raw:
+            return
+        try:
+            cup_mu = float(str(cup_fric_raw).split()[0])
+        except Exception:
+            return
+        if cup_mu < 0.20:
+            return
+        if not bool(ctx.get("arm_press_descending", False)):
+            return
+        data = ctx["data"]
+        sim_now = float(data.time)
+        slew_done_t = ctx.get("arm_slew_done_sim_t")
+        if slew_done_t is not None and (sim_now - float(slew_done_t)) > 0.10:
+            return
+        arm_move_seq = int(ctx.get("arm_move_seq", 0))
+        grazed = ctx.setdefault("edge_grazed_keys", set())
+        cup_world = data.site_xpos[ctx["cup_site_id"]]
+        cup_curr_z = float(ctx["arm_curr_m"][2])
+        cup_goal_z = float(ctx["arm_goal_m"][2])
+        cup_r_m = float(car_cfg.get("cup_lip_radius_mm", CUP_MOUTH_RADIUS_M * 1000.0)) / 1000.0
+
+        for b in ctx["blocks"]:
+            gkey = (arm_move_seq, b["name"])
+            if gkey in grazed:
+                continue
+            dof = b["dof_adr"]
+            if dof < 0:
+                continue
+            b_id = b["body_id"]
+            p2 = data.xpos[b_id]
+            R2 = data.xmat[b_id].reshape(3, 3)
+            axis_idx, sign, half_h, half_u, half_v, align, u_idx, v_idx, world_hz = block_upward_face(R2, b["size_m"])
+            if align < 0.90:
+                continue
+            local = R2.T @ (cup_world - p2)
+            lu, lv = float(local[u_idx]), float(local[v_idx])
+            dz = sign * float(local[axis_idx]) - half_h
+            # Must be physically pressing against the top edge/rim (not hovering above)
+            if not (-0.008 <= dz <= 0.0014):
+                continue
+            block_top_z = float(p2[2]) + world_hz
+            press_m = block_top_z - min(cup_curr_z, cup_goal_z)
+            if press_m < 0.0010:
+                continue
+            raw_cov = compute_cup_top_coverage(lu, lv, half_u, half_v, radius_m=cup_r_m)
+            # Only off-center edge presses (cup rim overhangs block edge) induce lateral wedge-sliding; centered presses stay rock-solid
+            if not (0.04 < raw_cov < 0.88):
+                continue
+            grazed.add(gkey)
+            dx_w = float(p2[0] - cup_world[0])
+            dy_w = float(p2[1] - cup_world[1])
+            norm_xy = math.hypot(dx_w, dy_w)
+            if norm_xy < 1e-4:
+                continue
+            ux, uy = dx_w / norm_xy, dy_w / norm_xy
+            overhang = _clamp((0.88 - raw_cov) / 0.55, 0.25, 1.0)
+            press_fac = _clamp(press_m / 0.005, 0.55, 1.30)
+            fric_fac = _clamp(cup_mu / 0.45, 0.5, 1.4)
+            m_scale = _clamp(0.028 / max(0.015, float(b.get("mass", 0.035))), 0.35, 1.35)
+            slide_v = (0.34 + 0.28 * overhang) * press_fac * fric_fac * m_scale
+            # Natural yaw torque when grazing near a corner or off-axis edge
+            corner_asym = _clamp((lu * lv) / max(1e-6, half_u * half_v), -1.0, 1.0)
+            if abs(corner_asym) < 0.08:
+                corner_asym = 0.18 if (lu + lv) >= 0.0 else -0.18
+            data.qvel[dof + 0] += ux * slide_v
+            data.qvel[dof + 1] += uy * slide_v
+            data.qvel[dof + 5] += corner_asym * 5.2 * overhang * m_scale
 
     def _try_attach_suction(self, ctx):
         if not ctx["pump_on"] or ctx["attached_idx"] is not None:

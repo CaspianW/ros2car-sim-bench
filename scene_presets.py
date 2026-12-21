@@ -123,17 +123,25 @@ LIGHTING_PRESETS = {
 C55_ARM_SHADOW_MODES = ("none", "realistic", "harsh_overhead")
 C55_REALISM_TIERS = ("standard", "real_stress")
 BLOCK_FINISHES = ("matte", "glossy_varnish")
+C55_EDGE_ZONES = ("any", "left", "right", "near_left", "near_right", "far_left", "far_right")
 
-# Real-car trial15-19 stress perturbation profile (ONLY enabled under realism_tier="real_stress" or explicit overrides)
+# Real-car trial15-20 stress perturbation profile (ONLY enabled under realism_tier="real_stress" or explicit overrides)
 C55_REAL_STRESS_NOISE = {
-    "arm_polar_warp_mm": 8.4,
+    "arm_polar_warp_mm": 8.8,
     "arm_gravity_sag_mm": 3.6,
-    "arm_xy_jitter_mm": 1.25,
-    "arm_z_jitter_mm": 1.25,
-    "arm_deadband_mm": 0.70,
+    "arm_low_z_forward_mm": 6.8,
+    "arm_low_z_compress_mm": 4.6,
+    "arm_xy_jitter_mm": 1.40,
+    "arm_z_jitter_mm": 1.40,
+    "arm_deadband_mm": 0.75,
     "usb_cam_dynamic_ae_strength": 0.85,
     "usb_cam_dynamic_awb_strength": 0.60,
 }
+
+# Real-car trial20 smooth laminated wood floor & soft silicone cup friction (ONLY applied under realism_tier="real_stress")
+C55_REAL_STRESS_FLOOR_FRICTION = "0.34 0.004 0.0001"
+C55_REAL_STRESS_BLOCK_FRICTION = "0.34 0.004 0.0001"
+C55_REAL_STRESS_CUP_FRICTION = "0.45 0.004 0.0001"
 
 DEFAULT_FIRMWARE_CONFIG = {
     "enabled": False,
@@ -229,9 +237,10 @@ C55_BLOCK_POOL = {
     "cube_30": {
         "block_type": "cube_30",
         "size_mm": [30.0, 30.0, 30.0],
-        "colors": ("#f0525e", "#52d492", "#3e92f5", "#ffc972"),
+        "colors": ("#f0525e", "#52d492", "#3e92f5", "#ffc972", "#f49c42", "#9b6cf0"),
         "is_ultra_short": False,
         "mass": 0.035,
+        "stress_mass": 0.025,
         "roughness": 0.56,
     },
     "cube_40": {
@@ -268,6 +277,7 @@ C55_COLOR_NAMES = {
     "yellow": "#ffc972",
     "orange": "#f49c42",
     "cyan": "#62ccf2",
+    "purple": "#9b6cf0",
 }
 
 C55_ISP_PROFILES = {
@@ -1198,6 +1208,27 @@ def get_preset(name="yellow_green_cubes", seed=None):
     return normalize_scene_config(cfg, base=DEFAULT_SCENE_CONFIG)
 
 
+def _normalize_friction_str(raw):
+    """Normalize MuJoCo 3-float friction string/sequence (`sliding torsional rolling`) or return None."""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        parts = raw.strip().split()
+    elif isinstance(raw, (list, tuple)):
+        parts = list(raw)
+    else:
+        return None
+    if len(parts) < 3:
+        return None
+    try:
+        f0 = round(_clamp(float(parts[0]), 0.01, 2.5), 4)
+        f1 = round(_clamp(float(parts[1]), 0.0001, 0.5), 5)
+        f2 = round(_clamp(float(parts[2]), 0.00001, 0.1), 5)
+        return f"{f0} {f1} {f2}"
+    except Exception:
+        return None
+
+
 def _clamp(v, lo, hi):
     return max(lo, min(hi, float(v)))
 
@@ -1274,6 +1305,12 @@ def normalize_scene_config(cfg=None, base=None):
             out["floor"]["reflectance"] = round(_clamp(fl["reflectance"], 0.0, 0.4), 3)
         if "specular" in fl:
             out["floor"]["specular"] = round(_clamp(fl["specular"], 0.0, 0.5), 3)
+        if "friction" in fl:
+            f_str = _normalize_friction_str(fl["friction"])
+            if f_str is not None:
+                out["floor"]["friction"] = f_str
+            elif fl["friction"] is None:
+                out["floor"].pop("friction", None)
 
     if isinstance(cfg.get("wall"), dict):
         wl = cfg["wall"]
@@ -1385,6 +1422,12 @@ def normalize_scene_config(cfg=None, base=None):
             out["car"]["nut_style"] = car["nut_style"]
         if car.get("end_effector_style") in END_EFFECTOR_STYLES:
             out["car"]["end_effector_style"] = car["end_effector_style"]
+        if "cup_friction" in car:
+            cf_str = _normalize_friction_str(car["cup_friction"])
+            if cf_str is not None:
+                out["car"]["cup_friction"] = cf_str
+            elif car["cup_friction"] is None:
+                out["car"].pop("cup_friction", None)
     out["car"].setdefault("nut_style", "matte_cyl")
     out["car"].setdefault("end_effector_style", "legacy")
 
@@ -1425,6 +1468,10 @@ def normalize_scene_config(cfg=None, base=None):
             for k_opt, lo, hi in (("specular", 0.0, 1.0), ("shininess", 0.02, 1.0), ("reflectance", 0.0, 0.5)):
                 if b.get(k_opt) is not None:
                     b_entry[k_opt] = round(_clamp(b[k_opt], lo, hi), 3)
+            if b.get("friction") is not None:
+                bf_str = _normalize_friction_str(b["friction"])
+                if bf_str is not None:
+                    b_entry["friction"] = bf_str
             norm_blocks.append(b_entry)
             explicit_pos_flags.append(has_pos)
         if any(not flag for flag in explicit_pos_flags):
@@ -1514,6 +1561,10 @@ def normalize_scene_config(cfg=None, base=None):
             out["noise"]["arm_polar_warp_mm"] = round(_clamp(nz["arm_polar_warp_mm"], 0.0, 20.0), 3)
         if "arm_gravity_sag_mm" in nz:
             out["noise"]["arm_gravity_sag_mm"] = round(_clamp(nz["arm_gravity_sag_mm"], 0.0, 15.0), 3)
+        if "arm_low_z_forward_mm" in nz:
+            out["noise"]["arm_low_z_forward_mm"] = round(_clamp(nz["arm_low_z_forward_mm"], 0.0, 20.0), 3)
+        if "arm_low_z_compress_mm" in nz:
+            out["noise"]["arm_low_z_compress_mm"] = round(_clamp(nz["arm_low_z_compress_mm"], 0.0, 15.0), 3)
         if "usb_cam_brightness_bias" in nz:
             out["noise"]["usb_cam_brightness_bias"] = round(_clamp(nz["usb_cam_brightness_bias"], -64.0, 64.0), 2)
         if "usb_cam_gamma" in nz:
@@ -2069,18 +2120,216 @@ def _c55_pick_reachable_bowl(wx_m, wy_m, arm_scale, min_clear_m=0.090, pref_clea
     return best_any
 
 
+def _c55_sample_edge_xy(rng, edge_zone, feasible_fn):
+    """Sample target (x_cmd, y_cmd) within specified sweet-spot edge zone (all R_xy <= 324)."""
+    zones = ("left", "right", "near_left", "near_right", "far_left", "far_right")
+    z_pick = rng.choice(zones) if edge_zone == "any" else edge_zone
+    bounds = {
+        "left": (242.0, 312.0, 42.0, 62.0),
+        "right": (242.0, 312.0, -62.0, -42.0),
+        "near_left": (232.0, 248.0, 40.0, 62.0),
+        "near_right": (232.0, 248.0, -62.0, -40.0),
+        "far_left": (300.0, 318.0, 40.0, 62.0),
+        "far_right": (300.0, 318.0, -62.0, -40.0),
+    }
+    x_lo, x_hi, y_lo, y_hi = bounds[z_pick]
+    for _ in range(300):
+        cx = rng.uniform(x_lo, x_hi)
+        cy = rng.uniform(y_lo, y_hi)
+        if math.hypot(cx, cy) <= 324.0 and feasible_fn(cx, cy):
+            return round(cx, 2), round(cy, 2), z_pick
+    cx_fb = round(0.5 * (x_lo + x_hi), 2)
+    cy_fb = round(0.5 * (y_lo + y_hi), 2)
+    return cx_fb, cy_fb, z_pick
+
+
+def build_c55_trial20_replay_config(params=None):
+    """Build exact real-car trial20 3-block desktop replay scene (no bowl, default real_stress v2).
+
+    Blocks:
+      - `green_left`:  30x30x30 mm bright green cube, yaw=+30 deg, arm XY (230, +51)
+      - `pink_center`: 40x40x20 mm pink/magenta ultra-short block, yaw=0 deg, arm XY (246, +6)
+      - `blue_right`:  30x30x30 mm blue cube, yaw=+8 deg, arm XY (228, -55) [variant='trial20']
+                       or (230, -51) [variant='retest']
+    """
+    p = params if isinstance(params, dict) else {}
+    seed = int(p.get("seed", 2026))
+    raw_pitch = p.get("camera_pitch_deg") if p.get("camera_pitch_deg") is not None else p.get("pitch_deg")
+    pitch_deg = 30.3 if raw_pitch is None else round(_clamp(raw_pitch, 18.0, 38.0), 2)
+    raw_tier = p.get("realism_tier")
+    realism_tier = "real_stress" if raw_tier is None else str(raw_tier).strip().lower()
+    if realism_tier not in C55_REALISM_TIERS:
+        raise ValueError(f"unknown realism_tier '{realism_tier}'; expected one of {C55_REALISM_TIERS}")
+
+    variant = str(p.get("variant") or "trial20").strip().lower()
+    if variant not in ("trial20", "retest"):
+        raise ValueError(f"unknown c55_trial20_replay variant '{variant}'; expected 'trial20' or 'retest'")
+
+    target_key = str(p.get("target_block") or "blue").strip().lower()
+    target_map = {
+        "green": "green_left",
+        "green_left": "green_left",
+        "pink": "pink_center",
+        "pink_center": "pink_center",
+        "blue": "blue_right",
+        "blue_right": "blue_right",
+    }
+    if target_key not in target_map:
+        raise ValueError(f"unknown target_block '{target_key}'; expected 'green', 'pink', or 'blue'")
+    target_name = target_map[target_key]
+
+    base_params = {
+        "seed": seed,
+        "empty_table": True,
+        "realism_tier": realism_tier,
+        "camera_pitch_deg": pitch_deg,
+        "camera_yaw_deg": float(p.get("camera_yaw_deg", 6.96)),
+        "camera_roll_deg": float(p.get("camera_roll_deg", 0.98)),
+        "lighting": p.get("lighting", "c55_warm_wood_night"),
+        "arm_shadow_mode": p.get("arm_shadow_mode", "realistic"),
+        "end_effector_style": p.get("end_effector_style", "c55_real_acrylic"),
+        "include_bowl": False,
+    }
+    for k_pass in (
+        "post_pump_drop_first_move",
+        "arm_polar_warp_mm",
+        "arm_gravity_sag_mm",
+        "arm_low_z_forward_mm",
+        "arm_low_z_compress_mm",
+        "arm_xy_jitter_mm",
+        "arm_z_jitter_mm",
+        "arm_deadband_mm",
+        "usb_cam_dynamic_ae_strength",
+        "usb_cam_dynamic_awb_strength",
+        "cup_friction",
+        "floor_friction",
+    ):
+        if p.get(k_pass) is not None:
+            base_params[k_pass] = p[k_pass]
+
+    cfg, spawn_meta = build_c55_random_pick_config(base_params)
+    arm_scale = cfg["car"]["arm_scale"]
+    sz_mm = float(arm_scale["sx_mm_per_unit"]) * float(arm_scale["sz_ratio"])
+    z_phys = float(arm_scale.get("z_phys_table_cmd", arm_scale.get("z_table_cmd", -22.0)))
+
+    is_stress = realism_tier == "real_stress"
+    block_finish = str(p.get("block_finish") or ("glossy_varnish" if is_stress else "matte")).strip().lower()
+    if block_finish not in BLOCK_FINISHES:
+        block_finish = "matte"
+    blue_xy = (230.0, -51.0) if variant == "retest" else (228.0, -55.0)
+
+    specs = [
+        {
+            "name": "green_left",
+            "block_type": "cube_30",
+            "size_mm": [30.0, 30.0, 30.0],
+            "arm_xy": (230.0, 51.0),
+            "yaw_deg": 30.0,
+            "color": "#48cf78",
+            "mass": 0.025 if is_stress else 0.035,
+            "roughness": 0.54,
+            "is_ultra_short": False,
+        },
+        {
+            "name": "pink_center",
+            "block_type": "flat_40x40x20",
+            "size_mm": [40.0, 40.0, 20.0],
+            "arm_xy": (246.0, 6.0),
+            "yaw_deg": 0.0,
+            "color": "#f05e9a",
+            "mass": 0.036 if is_stress else 0.042,
+            "roughness": 0.50,
+            "is_ultra_short": True,
+        },
+        {
+            "name": "blue_right",
+            "block_type": "cube_30",
+            "size_mm": [30.0, 30.0, 30.0],
+            "arm_xy": blue_xy,
+            "yaw_deg": 8.0,
+            "color": "#3e92f5",
+            "mass": 0.025 if is_stress else 0.035,
+            "roughness": 0.54,
+            "is_ultra_short": False,
+        },
+    ]
+
+    # Put selected target block at blocks[0] so c55_pick_truth automatically evaluates it
+    specs.sort(key=lambda s: 0 if s["name"] == target_name else 1)
+    blocks_out = []
+    layout_meta = {}
+    for sp in specs:
+        z_top_est = max(-20.0, z_phys + float(sp["size_mm"][2]) / max(1e-6, sz_mm))
+        wx, wy = _c55_arm_xy_to_world_m(sp["arm_xy"][0], sp["arm_xy"][1], z_top_est, arm_scale)
+        blk = {
+            "name": sp["name"],
+            "size_mm": list(sp["size_mm"]),
+            "pos_m": [wx, wy],
+            "z_m": 0.0,
+            "stack_on": "",
+            "yaw_deg": float(sp["yaw_deg"]),
+            "color": sp["color"],
+            "roughness": float(sp["roughness"]),
+            "mass": float(sp["mass"]),
+        }
+        if block_finish != "matte":
+            blk["finish"] = block_finish
+        if p.get("block_friction") is not None:
+            blk["friction"] = p["block_friction"]
+        elif is_stress:
+            blk["friction"] = C55_REAL_STRESS_BLOCK_FRICTION
+        blocks_out.append(blk)
+        layout_meta[sp["name"]] = {
+            "arm_xy_cmd": [sp["arm_xy"][0], sp["arm_xy"][1]],
+            "world_xy_m": [wx, wy],
+            "size_mm": list(sp["size_mm"]),
+            "yaw_deg": float(sp["yaw_deg"]),
+            "color": sp["color"],
+        }
+
+    target_sp = specs[0]
+    cfg["blocks"] = blocks_out
+    cfg["targets"] = []
+    cfg["preset"] = "c55_trial20_replay"
+    cfg["task"] = "c55_trial20_replay"
+
+    spawn_meta.update({
+        "empty_table": False,
+        "preset": "c55_trial20_replay",
+        "variant": variant,
+        "target_block": target_key,
+        "target_block_name": target_name,
+        "block_type": target_sp["block_type"],
+        "is_ultra_short": bool(target_sp["is_ultra_short"]),
+        "spawn_arm_xy_cmd": list(target_sp["arm_xy"]),
+        "spawn_world_xy_m": list(blocks_out[0]["pos_m"]),
+        "block_yaw_deg": float(target_sp["yaw_deg"]),
+        "block_size_mm": list(target_sp["size_mm"]),
+        "block_color": target_sp["color"],
+        "distractor_count": len(blocks_out) - 1,
+        "include_bowl": False,
+        "layout": layout_meta,
+    })
+    return normalize_scene_config(cfg, base=DEFAULT_SCENE_CONFIG), spawn_meta
+
+
 def build_c55_random_pick_config(params=None):
     """Build a reproducible c55 digital-twin config for arbitrary pitch + empty-table or sweet-spot single-block pick.
 
     Supports:
-      - `camera_pitch_deg` in [18.0, 38.0] (or sampled from C55_DEFAULT_PITCHES_DEG)
+      - `preset="c55_trial20_replay"` dispatch (delegates to `build_c55_trial20_replay_config`)
+      - `camera_pitch_deg` (or alias `pitch_deg`) in [18.0, 38.0] (or sampled from C55_DEFAULT_PITCHES_DEG)
       - `camera_yaw_deg` (default seeded in [4.0, 7.0]) & `camera_roll_deg` (default seeded in [-1.0, 1.0])
       - `lighting`: "c55_warm_wood_night" | "c55_bright_daylight_wood" | "c55_dim_wood" | "random" | dict
+      - `realism_tier`: "standard" (default, 100% v3 compatible) | "real_stress" (low-Z warp/compress + polar warp/sag + wood/silicone friction + varnish + dynamic AE/AWB)
+      - `edge_bias`: False | True + `edge_zone`: "any"|"left"|"right"|"near_left"|"near_right"|"far_left"|"far_right"
       - `empty_table`: True -> `blocks=[]` (clean wood tabletop for calibrate_probe.sh --force)
       - Single sweet-spot random block (`X in [245, 315], Y in [-60, 60], hypot(X, Y) <= 315`, `yaw_deg in [-45, +45]`)
         from `C55_BLOCK_POOL` (`cube_30`, `cube_40`, `cube_50`, `flat_40x40x20`).
     """
     p = params if isinstance(params, dict) else {}
+    if str(p.get("preset") or "").strip().lower() == "c55_trial20_replay":
+        return build_c55_trial20_replay_config(p)
     seed = int(p.get("seed", 2026))
     rng = random.Random(seed)
 
@@ -2088,7 +2337,7 @@ def build_c55_random_pick_config(params=None):
     cfg["seed"] = seed
 
     # 1. Camera orientation (arbitrary pitch in [18, 38] + realistic small yaw & roll)
-    raw_pitch = p.get("camera_pitch_deg")
+    raw_pitch = p.get("camera_pitch_deg") if p.get("camera_pitch_deg") is not None else p.get("pitch_deg")
     if raw_pitch is None:
         pitch_deg = float(rng.choice(C55_DEFAULT_PITCHES_DEG))
     else:
@@ -2231,7 +2480,7 @@ def build_c55_random_pick_config(params=None):
     if p.get("post_pump_drop_first_move") is not None:
         cfg["firmware"]["post_pump_drop_first_move"] = bool(p["post_pump_drop_first_move"])
 
-    # 2c. Realism tier ("standard" default: 100% v3 compatible; "real_stress": nonlinear warp + sag + jitter + varnish + dynamic AE/AWB)
+    # 2c. Realism tier ("standard" default: 100% v3 compatible; "real_stress": nonlinear warp + low-Z + sag + jitter + wood/cup friction + varnish + dynamic AE/AWB)
     raw_tier = p.get("realism_tier")
     realism_tier = "standard" if raw_tier is None else str(raw_tier).strip().lower()
     if realism_tier not in C55_REALISM_TIERS:
@@ -2239,9 +2488,13 @@ def build_c55_random_pick_config(params=None):
     if realism_tier == "real_stress":
         for k_st, v_st in C55_REAL_STRESS_NOISE.items():
             cfg["noise"][k_st] = v_st
+        cfg["floor"]["friction"] = C55_REAL_STRESS_FLOOR_FRICTION
+        cfg["car"]["cup_friction"] = C55_REAL_STRESS_CUP_FRICTION
     for k_override in (
         "arm_polar_warp_mm",
         "arm_gravity_sag_mm",
+        "arm_low_z_forward_mm",
+        "arm_low_z_compress_mm",
         "arm_xy_jitter_mm",
         "arm_z_jitter_mm",
         "arm_deadband_mm",
@@ -2250,6 +2503,10 @@ def build_c55_random_pick_config(params=None):
     ):
         if p.get(k_override) is not None:
             cfg["noise"][k_override] = float(p[k_override])
+    if p.get("cup_friction") is not None:
+        cfg["car"]["cup_friction"] = p["cup_friction"]
+    if p.get("floor_friction") is not None:
+        cfg["floor"]["friction"] = p["floor_friction"]
 
     raw_finish = p.get("block_finish")
     if raw_finish is not None:
@@ -2258,7 +2515,11 @@ def build_c55_random_pick_config(params=None):
     else:
         block_finish = "glossy_varnish" if realism_tier == "real_stress" else "matte"
 
-    edge_bias = bool(p.get("edge_bias", False))
+    raw_edge_zone = p.get("edge_zone")
+    edge_zone = "any" if raw_edge_zone is None else str(raw_edge_zone).strip().lower()
+    if edge_zone not in C55_EDGE_ZONES:
+        raise ValueError(f"unknown edge_zone '{edge_zone}'; expected one of {C55_EDGE_ZONES}")
+    edge_bias = bool(p.get("edge_bias", False)) or (raw_edge_zone is not None and edge_zone != "any")
     distractor_count = int(_clamp(p.get("distractor_count", 0) or 0, 0, 2))
     include_bowl = bool(p.get("include_bowl", False))
 
@@ -2279,6 +2540,8 @@ def build_c55_random_pick_config(params=None):
         "empty_table": empty_table,
         "realism_tier": realism_tier,
         "edge_bias": edge_bias,
+        "edge_zone": edge_zone,
+        "resolved_edge_zone": None,
         "distractor_count": 0 if empty_table else distractor_count,
         "include_bowl": include_bowl,
         "block_finish": block_finish,
@@ -2333,26 +2596,13 @@ def build_c55_random_pick_config(params=None):
         #   - edge_bias=False (default): exact original sweet-spot X in [245, 315], Y in [-60, 60], hypot <= 315
         #   - edge_bias=True: biases toward lateral |Y| in [35, 65] (70%) or near/far X edges (30%)
         #   - include_bowl=True (without explicit arm_xy_cmd): ensures an arm-reachable bowl (|Y|<=74, R<=326) fits >=90mm clear
+        resolved_edge_zone = None
         arm_xy_override = p.get("arm_xy_cmd") or p.get("arm_xyz_cmd")
         if isinstance(arm_xy_override, (list, tuple)) and len(arm_xy_override) >= 2:
-            x_cmd = round(_clamp(arm_xy_override[0], 235.0, 325.0), 2)
+            x_cmd = round(_clamp(arm_xy_override[0], 220.0, 325.0), 2)
             y_cmd = round(_clamp(arm_xy_override[1], -70.0, 70.0), 2)
         elif edge_bias:
-            x_cmd, y_cmd = 275.0, 48.0
-            lateral_mode = rng.random() < 0.70
-            for _ in range(250):
-                if lateral_mode:
-                    cx = rng.uniform(245.0, 315.0)
-                    cy = rng.uniform(35.0, 65.0) * (1.0 if rng.random() < 0.5 else -1.0)
-                    if math.hypot(cx, cy) <= 320.0 and _bowl_feasible_for_target(cx, cy):
-                        x_cmd, y_cmd = round(cx, 2), round(cy, 2)
-                        break
-                else:
-                    cx = rng.uniform(236.0, 250.0) if rng.random() < 0.5 else rng.uniform(302.0, 320.0)
-                    cy = rng.uniform(-55.0, 55.0)
-                    if math.hypot(cx, cy) <= 322.0 and _bowl_feasible_for_target(cx, cy):
-                        x_cmd, y_cmd = round(cx, 2), round(cy, 2)
-                        break
+            x_cmd, y_cmd, resolved_edge_zone = _c55_sample_edge_xy(rng, edge_zone, _bowl_feasible_for_target)
         else:
             x_cmd, y_cmd = 275.0, (32.0 if include_bowl else 0.0)
             for _ in range(250):
@@ -2374,6 +2624,7 @@ def build_c55_random_pick_config(params=None):
             cs = str(raw_col).strip().lower()
             bcolor = C55_COLOR_NAMES.get(cs, normalize_hex(raw_col, spec["colors"][0]))
 
+        blk_mass = float(spec.get("stress_mass", spec["mass"])) if realism_tier == "real_stress" else float(spec["mass"])
         target_blk = {
             "name": f"c55_{btype}",
             "size_mm": size_mm,
@@ -2383,10 +2634,14 @@ def build_c55_random_pick_config(params=None):
             "yaw_deg": byaw_deg,
             "color": bcolor,
             "roughness": float(spec["roughness"]),
-            "mass": float(spec["mass"]),
+            "mass": blk_mass,
         }
         if block_finish != "matte":
             target_blk["finish"] = block_finish
+        if p.get("block_friction") is not None:
+            target_blk["friction"] = p["block_friction"]
+        elif realism_tier == "real_stress":
+            target_blk["friction"] = C55_REAL_STRESS_BLOCK_FRICTION
 
         blocks_out = [target_blk]
         placed_xy = [(wx_m, wy_m)]
@@ -2489,6 +2744,7 @@ def build_c55_random_pick_config(params=None):
                 if d_placed is not None:
                     dcx, dcy, dwx, dwy = d_placed
                     dyaw = round(rng.uniform(-45.0, 45.0), 2)
+                    d_mass = float(d_spec.get("stress_mass", d_spec["mass"])) if realism_tier == "real_stress" else float(d_spec["mass"])
                     d_blk = {
                         "name": f"c55_distractor_{d_idx + 1}_{d_btype}",
                         "size_mm": d_size,
@@ -2498,10 +2754,14 @@ def build_c55_random_pick_config(params=None):
                         "yaw_deg": dyaw,
                         "color": d_color,
                         "roughness": float(d_spec["roughness"]),
-                        "mass": float(d_spec["mass"]),
+                        "mass": d_mass,
                     }
                     if block_finish != "matte":
                         d_blk["finish"] = block_finish
+                    if p.get("block_friction") is not None:
+                        d_blk["friction"] = p["block_friction"]
+                    elif realism_tier == "real_stress":
+                        d_blk["friction"] = C55_REAL_STRESS_BLOCK_FRICTION
                     blocks_out.append(d_blk)
                     placed_xy.append((dwx, dwy))
                     used_colors.add(d_color.lower())
@@ -2520,6 +2780,7 @@ def build_c55_random_pick_config(params=None):
         cfg["task"] = "c55_twin_random_pick"
         spawn_meta.update({
             "block_type": btype,
+            "resolved_edge_zone": resolved_edge_zone,
             "is_ultra_short": bool(spec["is_ultra_short"]),
             "spawn_arm_xy_cmd": [x_cmd, y_cmd],
             "spawn_world_xy_m": [wx_m, wy_m],
@@ -2535,3 +2796,7 @@ def build_c55_random_pick_config(params=None):
 
     norm_cfg = normalize_scene_config(cfg, base=DEFAULT_SCENE_CONFIG)
     return norm_cfg, spawn_meta
+
+
+# Register exact real-car trial20 3-block desktop replay preset into PRESETS
+PRESETS["c55_trial20_replay"] = build_c55_trial20_replay_config({"seed": 2026})[0]

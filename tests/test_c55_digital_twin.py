@@ -1389,6 +1389,201 @@ class C55DigitalTwinTests(unittest.TestCase):
             self.assertGreaterEqual(d_db, 95.0 - 0.1, f"seed={sd} distractor-bowl {d_db:.1f}mm < 95mm")
             self.assertGreaterEqual(d_td, 85.0 - 0.1, f"seed={sd} target-distractor {d_td:.1f}mm < 85mm")
 
+    def test_19_real_stress_v2_low_z_warp_edge_slide_trial20_replay_and_edge_zones(self):
+        """Verify real_stress v2 low-Z warp/compression, edge-graze sliding, c55_trial20_replay, edge_zone bounds, and standard/legacy zero regression."""
+        # 1. Zero regression on L1-L6 / legacy & standard c55_random_pick
+        for task in scene_presets.BENCHMARK_TASKS:
+            cfg_t = scene_presets.get_preset(task, seed=42)
+            nz_t = cfg_t.get("noise") or {}
+            self.assertNotIn("arm_low_z_forward_mm", nz_t)
+            self.assertNotIn("arm_low_z_compress_mm", nz_t)
+            xml_t = model_builder.build_mjcf(cfg_t)
+            self.assertIn('friction="0.02 0.001 0.0001"', xml_t)
+            self.assertIn('friction="0.95 0.005 0.0001"', xml_t)
+            self.assertNotIn('priority="1"', xml_t)
+            self.assertNotIn('priority="2"', xml_t)
+
+        cfg_std, _ = scene_presets.build_c55_random_pick_config({"seed": 2026, "camera_pitch_deg": 30.3})
+        xml_std = model_builder.build_mjcf(cfg_std)
+        self.assertEqual(float((cfg_std.get("noise") or {}).get("arm_low_z_forward_mm", 0.0)), 0.0)
+        self.assertEqual(float((cfg_std.get("noise") or {}).get("arm_low_z_compress_mm", 0.0)), 0.0)
+        self.assertIn('friction="0.02 0.001 0.0001"', xml_std)
+        self.assertIn('friction="0.95 0.005 0.0001"', xml_std)
+
+        # 2. Low-Z warp monotonicity & right-side (-Y) stronger bias + cube_30 physical reachability at (230, -51, -20)
+        _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {
+                "seed": 2026,
+                "empty_table": True,
+                "realism_tier": "real_stress",
+                "camera_pitch_deg": 30.3,
+                "arm_polar_warp_mm": 0.0,
+                "arm_gravity_sag_mm": 0.0,
+                "arm_xy_jitter_mm": 0.0,
+                "arm_z_jitter_mm": 0.0,
+                "arm_deadband_mm": 0.0,
+                "post_pump_drop_first_move": False,
+            },
+        )
+        _http_post_json(
+            self.base_url,
+            "/api/scene/config",
+            {"noise": {"arm_y_backlash_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}},
+        )
+        _, st_lz = _http_get_json(self.base_url, "/api/state")
+        asc = st_lz["scene_config"]["car"]["arm_scale"]
+
+        def _delta_xz_mm(xyz):
+            _, r = _http_post_json(
+                self.base_url,
+                "/api/shadow/step",
+                {"cmd_type": "arm", "payload": {"x": xyz[0], "y": xyz[1], "z": xyz[2]}, "wait_settle": True},
+            )
+            nom = model_builder.arm_cmd_to_local_m(xyz, arm_scale=asc)
+            act = model_builder.arm_cmd_to_local_m(r["sim_pose_xyz"], arm_scale=asc)
+            return (act[0] - nom[0]) * 1000.0, (act[2] - nom[2]) * 1000.0
+
+        dx_hi, dz_hi = _delta_xz_mm([250.0, 0.0, 22.0])
+        dx_mid, dz_mid = _delta_xz_mm([250.0, 0.0, 0.0])
+        dx_lo_c, dz_lo_c = _delta_xz_mm([250.0, 0.0, -20.0])
+        dx_lo_l, dz_lo_l = _delta_xz_mm([235.0, 51.0, -20.0])
+        dx_lo_r, dz_lo_r = _delta_xz_mm([235.0, -51.0, -20.0])
+        self.assertLess(abs(dx_hi), 0.8, f"low-Z forward must stay ~0 at Z=22, got {dx_hi:.2f}mm")
+        self.assertLess(abs(dz_hi), 0.8, f"low-Z compress must stay ~0 at Z=22, got {dz_hi:.2f}mm")
+        self.assertGreater(dx_lo_c, dx_mid + 2.0, f"low-Z forward not monotonic: {dx_mid:.2f} -> {dx_lo_c:.2f}")
+        self.assertGreater(dz_lo_c, dz_mid + 1.5, f"low-Z compress not monotonic: {dz_mid:.2f} -> {dz_lo_c:.2f}")
+        self.assertGreater(dx_lo_r, dx_lo_l + 2.5, f"right -Y should have stronger low-Z forward than left +Y: {dx_lo_r:.2f} vs {dx_lo_l:.2f}")
+        self.assertGreater(dz_lo_r, dz_lo_l + 0.8, f"right -Y should have stronger low-Z compress than left +Y: {dz_lo_r:.2f} vs {dz_lo_l:.2f}")
+
+        # Verify cube_30 at (230, -51) in c55_trial20_replay (retest) is physically liftable at Z=-20 under full real_stress v2 warp
+        _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {
+                "preset": "c55_trial20_replay",
+                "variant": "retest",
+                "target_block": "blue",
+                "seed": 2026,
+                "arm_xy_jitter_mm": 0.0,
+                "arm_z_jitter_mm": 0.0,
+                "arm_deadband_mm": 0.0,
+                "post_pump_drop_first_move": False,
+            },
+        )
+        _http_post_json(
+            self.base_url,
+            "/api/scene/config",
+            {"noise": {"arm_y_backlash_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}},
+        )
+        cx_cmd, cy_cmd = 230.0, -51.0
+        for _ in range(4):
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": cx_cmd, "y": cy_cmd, "z": 5.0}, "wait_settle": True})
+            _, tr_c = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
+            cx_cmd -= float(tr_c["cup_offset_world_mm"][0]) / 0.567
+            cy_cmd -= float(tr_c["cup_offset_world_mm"][1]) / 0.944
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "pump", "payload": {"on": True}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": cx_cmd, "y": cy_cmd, "z": -20.0}, "wait_settle": True})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": cx_cmd, "y": cy_cmd, "z": 70.0}, "wait_settle": True})
+        _, tr_retest = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
+        self.assertEqual(tr_retest.get("block_name"), "blue_right")
+        self.assertEqual(tr_retest.get("verdict"), "LIFTED_OK", f"cube_30 at (230,-51,-20) must be liftable: {tr_retest}")
+
+        # 3. Off-center edge-graze slide on cube_30: real_stress >= 2.5 mm vs centered < 1.5 mm & standard < 1.5 mm
+        def _press_slide_mm(tier, dy_mm):
+            _http_post_json(
+                self.base_url,
+                "/api/scene/c55_random_pick",
+                {
+                    "seed": 2026,
+                    "realism_tier": tier,
+                    "camera_pitch_deg": 30.3,
+                    "block_type": "cube_30",
+                    "color": "blue",
+                    "arm_xy_cmd": [270.0, 0.0],
+                    "yaw_deg": 0.0,
+                    "arm_polar_warp_mm": 0.0,
+                    "arm_gravity_sag_mm": 0.0,
+                    "arm_low_z_forward_mm": 0.0,
+                    "arm_low_z_compress_mm": 0.0,
+                    "arm_xy_jitter_mm": 0.0,
+                    "arm_z_jitter_mm": 0.0,
+                    "arm_deadband_mm": 0.0,
+                    "post_pump_drop_first_move": False,
+                },
+            )
+            _http_post_json(
+                self.base_url,
+                "/api/scene/config",
+                {"noise": {"arm_y_backlash_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}},
+            )
+            _, t0 = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
+            p0 = t0["block_center_world_m"][:2]
+            y_cmd = dy_mm / 0.944
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 270.0, "y": y_cmd, "z": 25.0}, "wait_settle": True})
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 270.0, "y": y_cmd, "z": -16.0}, "wait_settle": True})
+            _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 270.0, "y": y_cmd, "z": 45.0}, "wait_settle": True})
+            _, t1 = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
+            p1 = t1["block_center_world_m"][:2]
+            return math.hypot(p1[0] - p0[0], p1[1] - p0[1]) * 1000.0
+
+        disp_std_edge = _press_slide_mm("standard", 12.0)
+        disp_str_center = _press_slide_mm("real_stress", 0.0)
+        disp_str_edge = _press_slide_mm("real_stress", 12.0)
+        self.assertLess(disp_std_edge, 1.5, f"standard friction should keep block steady, got {disp_std_edge:.2f}mm")
+        self.assertLess(disp_str_center, 1.5, f"centered press on real_stress should not slide, got {disp_str_center:.2f}mm")
+        self.assertGreaterEqual(disp_str_edge, 2.5, f"real_stress off-center press should slide >=2.5mm, got {disp_str_edge:.2f}mm")
+        self.assertLessEqual(disp_str_edge, 16.0, f"real_stress off-center press slide unreasonably huge: {disp_str_edge:.2f}mm")
+
+        # 4. c55_trial20_replay preset & target_block switching + zero overlap + no bowl
+        self.assertIn("c55_trial20_replay", scene_presets.PRESETS)
+        for var, exp_blue_xy in (("trial20", [228.0, -55.0]), ("retest", [230.0, -51.0])):
+            for tb_key, tb_name in (("green", "green_left"), ("pink", "pink_center"), ("blue", "blue_right")):
+                cfg_r, meta_r = scene_presets.build_c55_trial20_replay_config({"variant": var, "target_block": tb_key, "seed": 2026})
+                self.assertEqual(cfg_r["targets"], [], "c55_trial20_replay must have no bowl")
+                self.assertEqual(len(cfg_r["blocks"]), 3)
+                self.assertEqual(cfg_r["blocks"][0]["name"], tb_name)
+                self.assertEqual(meta_r["target_block_name"], tb_name)
+                self.assertEqual(meta_r["layout"]["blue_right"]["arm_xy_cmd"], exp_blue_xy)
+                # Verify pairwise physical non-overlap of the 3 blocks
+                blks = cfg_r["blocks"]
+                for i in range(3):
+                    for j in range(i + 1, 3):
+                        dx_mm = (blks[i]["pos_m"][0] - blks[j]["pos_m"][0]) * 1000.0
+                        dy_mm = (blks[i]["pos_m"][1] - blks[j]["pos_m"][1]) * 1000.0
+                        self.assertGreater(math.hypot(dx_mm, dy_mm), 41.0, f"trial20 overlap between {blks[i]['name']} and {blks[j]['name']}")
+        # Verify HTTP target_block switching reflects in /api/eval/c55_pick_truth
+        _http_post_json(self.base_url, "/api/scene/c55_random_pick", {"preset": "c55_trial20_replay", "target_block": "green", "variant": "trial20"})
+        _, tr_g = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
+        self.assertEqual(tr_g.get("block_name"), "green_left")
+        self.assertFalse(tr_g.get("has_bowl"))
+
+        # 5. c55_random_pick(edge_bias=True, edge_zone=...) all 6 zones + zero overlap + default no bowl
+        zone_bounds = {
+            "left": (242.0, 312.0, 42.0, 62.0),
+            "right": (242.0, 312.0, -62.0, -42.0),
+            "near_left": (232.0, 248.0, 40.0, 62.0),
+            "near_right": (232.0, 248.0, -62.0, -40.0),
+            "far_left": (300.0, 318.0, 40.0, 62.0),
+            "far_right": (300.0, 318.0, -62.0, -40.0),
+        }
+        for ez, (xlo, xhi, ylo, yhi) in zone_bounds.items():
+            cfg_e, meta_e = scene_presets.build_c55_random_pick_config(
+                {"seed": 8080, "realism_tier": "real_stress", "block_type": "cube_30", "edge_bias": True, "edge_zone": ez, "distractor_count": 1}
+            )
+            self.assertEqual(cfg_e["targets"], [], f"edge_zone={ez} default include_bowl must be False")
+            self.assertEqual(meta_e["resolved_edge_zone"], ez)
+            ex, ey = meta_e["spawn_arm_xy_cmd"]
+            self.assertGreaterEqual(ex, xlo - 1e-6, f"{ez}: x={ex} < {xlo}")
+            self.assertLessEqual(ex, xhi + 1e-6, f"{ez}: x={ex} > {xhi}")
+            self.assertGreaterEqual(ey, ylo - 1e-6, f"{ez}: y={ey} < {ylo}")
+            self.assertLessEqual(ey, yhi + 1e-6, f"{ez}: y={ey} > {yhi}")
+            self.assertLessEqual(math.hypot(ex, ey), 324.1, f"{ez}: R_xy > 324")
+            self.assertEqual(len(cfg_e["blocks"]), 2)
+            b0, b1 = cfg_e["blocks"][0]["pos_m"], cfg_e["blocks"][1]["pos_m"]
+            self.assertGreaterEqual(math.hypot(b0[0] - b1[0], b0[1] - b1[1]) * 1000.0, 85.0 - 0.1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
