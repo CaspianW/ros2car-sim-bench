@@ -50,6 +50,8 @@ from model_builder import (  # noqa: E402
     ARM_Z_REF,
     ARM_Z_SCALE,
     CAM_FOVY_DEG,
+    DISTORT_OVERSCAN_X,
+    DISTORT_OVERSCAN_Y,
     C55_TUBE_SEGMENTS,
     C55_Y_EL_TRI_L,
     C55_Y_FORE_MAIN,
@@ -245,6 +247,7 @@ def _resolve_sim_ids(model):
         "cup_site_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "cup_mouth_site"),
         "nut_site_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "nut_bottom_site"),
         "cam_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, "robot_cam"),
+        "cam_wide_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, "robot_cam_wide"),
         "spring_core_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "spring_core"),
         "spring_ring_ids": [
             gid
@@ -667,63 +670,29 @@ def _apply_matte_texture_grain(model, cfg):
             if h > 0 and w > 0 and nc >= 3:
                 sl = model.tex_data[adr : adr + h * w * nc].reshape(h, w, nc)
                 base_rgb = sl[0, 0, :3].astype(np.float32)
-                # 100% seamlessly tileable high-frequency honey-oak wood planks (crisp natural dark pores, streaks & V-groove joints)
+                # Clean warm wood solid-color base (<= +/-2% plank tone & subtle <=2% grain) + soft parallel plank gaps
                 yy = np.arange(h, dtype=np.float32)[:, None]
                 xx = np.arange(w, dtype=np.float32)[None, :]
                 n_planks = 4
                 plank_w = float(h) / float(n_planks)
                 plank_idx = np.floor(yy / plank_w).astype(np.int32)
-                plank_tone = np.array([1.055, 0.935, 1.025, 0.960], dtype=np.float32)[plank_idx % n_planks]
+                plank_tone = np.array([1.016, 0.986, 1.008, 0.990], dtype=np.float32)[plank_idx % n_planks]
                 phase_y = (2.0 * math.pi / float(h)) * yy
                 phase_x = (2.0 * math.pi / float(w)) * xx
                 plank_phase = ((plank_idx % n_planks).astype(np.float32) * 1.91)
-                # Multi-scale longitudinal honey-oak cathedral rings + crisp dark wood-grain fibers
-                grain_lo = (
-                    0.48 * np.sin(10.0 * phase_y + 0.70 * np.sin(phase_x + plank_phase) + 0.4)
-                    + 0.34 * np.sin(24.0 * phase_y - 0.50 * np.cos(2.0 * phase_x + plank_phase) + 1.6)
-                    + 0.18 * np.sin(46.0 * phase_y + 0.35 * np.sin(3.0 * phase_x) + 2.5)
+                grain_soft = (
+                    0.60 * np.sin(6.0 * phase_y + 0.35 * np.sin(phase_x + plank_phase) + 0.4)
+                    + 0.40 * np.sin(14.0 * phase_y - 0.25 * np.cos(2.0 * phase_x + plank_phase) + 1.5)
                 )
-                # Mipmap-matched crisp honey-oak wood grain (3-6 texels across Y => 1.5-2.8 camera px, surviving OpenGL mipmapping!)
-                fiber_y = max(32, h // 4)
-                fiber_x = max(16, w // 12)
-                fiber_raw = rng.normal(0.0, 1.0, size=(fiber_y, fiber_x)).astype(np.float32)
-                pore_str = np.asarray(
-                    PILImage.fromarray(np.clip((fiber_raw * 0.32 + 0.5) * 255.0, 0.0, 255.0).astype(np.uint8), mode="L")
-                    .resize((w, h), PILImage.Resampling.BICUBIC),
-                    dtype=np.float32,
-                ) / 255.0 - 0.5
-                # Sharper dark oak vessel streaks (4-texel across Y, ~8-texel along X) matching real oak floor Laplacian sharpness
-                ves_y = max(32, h // 4)
-                ves_x = max(24, w // 8)
-                vessel_raw = rng.normal(0.0, 1.0, size=(ves_y, ves_x)).astype(np.float32)
-                vessel_dark = np.clip(vessel_raw - 0.55, 0.0, 2.5)
-                vessel_u8 = np.clip(vessel_dark / 2.5 * 255.0, 0.0, 255.0).astype(np.uint8)
-                vessel_str = np.asarray(
-                    PILImage.fromarray(vessel_u8, mode="L").resize((w, h), PILImage.Resampling.BILINEAR),
-                    dtype=np.float32,
-                ) / 255.0
-                # Fine longitudinal strip lines (width ~3-4 texels)
-                strip_raw = rng.normal(0.0, 0.16, size=(max(32, h // 4), 1)).astype(np.float32)
-                fine_fiber = np.asarray(
-                    PILImage.fromarray(np.clip((strip_raw + 0.5) * 255.0, 0.0, 255.0).astype(np.uint8), mode="L")
-                    .resize((1, h), PILImage.Resampling.BILINEAR),
-                    dtype=np.float32,
-                ) / 255.0 - 0.5
-                mod = plank_tone * (
-                    1.085
-                    + 0.165 * grain_lo
-                    + 0.86 * pore_str
-                    - 0.80 * vessel_str
-                    + 0.88 * fine_fiber
-                )
-                # Crisp dark longitudinal plank V-grooves + staggered cross-plank butt joints (3-4 texel width survives mipmap!)
+                mod = plank_tone * (1.032 + 0.014 * grain_soft)
+                # Subtle soft parallel longitudinal plank gap seams + sparse staggered cross-plank butt joints
                 dist_seam = np.minimum(yy % plank_w, plank_w - (yy % plank_w))
-                seam_y = np.exp(-0.5 * (dist_seam / 2.6) ** 2).astype(np.float32)
+                seam_y = np.exp(-0.5 * (dist_seam / 2.4) ** 2).astype(np.float32)
                 x_joint = ((plank_idx * 317 + 184) % w).astype(np.float32)
                 dist_x = np.minimum(np.abs(xx - x_joint), w - np.abs(xx - x_joint))
                 seam_x = np.exp(-0.5 * (dist_x / 2.2) ** 2).astype(np.float32)
-                seam_mask = np.maximum(seam_y, 0.85 * seam_x)
-                mod = mod * (1.0 - 0.46 * seam_mask)
+                seam_mask = np.maximum(seam_y, 0.72 * seam_x)
+                mod = mod * (1.0 - 0.16 * seam_mask)
                 wood_rgb = np.clip(base_rgb[None, None, :] * mod[:, :, None], 0.0, 255.0).astype(np.uint8)
                 sl[:, :, :3] = wood_rgb
     for b in cfg.get("blocks") or []:
@@ -764,10 +733,13 @@ class _PersistentOffscreenRenderer:
         self._mesh_sig = None
         self._scene = None
         self._fp_buf = np.empty((FP_HEIGHT, FP_WIDTH, 3), dtype=np.uint8)
+        self._fp_wide_buf = None
         self._fp_hd_buf = np.empty((FP_HD_HEIGHT, FP_HD_WIDTH, 3), dtype=np.uint8)
         self._tp_buf = np.empty((TP_HEIGHT, TP_WIDTH, 3), dtype=np.uint8)
         self._fp_cam = mujoco.MjvCamera()
         self._fp_cam.type = mujoco.mjtCamera.mjCAMERA_FIXED
+        self._fp_wide_cam = mujoco.MjvCamera()
+        self._fp_wide_cam.type = mujoco.mjtCamera.mjCAMERA_FIXED
 
     def bind_model(self, model, cam_id):
         if self._gl is None:
@@ -827,6 +799,22 @@ class _PersistentOffscreenRenderer:
         mujoco.mjr_render(vp, self._scene, self._mjr)
         mujoco.mjr_readPixels(self._fp_buf, None, vp, self._mjr)
         return self._fp_buf[::-1].copy()
+
+    def render_fp_wide(self, model, data, opt_fp, cam_wide_id, width, height):
+        self._gl.make_current()
+        self._fp_wide_cam.type = mujoco.mjtCamera.mjCAMERA_FIXED
+        self._fp_wide_cam.fixedcamid = int(cam_wide_id)
+        mujoco.mjv_updateScene(
+            model, data, opt_fp, None, self._fp_wide_cam, mujoco.mjtCatBit.mjCAT_ALL, self._scene
+        )
+        w_i, h_i = int(width), int(height)
+        if self._fp_wide_buf is None or self._fp_wide_buf.shape != (h_i, w_i, 3):
+            self._fp_wide_buf = np.empty((h_i, w_i, 3), dtype=np.uint8)
+        vp = mujoco.MjrRect(0, 0, w_i, h_i)
+        mujoco.mjr_setBuffer(mujoco.mjtFramebuffer.mjFB_OFFSCREEN, self._mjr)
+        mujoco.mjr_render(vp, self._scene, self._mjr)
+        mujoco.mjr_readPixels(self._fp_wide_buf, None, vp, self._mjr)
+        return self._fp_wide_buf[::-1].copy()
 
     def render_fp_hd(self, model, data, opt_fp):
         self._gl.make_current()
@@ -2045,6 +2033,7 @@ class SimEngine:
 
         # Optional precomputed OpenCV radial/tangential distortion remap LUT (built once per scene)
         dist_maps = None
+        dist_maps_wide = None
         cam_intr = cfg.get("camera_intrinsics")
         if (
             isinstance(cam_intr, dict)
@@ -2072,8 +2061,14 @@ class SimEngine:
                 pts = np.stack([gx.ravel(), gy.ravel()], axis=1).reshape(-1, 1, 2).astype(np.float64)
                 undist = cv2.undistortPoints(pts, K_mat, D_vec, P=K_mat).reshape(FP_HEIGHT, FP_WIDTH, 2)
                 dist_maps = (undist[:, :, 0].astype(np.float32), undist[:, :, 1].astype(np.float32))
+                if ids.get("cam_wide_id", -1) >= 0:
+                    dist_maps_wide = (
+                        (undist[:, :, 0] + float(DISTORT_OVERSCAN_X)).astype(np.float32),
+                        (undist[:, :, 1] + float(DISTORT_OVERSCAN_Y)).astype(np.float32),
+                    )
             except Exception:
                 dist_maps = None
+                dist_maps_wide = None
 
         mjv_cam = mujoco.MjvCamera()
         mujoco.mjv_defaultFreeCamera(model, mjv_cam)
@@ -2130,6 +2125,7 @@ class SimEngine:
             "cup_site_id": ids["cup_site_id"],
             "nut_site_id": ids["nut_site_id"],
             "cam_id": ids["cam_id"],
+            "cam_wide_id": ids["cam_wide_id"],
             "blocks": blocks,
             "block_gids": block_gids,
             "block_gid_to_name": block_gid_to_name,
@@ -2137,6 +2133,7 @@ class SimEngine:
             "ep_rgb_gain": ep_rgb_gain,
             "ep_static_grain": ep_static_grain,
             "dist_maps": dist_maps,
+            "dist_maps_wide": dist_maps_wide,
             "turn_asym_sign": turn_asym_sign,
             "warp_asym_sign": warp_asym_sign,
             "arm_zero_drift_xy_mm": arm_zero_drift_xy_mm,
@@ -3973,8 +3970,29 @@ class SimEngine:
             if np.any(np.abs(wb_arr - 1.0) > 1e-4):
                 wb_gains = wb_arr
 
+        dist_maps_wide = ctx.get("dist_maps_wide")
         dist_maps = ctx.get("dist_maps")
-        if dist_maps is not None and img.shape[0] == FP_HEIGHT and img.shape[1] == FP_WIDTH:
+        if (
+            dist_maps_wide is not None
+            and img.shape[0] == FP_HEIGHT + 2 * DISTORT_OVERSCAN_Y
+            and img.shape[1] == FP_WIDTH + 2 * DISTORT_OVERSCAN_X
+        ):
+            try:
+                import cv2  # type: ignore
+
+                img = cv2.remap(
+                    img,
+                    dist_maps_wide[0],
+                    dist_maps_wide[1],
+                    interpolation=cv2.INTER_LINEAR,
+                    borderMode=cv2.BORDER_REPLICATE,
+                )
+            except Exception:
+                img = img[
+                    DISTORT_OVERSCAN_Y : DISTORT_OVERSCAN_Y + FP_HEIGHT,
+                    DISTORT_OVERSCAN_X : DISTORT_OVERSCAN_X + FP_WIDTH,
+                ]
+        elif dist_maps is not None and img.shape[0] == FP_HEIGHT and img.shape[1] == FP_WIDTH:
             try:
                 import cv2  # type: ignore
 
@@ -4311,8 +4329,19 @@ class SimEngine:
         renderer = ctx["_renderer"]
         now = time.monotonic()
 
-        # 1st-person robot camera (640x480 calibrated RGB cached; PNG/YUY2 encoded lazily on demand)
-        rgb_fp = self._apply_camera_realism(ctx, renderer.render_fp(model, data, ctx["opt_fp"]))
+        # 1st-person robot camera (640x480 calibrated RGB cached; overscan render eliminates distortion edge clamping)
+        if ctx.get("dist_maps_wide") is not None and int(ctx.get("cam_wide_id", -1)) >= 0:
+            raw_fp = renderer.render_fp_wide(
+                model,
+                data,
+                ctx["opt_fp"],
+                ctx["cam_wide_id"],
+                FP_WIDTH + 2 * DISTORT_OVERSCAN_X,
+                FP_HEIGHT + 2 * DISTORT_OVERSCAN_Y,
+            )
+        else:
+            raw_fp = renderer.render_fp(model, data, ctx["opt_fp"])
+        rgb_fp = self._apply_camera_realism(ctx, raw_fp)
 
         # HD Web UI 1st-person view (1280x960 in GUI mode; skipped in --headless or idle interactive orbit drag)
         rgb_fp_hd = None

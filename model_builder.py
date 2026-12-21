@@ -83,6 +83,8 @@ C55_TUBE_SEGMENTS = 32        # Continuous turret -> upper arm -> elbow -> forea
 CAM_POS_LOCAL = (0.030, 0.0, 0.164)
 CAM_VISUAL_POS = (0.075, 0.0, 0.1585)  # Legacy front-mounted USB camera on top deck ahead of arm_base
 C55_CAM_POS_LOCAL = (0.0859, 0.0, 0.1550)  # Real c55 ruler-measured optical center & fixed pitch pivot (top deck front 110.9mm - 25.0mm, H=155.0mm)
+DISTORT_OVERSCAN_X = 48   # Extra horizontal render margin (px/side) for lens-distortion remap without edge clamping
+DISTORT_OVERSCAN_Y = 36   # Extra vertical render margin (px/side) for lens-distortion remap without edge clamping
 CAM_FOVY_DEG = 51.69      # Matches K_640 fy=495.424 px at 480px height
 US_BUMPER_LOCAL = (0.112, 0.0, 0.050)
 US_RAY_ORIGIN_X = 0.040   # Strictly inside chassis_main so ray never starts inside a wall
@@ -1105,6 +1107,18 @@ def build_mjcf(cfg=None):
             f'resolution="{iw} {ih}" sensorsize="{iw * 1e-5:.5f} {ih * 1e-5:.5f}" '
             f'focalpixel="{fx_v:.6f} {fy_v:.6f}" principalpixel="{ppx:.6f} {ppy:.6f}"/>'
         )
+        if (
+            bool(cam_intr.get("apply_lens_distortion", True))
+            and isinstance(cam_intr.get("dist_coeffs"), (list, tuple))
+            and any(abs(float(v)) > 1e-7 for v in cam_intr["dist_coeffs"])
+        ):
+            ow = iw + 2 * DISTORT_OVERSCAN_X
+            oh = ih + 2 * DISTORT_OVERSCAN_Y
+            robot_cam_xml += (
+                f'\n      <camera name="robot_cam_wide" pos="{_fmt(cam_pos)}" xyaxes="{_fmt(cam_xyaxes)}" '
+                f'resolution="{ow} {oh}" sensorsize="{ow * 1e-5:.5f} {oh * 1e-5:.5f}" '
+                f'focalpixel="{fx_v:.6f} {fy_v:.6f}" principalpixel="{ppx:.6f} {ppy:.6f}"/>'
+            )
     else:
         robot_cam_xml = (
             f'<camera name="robot_cam" pos="{_fmt(cam_pos)}" xyaxes="{_fmt(cam_xyaxes)}" '
@@ -1124,7 +1138,7 @@ def build_mjcf(cfg=None):
     wall_x = float(wall_cfg.get("x_m", 1.35))
     extended_floor = (ee_style == "c55_real_acrylic") or (wall_x >= 2.4)
     if fl_tex == "wood" and ee_style == "c55_real_acrylic":
-        tex_repeat = "8 8"
+        tex_repeat = "4 8"
         floor_tex_xml = f'<texture name="floor_tex" type="2d" builtin="flat" rgb1="{_fmt(fl_rgb1)}" width="1024" height="1024"/>'
     elif fl_tex == "wood":
         tex_repeat = "60 12"

@@ -1662,21 +1662,33 @@ class C55DigitalTwinTests(unittest.TestCase):
             xml_p = model_builder.build_mjcf(cfg_p)
             self.assertIn('name="cam_head" pos="0.08590 0.00000 0.15500"', xml_p)
             self.assertIn('name="robot_cam" pos="0.08590 0.00000 0.15500"', xml_p)
+            self.assertIn('name="robot_cam_wide" pos="0.08590 0.00000 0.15500"', xml_p)
 
-        # 2. Reusable c55_yellow50_green30 preset in both front_edge (105mm->center 130mm) & center (105mm) modes
+        # 2. Reusable c55_yellow50_green30 preset: default dist_mode="center" & green_align="front_flush", plus optional modes
         self.assertIn("c55_yellow50_green30", scene_presets.PRESETS)
-        cfg_fe, meta_fe = scene_presets.build_c55_yellow50_green30_config({"dist_mode": "front_edge", "yellow_dist_mm": 105.0})
+        cfg_def, meta_def = scene_presets.build_c55_yellow50_green30_config()
+        self.assertEqual(cfg_def["targets"], [])
+        self.assertEqual(len(cfg_def["blocks"]), 2)
+        self.assertAlmostEqual(cfg_def["camera_pitch_deg"], 31.3, places=2)
+        self.assertEqual(meta_def["dist_mode"], "center")
+        self.assertEqual(meta_def["green_align"], "front_flush")
+        self.assertAlmostEqual(meta_def["yellow_center_dist_from_cam_mm"], 105.0, places=1)
+        self.assertAlmostEqual(meta_def["yellow_front_edge_dist_from_cam_mm"], 80.0, places=1)
+        y_x_mm = cfg_def["blocks"][0]["pos_m"][0] * 1000.0
+        g_x_mm = cfg_def["blocks"][1]["pos_m"][0] * 1000.0
+        self.assertAlmostEqual(y_x_mm, 190.9, places=1)
+        self.assertAlmostEqual(g_x_mm, 180.9, places=1)
+        # Yellow front face (y_x - 25) and green front face (g_x - 15) must be strictly coplanar
+        self.assertAlmostEqual(y_x_mm - 25.0, g_x_mm - 15.0, places=3)
+
+        cfg_fe, meta_fe = scene_presets.build_c55_yellow50_green30_config(
+            {"dist_mode": "front_edge", "green_align": "center", "yellow_dist_mm": 105.0}
+        )
         self.assertEqual(cfg_fe["targets"], [])
-        self.assertEqual(len(cfg_fe["blocks"]), 2)
-        self.assertAlmostEqual(cfg_fe["camera_pitch_deg"], 31.3, places=2)
         self.assertAlmostEqual(meta_fe["yellow_front_edge_dist_from_cam_mm"], 105.0, places=1)
         self.assertAlmostEqual(meta_fe["yellow_center_dist_from_cam_mm"], 130.0, places=1)
         self.assertAlmostEqual(cfg_fe["blocks"][0]["pos_m"][0] * 1000.0, 215.9, places=1)
-
-        cfg_ct, meta_ct = scene_presets.build_c55_yellow50_green30_config({"dist_mode": "center", "yellow_dist_mm": 105.0})
-        self.assertEqual(cfg_ct["targets"], [])
-        self.assertAlmostEqual(meta_ct["yellow_center_dist_from_cam_mm"], 105.0, places=1)
-        self.assertAlmostEqual(cfg_ct["blocks"][0]["pos_m"][0] * 1000.0, 190.9, places=1)
+        self.assertAlmostEqual(cfg_fe["blocks"][1]["pos_m"][0] * 1000.0, 215.9, places=1)
 
         # 3. Full-workspace official XACRO IK closure (zero clamped poses & zero linkage gap across X=[210,325], Y=[-70,70], Z=[-20,140])
         asc = scene_presets.C55_ARM_SCALE_TRIAL15

@@ -2324,11 +2324,13 @@ def build_c55_yellow50_green30_config(params=None):
     Supports:
       - `camera_pitch_deg` (or `pitch_deg`): default 31.3 deg (inclinometer 58.7 deg -> 90 - 58.7 = 31.3 deg)
       - `yellow_dist_mm`: horizontal distance from camera optical center X_cam=85.9mm (default 105.0 mm)
-      - `dist_mode`: `"front_edge"` (default: yellow front face at X_cam + 105mm -> center at X_cam + 130mm = 215.9mm)
-                     or `"center"` (yellow center at X_cam + 105mm = 190.9mm)
+      - `dist_mode`: `"center"` (default: yellow center at X_cam + 105mm = 190.9mm, front face at 80mm, bottom crops cleanly at v=480)
+                     or `"front_edge"` (yellow front face at X_cam + 105mm -> center at X_cam + 130mm = 215.9mm)
       - `green_side`: `"right"` (default, -Y) or `"left"` (+Y)
+      - `green_align`: `"front_flush"` (default: 30mm green front face coplanar with 50mm yellow front face -> green_cx = yellow_cx - 10mm)
+                       or `"center"` (green center aligned in X with yellow center)
       - `green_gap_mm`: edge-to-edge gap between yellow 50mm and green 30mm (default 1.0 mm, snug adjacent)
-      - `green_x_offset_mm`: X shift of green center relative to yellow center (default 0.0 mm)
+      - `green_x_offset_mm`: extra X shift of green block (default 0.0 mm)
       - `realism_tier`: `"real_stress"` (default) or `"standard"`
     """
     p = params if isinstance(params, dict) else {}
@@ -2340,13 +2342,16 @@ def build_c55_yellow50_green30_config(params=None):
     if realism_tier not in C55_REALISM_TIERS:
         raise ValueError(f"unknown realism_tier '{realism_tier}'; expected one of {C55_REALISM_TIERS}")
 
-    dist_mode = str(p.get("dist_mode") or "front_edge").strip().lower()
+    dist_mode = str(p.get("dist_mode") or "center").strip().lower()
     if dist_mode not in ("front_edge", "center"):
         raise ValueError(f"unknown dist_mode '{dist_mode}'; expected 'front_edge' or 'center'")
     yellow_dist_mm = float(p.get("yellow_dist_mm", 105.0))
     green_side = str(p.get("green_side") or "right").strip().lower()
     if green_side not in ("right", "left"):
         raise ValueError(f"unknown green_side '{green_side}'; expected 'right' or 'left'")
+    green_align = str(p.get("green_align") or "front_flush").strip().lower()
+    if green_align not in ("front_flush", "center"):
+        raise ValueError(f"unknown green_align '{green_align}'; expected 'front_flush' or 'center'")
     green_gap_mm = max(0.0, float(p.get("green_gap_mm", 1.0)))
     green_x_off_mm = float(p.get("green_x_offset_mm", 0.0))
     yellow_yaw_deg = float(p.get("yellow_yaw_deg", 0.0))
@@ -2393,7 +2398,10 @@ def build_c55_yellow50_green30_config(params=None):
     yellow_cx_mm = cam_x_mm + yellow_dist_mm + (y_half_mm if dist_mode == "front_edge" else 0.0)
     yellow_cy_mm = float(p.get("yellow_y_mm", 0.0))
     side_sign = -1.0 if green_side == "right" else 1.0
-    green_cx_mm = yellow_cx_mm + green_x_off_mm
+    if green_align == "front_flush":
+        green_cx_mm = (yellow_cx_mm - y_half_mm) + g_half_mm + green_x_off_mm
+    else:
+        green_cx_mm = yellow_cx_mm + green_x_off_mm
     green_cy_mm = yellow_cy_mm + side_sign * (y_half_mm + g_half_mm + green_gap_mm)
 
     is_stress = realism_tier == "real_stress"
@@ -2438,6 +2446,7 @@ def build_c55_yellow50_green30_config(params=None):
         "yellow_center_dist_from_cam_mm": round(yellow_cx_mm - cam_x_mm, 2),
         "camera_pos_mm": [round(cam_x_mm, 2), round(cam_y_mm, 2), round(cam_z_mm, 2)],
         "green_side": green_side,
+        "green_align": green_align,
         "green_gap_mm": green_gap_mm,
         "target_block_name": "yellow_50",
         "block_type": "cube_50",
