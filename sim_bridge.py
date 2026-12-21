@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 import urllib.parse
 
 
@@ -52,42 +53,123 @@ def check_health(host, port):
         return False
 
 
-def main(argv=None):
-    args = sys.argv[1:] if argv is None else list(argv)
-    if len(args) < 2:
-        sys.stderr.write("usage: sim_bridge.py <sim://host:port> <remote_cmd...>\n")
-        return 2
+def _split_shell_commands(cmd):
+    """Split a shell command string on unquoted `&&`, `;`, or newlines while preserving quoted arguments."""
+    parts = []
+    buf = []
+    in_single = False
+    in_double = False
+    escaped = False
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and not in_single:
+            buf.append(ch)
+            escaped = True
+            i += 1
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_single and not in_double:
+            if ch == "&" and i + 1 < n and cmd[i + 1] == "&":
+                seg = "".join(buf).strip()
+                if seg:
+                    parts.append(seg)
+                buf = []
+                i += 2
+                continue
+            if ch in (";", "\n"):
+                seg = "".join(buf).strip()
+                if seg:
+                    parts.append(seg)
+                buf = []
+                i += 1
+                continue
+        buf.append(ch)
+        i += 1
+    seg = "".join(buf).strip()
+    if seg:
+        parts.append(seg)
+    return parts
 
-    sim_uri = args[0]
-    remote_cmd = " ".join(args[1:])
-    base_url, host, port = sim_uri_to_http(sim_uri)
 
-    # 1. `python3 - ...` (snapshot_remote, pulse_remote, auto_approach_remote, calibrate_probe_remote, record_remote)
-    m_py = re.search(r"(?:^|[;\s])python3\s+-(?=\s|$)", remote_cmd)
-    if m_py:
-        tail = remote_cmd[m_py.end():].strip()
-        py_args = shlex.split(tail, posix=True) if tail else []
-        fake_ros_dir = str(Path(__file__).resolve().parent / "fake_ros")
-        env = os.environ.copy()
-        prev_pp = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = fake_ros_dir + (os.pathsep + prev_pp if prev_pp else "")
-        env["ROS2CAR_SIM_URL"] = base_url
-        proc = subprocess.run(
-            [sys.executable, "-"] + py_args,
-            stdin=sys.stdin,
-            stdout=sys.stdout,
-            stderr=sys.stderr,
-            env=env,
+def _is_env_preamble(sub):
+    """Return True for harmless shell environment setup segments (source/export/set/cd/true/:)."""
+    s = sub.strip()
+    if not s or s in ("true", ":"):
+        return True
+    return bool(
+        re.match(
+            r"^(?:source|\.|export|unset|set|cd)\s+",
+            s,
         )
-        return proc.returncode
+    )
 
-    # 2. `ros2 topic pub ... /position ...`
-    if "ros2 topic pub" in remote_cmd and "/position" in remote_cmd:
-        mx = re.search(r"\bx\s*:\s*([-+]?\d+(?:\.\d+)?)", remote_cmd)
-        my = re.search(r"\by\s*:\s*([-+]?\d+(?:\.\d+)?)", remote_cmd)
-        mz = re.search(r"\bz\s*:\s*([-+]?\d+(?:\.\d+)?)", remote_cmd)
+
+def _exec_subcommand(sub, host, port, stop_state):
+    """Execute a single parsed shell subcommand against sim_server; returns integer exit code."""
+    s = sub.strip()
+    if not s:
+        return 0
+
+    # Strip trailing benign redirections / `|| true` for control-flow matching
+    s_core = re.sub(r"\s*\|\|\s*true\s*$", "", s).strip()
+    s_core = re.sub(r"\s*(?:\d*>\s*/dev/null|2>&1)\s*", " ", s_core).strip()
+
+    # 0. Harmless environment preamble (`source ...`, `export ROS_DOMAIN_ID=...`, etc.)
+    if _is_env_preamble(s_core):
+        return 0
+
+    # 1. `sleep <sec>` — real wall-clock wait so MuJoCo physics steps settle (e.g. drop free-fall / pump settle)
+    m_sleep = re.match(r"^sleep\s+([0-9]+(?:\.[0-9]+)?)(?:\s|$)", s_core)
+    if m_sleep:
+        dur = max(0.0, min(30.0, float(m_sleep.group(1))))
+        if dur > 0.0:
+            time.sleep(dur)
+        return 0
+
+    # 2. `ros2 service call ... /set_arm_cup ...`
+    if "ros2 service call" in s_core and "/set_arm_cup" in s_core:
+        mval = re.search(r"\bdata\s*:\s*(true|false)\b", s_core, re.IGNORECASE)
+        if not mval:
+            sys.stderr.write(f"sim_bridge: failed to parse pump state from command: {s}\n")
+            return 2
+        on = mval.group(1).lower() == "true"
+        try:
+            status, data = http_json(
+                host, port, "POST", "/api/pump", {"on": on}, timeout=5.0
+            )
+        except Exception as exc:
+            sys.stderr.write(f"sim_bridge: pump failed: {exc}\n")
+            return 1
+        if status >= 400 or not data.get("ok", True):
+            sys.stderr.write(f"sim_bridge: pump rejected: {data}\n")
+            return 1
+        print(f"requester: making request: std_srvs.srv.SetBool_Request(data={on})")
+        print("response: std_srvs.srv.SetBool_Response(success=True, message='ok')")
+        return 0
+
+    # 3. `ros2 topic pub ... /position ...`
+    if "ros2 topic pub" in s_core and "/position" in s_core:
+        mx = re.search(r"\bx\s*:\s*([-+]?\d+(?:\.\d+)?)", s_core)
+        my = re.search(r"\by\s*:\s*([-+]?\d+(?:\.\d+)?)", s_core)
+        mz = re.search(r"\bz\s*:\s*([-+]?\d+(?:\.\d+)?)", s_core)
         if not (mx and my and mz):
-            sys.stderr.write(f"sim_bridge: failed to parse x/y/z from command: {remote_cmd}\n")
+            sys.stderr.write(f"sim_bridge: failed to parse x/y/z from command: {s}\n")
             return 2
         x, y, z = float(mx.group(1)), float(my.group(1)), float(mz.group(1))
         try:
@@ -106,36 +188,22 @@ def main(argv=None):
         print(f"publishing #1: geometry_msgs.msg.Point(x={x}, y={y}, z={z})")
         return 0
 
-    # 3. `ros2 service call ... /set_arm_cup ...`
-    if "ros2 service call" in remote_cmd and "/set_arm_cup" in remote_cmd:
-        mval = re.search(r"\bdata\s*:\s*(true|false)\b", remote_cmd, re.IGNORECASE)
-        if not mval:
-            sys.stderr.write(f"sim_bridge: failed to parse pump state from command: {remote_cmd}\n")
-            return 2
-        on = mval.group(1).lower() == "true"
-        try:
-            status, data = http_json(
-                host, port, "POST", "/api/pump", {"on": on}, timeout=5.0
-            )
-        except Exception as exc:
-            sys.stderr.write(f"sim_bridge: pump failed: {exc}\n")
-            return 1
-        if status >= 400 or not data.get("ok", True):
-            sys.stderr.write(f"sim_bridge: pump rejected: {data}\n")
-            return 1
-        print(f"requester: making request: std_srvs.srv.SetBool_Request(data={on})")
-        print("response: std_srvs.srv.SetBool_Response(success=True, message='ok')")
-        return 0
-
-    # 4. `echo ok`
-    if remote_cmd.strip() == "echo ok" or re.search(r"(?:^|[;\s])echo ok(?:$|[;\s])", remote_cmd):
+    # 4. `echo ok` (health check) & generic `echo ...`
+    if re.match(r"^echo\s+['\"]?ok['\"]?$", s_core):
         if check_health(host, port):
             print("ok")
             return 0
         return 1
+    m_echo = re.match(r"^echo(?:\s+-n)?\s+(.*)$", s_core)
+    if m_echo:
+        msg = m_echo.group(1).strip()
+        if len(msg) >= 2 and msg[0] == msg[-1] and msg[0] in ("'", '"'):
+            msg = msg[1:-1]
+        print(msg)
+        return 0
 
     # 5. `pgrep -fc`
-    if "pgrep -fc" in remote_cmd:
+    if "pgrep -fc" in s_core:
         if check_health(host, port):
             print("1")
             return 0
@@ -143,7 +211,7 @@ def main(argv=None):
         return 1
 
     # 6. `ros2 node list`
-    if "ros2 node list" in remote_cmd:
+    if "ros2 node list" in s_core:
         if check_health(host, port):
             print("/crobot_control_node")
             print("/crobot_arm_node")
@@ -152,20 +220,69 @@ def main(argv=None):
         return 1
 
     # 7. `pkill ... agent_stream_recorder` (without stop.sh cleanup)
-    if "agent_stream_recorder" in remote_cmd and "pkill" in remote_cmd and "rm -f /tmp/agent_" not in remote_cmd:
+    if "agent_stream_recorder" in s_core and "pkill" in s_core and "rm -f /tmp/agent_" not in s_core:
         return 0
 
     # 8. `stop.sh` cleanup (`rm -f /tmp/agent_` or `pkill`)
-    if "rm -f /tmp/agent_" in remote_cmd or "pkill" in remote_cmd:
-        try:
-            http_json(host, port, "POST", "/api/cmd_vel", {"vx": 0.0, "wz": 0.0, "ttl_s": 0.45}, timeout=2.0)
-        except Exception:
-            pass
-        print("remaining=0")
+    if "rm -f /tmp/agent_" in s_core or "pkill" in s_core:
+        if not stop_state.get("sent"):
+            stop_state["sent"] = True
+            try:
+                http_json(host, port, "POST", "/api/cmd_vel", {"vx": 0.0, "wz": 0.0, "ttl_s": 0.45}, timeout=2.0)
+            except Exception:
+                pass
+            if not stop_state.get("has_explicit_echo"):
+                print("remaining=0")
         return 0
 
-    sys.stderr.write(f"sim_bridge: unsupported remote command: {remote_cmd}\n")
+    sys.stderr.write(f"sim_bridge: unsupported remote command: {s}\n")
     return 2
+
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else list(argv)
+    if len(args) < 2:
+        sys.stderr.write("usage: sim_bridge.py <sim://host:port> <remote_cmd...>\n")
+        return 2
+
+    sim_uri = args[0]
+    remote_cmd = " ".join(args[1:])
+    base_url, host, port = sim_uri_to_http(sim_uri)
+
+    # 1. `python3 - ...` (snapshot_remote, pulse_remote, auto_approach_remote, calibrate_probe_remote, record_remote)
+    m_py = re.search(r"(?:^|[;\s&])python3\s+-(?=\s|$)", remote_cmd)
+    if m_py:
+        tail = remote_cmd[m_py.end():].strip()
+        py_args = shlex.split(tail, posix=True) if tail else []
+        fake_ros_dir = str(Path(__file__).resolve().parent / "fake_ros")
+        env = os.environ.copy()
+        prev_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = fake_ros_dir + (os.pathsep + prev_pp if prev_pp else "")
+        env["ROS2CAR_SIM_URL"] = base_url
+        proc = subprocess.run(
+            [sys.executable, "-"] + py_args,
+            stdin=sys.stdin,
+            stdout=sys.stdout,
+            stderr=sys.stderr,
+            env=env,
+        )
+        return proc.returncode
+
+    # 2. Split compound shell commands (`&&`, `;`, newlines) respecting quotes & execute strictly in order
+    subcmds = _split_shell_commands(remote_cmd)
+    if not subcmds:
+        sys.stderr.write(f"sim_bridge: unsupported remote command: {remote_cmd}\n")
+        return 2
+
+    stop_state = {
+        "sent": False,
+        "has_explicit_echo": any("remaining=" in c for c in subcmds),
+    }
+    for sub in subcmds:
+        rc = _exec_subcommand(sub, host, port, stop_state)
+        if rc != 0:
+            return rc
+    return 0
 
 
 if __name__ == "__main__":

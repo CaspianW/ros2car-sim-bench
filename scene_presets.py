@@ -2019,6 +2019,56 @@ def _c55_arm_xy_to_world_m(x_cmd, y_cmd, z_cmd, arm_scale):
     return round(x_m, 4), round(y_m, 4)
 
 
+def _c55_reachable_bowl_grid(arm_scale):
+    """Build zero-chassis arm-reachable bowl candidate grid (X in [245, 315], |Y| in [45, 74], R_xy <= 326)."""
+    grid = []
+    for abs_y in (74.0, 70.0, 65.0, 58.0, 52.0, 45.0):
+        for cx_b in (315.0, 305.0, 295.0, 285.0, 275.0, 265.0, 255.0, 245.0):
+            if math.hypot(cx_b, abs_y) > 326.0:
+                continue
+            for sgn in (1.0, -1.0):
+                cy_b = round(sgn * abs_y, 2)
+                bx_c, by_c = _c55_arm_xy_to_world_m(cx_b, cy_b, -12.0, arm_scale)
+                grid.append((cx_b, cy_b, bx_c, by_c))
+    return grid
+
+
+def _c55_pick_reachable_bowl(wx_m, wy_m, arm_scale, min_clear_m=0.090, pref_clear_m=0.098):
+    """Pick an arm-reachable bowl pose (|Y| <= 74, R_xy <= 326) staying >= min_clear_m from target (wx_m, wy_m)."""
+    pref_sign = 1.0 if wy_m <= 0.0 else -1.0
+    grid = _c55_reachable_bowl_grid(arm_scale)
+    # Order: opposite-Y candidates first, then same-Y front/rear staggered candidates
+    ordered = [g for g in grid if g[1] * pref_sign > 0.0] + [g for g in grid if g[1] * pref_sign < 0.0]
+    best_pref = None
+    best_pref_score = -1.0
+    best_min = None
+    best_min_d = -1.0
+    best_any = None
+    best_any_d = -1.0
+    for cx_b, cy_b, bx_c, by_c in ordered:
+        d_t = math.hypot(bx_c - wx_m, by_c - wy_m)
+        same_side_pen = 0.0 if (cy_b * pref_sign > 0.0) else -0.015
+        if d_t >= pref_clear_m:
+            # Prefer comfortable mid-reach X in [255, 310] & generous clearance
+            comfort = 0.008 if (255.0 <= cx_b <= 310.0) else 0.0
+            score = d_t + same_side_pen + comfort
+            if score > best_pref_score:
+                best_pref_score = score
+                best_pref = ([bx_c, by_c], [cx_b, cy_b], d_t)
+        elif d_t >= min_clear_m:
+            if d_t + same_side_pen > best_min_d:
+                best_min_d = d_t + same_side_pen
+                best_min = ([bx_c, by_c], [cx_b, cy_b], d_t)
+        if d_t > best_any_d:
+            best_any_d = d_t
+            best_any = ([bx_c, by_c], [cx_b, cy_b], d_t)
+    if best_pref is not None:
+        return best_pref
+    if best_min is not None:
+        return best_min
+    return best_any
+
+
 def build_c55_random_pick_config(params=None):
     """Build a reproducible c55 digital-twin config for arbitrary pitch + empty-table or sweet-spot single-block pick.
 
@@ -2266,9 +2316,23 @@ def build_c55_random_pick_config(params=None):
         spec = C55_BLOCK_POOL[btype]
         size_mm = list(spec["size_mm"])
 
+        # Compute approximate contact Z for accurate arm_z_drift world placement
+        arm_scale = cfg["car"]["arm_scale"]
+        sz_mm = float(arm_scale["sx_mm_per_unit"]) * float(arm_scale["sz_ratio"])
+        z_phys = float(arm_scale.get("z_phys_table_cmd", arm_scale.get("z_table_cmd", -22.0)))
+        z_top_est = max(-20.0, z_phys + float(size_mm[2]) / max(1e-6, sz_mm))
+
+        def _bowl_feasible_for_target(cx_cand, cy_cand):
+            if not include_bowl or p.get("bowl_pos_m") is not None or p.get("bowl_arm_xy_cmd") is not None:
+                return True
+            twx, twy = _c55_arm_xy_to_world_m(cx_cand, cy_cand, z_top_est, arm_scale)
+            picked = _c55_pick_reachable_bowl(twx, twy, arm_scale, min_clear_m=0.090, pref_clear_m=0.098)
+            return bool(picked is not None and picked[2] >= 0.090)
+
         # Command XY sampling:
         #   - edge_bias=False (default): exact original sweet-spot X in [245, 315], Y in [-60, 60], hypot <= 315
         #   - edge_bias=True: biases toward lateral |Y| in [35, 65] (70%) or near/far X edges (30%)
+        #   - include_bowl=True (without explicit arm_xy_cmd): ensures an arm-reachable bowl (|Y|<=74, R<=326) fits >=90mm clear
         arm_xy_override = p.get("arm_xy_cmd") or p.get("arm_xyz_cmd")
         if isinstance(arm_xy_override, (list, tuple)) and len(arm_xy_override) >= 2:
             x_cmd = round(_clamp(arm_xy_override[0], 235.0, 325.0), 2)
@@ -2280,29 +2344,24 @@ def build_c55_random_pick_config(params=None):
                 if lateral_mode:
                     cx = rng.uniform(245.0, 315.0)
                     cy = rng.uniform(35.0, 65.0) * (1.0 if rng.random() < 0.5 else -1.0)
-                    if math.hypot(cx, cy) <= 320.0:
+                    if math.hypot(cx, cy) <= 320.0 and _bowl_feasible_for_target(cx, cy):
                         x_cmd, y_cmd = round(cx, 2), round(cy, 2)
                         break
                 else:
                     cx = rng.uniform(236.0, 250.0) if rng.random() < 0.5 else rng.uniform(302.0, 320.0)
                     cy = rng.uniform(-55.0, 55.0)
-                    if math.hypot(cx, cy) <= 322.0:
+                    if math.hypot(cx, cy) <= 322.0 and _bowl_feasible_for_target(cx, cy):
                         x_cmd, y_cmd = round(cx, 2), round(cy, 2)
                         break
         else:
-            x_cmd, y_cmd = 275.0, 0.0
-            for _ in range(200):
+            x_cmd, y_cmd = 275.0, (32.0 if include_bowl else 0.0)
+            for _ in range(250):
                 cx = rng.uniform(245.0, 315.0)
                 cy = rng.uniform(-60.0, 60.0)
-                if math.hypot(cx, cy) <= 315.0:
+                if math.hypot(cx, cy) <= 315.0 and _bowl_feasible_for_target(cx, cy):
                     x_cmd, y_cmd = round(cx, 2), round(cy, 2)
                     break
 
-        # Compute approximate contact Z for accurate arm_z_drift world placement
-        arm_scale = cfg["car"]["arm_scale"]
-        sz_mm = float(arm_scale["sx_mm_per_unit"]) * float(arm_scale["sz_ratio"])
-        z_phys = float(arm_scale.get("z_phys_table_cmd", arm_scale.get("z_table_cmd", -22.0)))
-        z_top_est = max(-20.0, z_phys + float(size_mm[2]) / max(1e-6, sz_mm))
         wx_m, wy_m = _c55_arm_xy_to_world_m(x_cmd, y_cmd, z_top_est, arm_scale)
 
         raw_byaw = p.get("yaw_deg")
@@ -2349,39 +2408,18 @@ def build_c55_random_pick_config(params=None):
                 bowl_pos_m = [bx, by]
                 bowl_arm_xy = [bax, bay]
             else:
-                pref_sign = 1.0 if wy_m <= 0.0 else -1.0
-                best_cand = None
-                best_d = -1.0
-                # Try opposite Y side inside arm reach first, then wider safe tabletop fallback
-                for sgn in (pref_sign, -pref_sign):
-                    for cx_b, cy_b in (
-                        (298.0, sgn * 72.0),
-                        (285.0, sgn * 74.0),
-                        (268.0, sgn * 74.0),
-                        (310.0, sgn * 68.0),
-                        (255.0, sgn * 72.0),
-                    ):
-                        if math.hypot(cx_b, cy_b) > 326.0:
-                            continue
-                        bx_c, by_c = _c55_arm_xy_to_world_m(cx_b, cy_b, -12.0, arm_scale)
-                        d_t = math.hypot(bx_c - wx_m, by_c - wy_m)
-                        if d_t >= 0.098:
-                            bowl_pos_m = [bx_c, by_c]
-                            bowl_arm_xy = [cx_b, cy_b]
-                            break
-                        if d_t > best_d:
-                            best_d = d_t
-                            best_cand = ([bx_c, by_c], [cx_b, cy_b])
-                    if bowl_pos_m is not None:
-                        break
-                if bowl_pos_m is None:
-                    # Guaranteed collision-free fallback outside block footprint
+                picked_bowl = _c55_pick_reachable_bowl(wx_m, wy_m, arm_scale, min_clear_m=0.090, pref_clear_m=0.098)
+                min_phys_clear = 0.5 * (bowl_size_mm[0] / 1000.0) + 0.5 * math.hypot(size_mm[0], size_mm[1]) / 1000.0 + 0.004
+                if picked_bowl is not None and picked_bowl[2] >= 0.090:
+                    bowl_pos_m, bowl_arm_xy = picked_bowl[0], picked_bowl[1]
+                elif picked_bowl is not None and picked_bowl[2] >= min_phys_clear:
+                    bowl_pos_m, bowl_arm_xy = picked_bowl[0], picked_bowl[1]
+                else:
+                    # Only reachable if caller explicitly forced a large 50mm block dead-center (Y~0): keep collision-free fallback
+                    pref_sign = 1.0 if wy_m <= 0.0 else -1.0
                     bx_fb = round(max(0.18, min(0.26, wx_m + (0.04 if wx_m < 0.21 else -0.03))), 4)
                     by_fb = round(pref_sign * max(0.088, abs(wy_m) + 0.095 if abs(wy_m) < 0.02 else 0.088), 4)
-                    if best_cand is not None and best_d >= 0.090:
-                        bowl_pos_m, bowl_arm_xy = best_cand
-                    else:
-                        bowl_pos_m = [bx_fb, by_fb]
+                    bowl_pos_m = [bx_fb, by_fb]
             cfg["targets"] = [
                 {
                     "name": "green_bowl",

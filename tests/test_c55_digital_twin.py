@@ -1257,6 +1257,138 @@ class C55DigitalTwinTests(unittest.TestCase):
         self.assertTrue(tr_bowl.get("dropped_in_bowl"), f"Expected dropped_in_bowl=True, got {tr_bowl}")
         self.assertEqual(tr_bowl.get("verdict"), "DROPPED_IN_BOWL_OK")
 
+    def test_17_sim_bridge_compound_commands_order_and_drop(self):
+        """sim_bridge executes compound &&/; commands in strict order (pump + sleep + double-send /position) without swallowing /set_arm_cup."""
+        import contextlib
+        import sim_bridge
+
+        # 1. Verify quote-preserving command splitting
+        parts = sim_bridge._split_shell_commands(
+            'source /opt/ros/humble/setup.bash && export ROS_DOMAIN_ID=0; '
+            'ros2 service call /set_arm_cup std_srvs/srv/SetBool "{data: false}" && '
+            'sleep 0.5 && '
+            'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 250.0, y: 0.0, z: 110.0}"'
+        )
+        self.assertEqual(len(parts), 5)
+        self.assertIn("/set_arm_cup", parts[2])
+        self.assertEqual(parts[3], "sleep 0.5")
+        self.assertIn("{x: 250.0, y: 0.0, z: 110.0}", parts[4])
+
+        # 2. Live end-to-end compound pick & release.sh --mode drop via sim_bridge (with post_pump_drop_first_move=True!)
+        sim_uri = self.base_url.replace("http://", "sim://")
+        _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {
+                "seed": 7071,
+                "camera_pitch_deg": 30.31,
+                "block_type": "cube_30",
+                "color": "red",
+                "arm_xy_cmd": [270.0, -35.0],
+                "yaw_deg": 0.0,
+                "include_bowl": True,
+                "bowl_arm_xy_cmd": [295.0, 68.0],
+                "post_pump_drop_first_move": True,
+            },
+        )
+        _http_post_json(
+            self.base_url,
+            "/api/scene/config",
+            {"noise": {"arm_y_backlash_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}},
+        )
+
+        # Hover over target, then compound: env source + pump ON + sleep 0.3 + double-send /position touchdown
+        buf_out, buf_err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+            rc_hov = sim_bridge.main([
+                sim_uri,
+                'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 270.0, y: -35.0, z: 25.0}"',
+            ])
+            rc_pick = sim_bridge.main([
+                sim_uri,
+                'source /opt/ros/humble/setup.bash && export ROS_DOMAIN_ID=0 && '
+                'ros2 service call /set_arm_cup std_srvs/srv/SetBool "{data: true}" && '
+                'sleep 0.3 && '
+                'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 270.0, y: -35.0, z: -16.0}" && '
+                'sleep 0.3 && '
+                'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 270.0, y: -35.0, z: -16.0}"',
+            ])
+            rc_carry = sim_bridge.main([
+                sim_uri,
+                'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 270.0, y: -35.0, z: 75.0}" && '
+                'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 295.0, y: 68.0, z: 75.0}" && '
+                'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 295.0, y: 68.0, z: 22.0}"',
+            ])
+        self.assertEqual(rc_hov, 0, buf_err.getvalue())
+        self.assertEqual(rc_pick, 0, buf_err.getvalue())
+        self.assertEqual(rc_carry, 0, buf_err.getvalue())
+        _, tr_mid = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
+        self.assertTrue(tr_mid.get("pump_on"), f"pump should be ON before drop: {tr_mid}")
+        self.assertTrue(tr_mid.get("attached"), f"block should be attached over bowl: {tr_mid}")
+
+        # Compound release.sh --mode drop: pump OFF -> sleep 0.5 (free-fall into bowl) -> double-send lift to Z=110
+        buf_out2, buf_err2 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(buf_out2), contextlib.redirect_stderr(buf_err2):
+            rc_drop = sim_bridge.main([
+                sim_uri,
+                'ros2 service call /set_arm_cup std_srvs/srv/SetBool "{data: false}" && '
+                'sleep 0.5 && '
+                'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 250.0, y: 0.0, z: 110.0}" && '
+                'sleep 0.3 && '
+                'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 250.0, y: 0.0, z: 110.0}"',
+            ])
+        self.assertEqual(rc_drop, 0, buf_err2.getvalue())
+        _, tr_after = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
+        self.assertFalse(tr_after.get("pump_on"), f"/set_arm_cup false was swallowed! {tr_after}")
+        self.assertFalse(tr_after.get("attached"), f"block stayed attached after drop! {tr_after}")
+        self.assertTrue(tr_after.get("dropped_in_bowl"), f"block did not drop into bowl! {tr_after}")
+        self.assertEqual(tr_after.get("verdict"), "DROPPED_IN_BOWL_OK")
+        _, st_after = _http_get_json(self.base_url, "/api/state")
+        self.assertGreater(float(st_after["arm_cmd_xyz"][2]), 95.0, "arm should have lifted to Z=110 after drop")
+
+        # 3. Short-circuit failure: unsupported subcommand aborts immediately without executing trailing command
+        buf_out3, buf_err3 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(buf_out3), contextlib.redirect_stderr(buf_err3):
+            rc_fail = sim_bridge.main([
+                sim_uri,
+                'definitely_unknown_cmd_xyz && ros2 service call /set_arm_cup std_srvs/srv/SetBool "{data: true}"',
+            ])
+        self.assertNotEqual(rc_fail, 0)
+        _, tr_fail = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
+        self.assertFalse(tr_fail.get("pump_on"), "trailing command must not run after earlier failure")
+
+    def test_18_c55_random_pick_bowl_reachability_20_seeds(self):
+        """Across 20 random seeds with include_bowl=True & distractor_count=1, bowl_arm_xy_cmd is 20/20 non-null, |Y|<=74, R<=326, zero overlap."""
+        for idx, sd in enumerate(range(1001, 1021)):
+            edge_b = bool(idx % 2 == 1)
+            cfg_b, meta_b = scene_presets.build_c55_random_pick_config(
+                {
+                    "seed": sd,
+                    "include_bowl": True,
+                    "distractor_count": 1,
+                    "edge_bias": edge_b,
+                }
+            )
+            bowl_cmd = meta_b.get("bowl_arm_xy_cmd")
+            self.assertIsNotNone(bowl_cmd, f"seed={sd} (edge_bias={edge_b}) produced null bowl_arm_xy_cmd: {meta_b}")
+            bx_cmd, by_cmd = float(bowl_cmd[0]), float(bowl_cmd[1])
+            self.assertGreaterEqual(bx_cmd, 245.0, f"seed={sd} bowl X={bx_cmd} < 245")
+            self.assertLessEqual(bx_cmd, 315.0, f"seed={sd} bowl X={bx_cmd} > 315")
+            self.assertLessEqual(abs(by_cmd), 74.0 + 1e-6, f"seed={sd} bowl |Y|={abs(by_cmd)} > 74")
+            self.assertLessEqual(math.hypot(bx_cmd, by_cmd), 326.0 + 1e-6, f"seed={sd} bowl R_xy > 326")
+
+            self.assertEqual(len(cfg_b["targets"]), 1, f"seed={sd} missing bowl target")
+            self.assertEqual(len(cfg_b["blocks"]), 2, f"seed={sd} expected target + 1 distractor")
+            bp = cfg_b["targets"][0]["pos_m"]
+            t_pos = cfg_b["blocks"][0]["pos_m"]
+            d_pos = cfg_b["blocks"][1]["pos_m"]
+            d_tb = math.hypot(t_pos[0] - bp[0], t_pos[1] - bp[1]) * 1000.0
+            d_db = math.hypot(d_pos[0] - bp[0], d_pos[1] - bp[1]) * 1000.0
+            d_td = math.hypot(t_pos[0] - d_pos[0], t_pos[1] - d_pos[1]) * 1000.0
+            self.assertGreaterEqual(d_tb, 90.0 - 0.1, f"seed={sd} target-bowl {d_tb:.1f}mm < 90mm")
+            self.assertGreaterEqual(d_db, 95.0 - 0.1, f"seed={sd} distractor-bowl {d_db:.1f}mm < 95mm")
+            self.assertGreaterEqual(d_td, 85.0 - 0.1, f"seed={sd} target-distractor {d_td:.1f}mm < 85mm")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
