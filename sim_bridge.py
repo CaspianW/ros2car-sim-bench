@@ -54,7 +54,7 @@ def check_health(host, port):
 
 
 def _split_shell_commands(cmd):
-    """Split a shell command string on unquoted `&&`, `;`, or newlines while preserving quoted arguments."""
+    """Split a shell command string on unquoted `&&`, `;`, standalone `&`, or newlines while preserving quotes."""
     parts = []
     buf = []
     in_single = False
@@ -92,6 +92,17 @@ def _split_shell_commands(cmd):
                 buf = []
                 i += 2
                 continue
+            if ch == "&":
+                prev_ch = cmd[i - 1] if i > 0 else ""
+                next_ch = cmd[i + 1] if i + 1 < n else ""
+                # Keep redirection operators (`2>&1`, `<&0`, `&>/dev/null`) intact; split standalone background `&`
+                if prev_ch not in (">", "<") and next_ch != ">":
+                    seg = "".join(buf).strip()
+                    if seg:
+                        parts.append(seg)
+                    buf = []
+                    i += 1
+                    continue
             if ch in (";", "\n"):
                 seg = "".join(buf).strip()
                 if seg:
@@ -108,16 +119,35 @@ def _split_shell_commands(cmd):
 
 
 def _is_env_preamble(sub):
-    """Return True for harmless shell environment setup segments (source/export/set/cd/true/:)."""
+    """Return True for harmless shell environment/scratch-dir setup segments."""
     s = sub.strip()
     if not s or s in ("true", ":"):
         return True
-    return bool(
-        re.match(
-            r"^(?:source|\.|export|unset|set|cd)\s+",
-            s,
-        )
-    )
+    if re.match(r"^(?:source|\.|export|unset|set|cd)\s+", s):
+        return True
+    # Allow benign runtime/log directory creation under /dev/shm/ or /tmp/ (e.g. $ROS2CAR_ROS_ENV)
+    if re.match(
+        r"^mkdir\s+(?:-p\s+)?(?:/dev/shm/|/tmp/)[A-Za-z0-9_./-]+(?:\s+(?:/dev/shm/|/tmp/)[A-Za-z0-9_./-]+)*$",
+        s,
+    ):
+        return True
+    return False
+
+
+def _exec_stop_sh_compound(host, port):
+    """Execute stop.sh's e-stop sequence: zero cmd_vel -> pump off -> remaining=0."""
+    try:
+        http_json(host, port, "POST", "/api/cmd_vel", {"vx": 0.0, "wz": 0.0, "ttl_s": 0.45}, timeout=3.0)
+    except Exception:
+        pass
+    print("estop_cmd_vel=sent")
+    try:
+        http_json(host, port, "POST", "/api/pump", {"on": False}, timeout=5.0)
+    except Exception:
+        pass
+    print("estop_pump_off=sent")
+    print("remaining=0")
+    return 0
 
 
 def _exec_subcommand(sub, host, port, stop_state):
@@ -128,9 +158,13 @@ def _exec_subcommand(sub, host, port, stop_state):
 
     # Strip trailing benign redirections / `|| true` for control-flow matching
     s_core = re.sub(r"\s*\|\|\s*true\s*$", "", s).strip()
-    s_core = re.sub(r"\s*(?:\d*>\s*/dev/null|2>&1)\s*", " ", s_core).strip()
+    s_core = re.sub(
+        r"\s*(?:\d*>\s*(?:/dev/null|/tmp/[A-Za-z0-9_./-]+)|<\s*/dev/null|2>&1|&>\s*/dev/null)\s*",
+        " ",
+        s_core,
+    ).strip()
 
-    # 0. Harmless environment preamble (`source ...`, `export ROS_DOMAIN_ID=...`, etc.)
+    # 0. Harmless environment preamble (`mkdir -p /dev/shm/rcllog`, `source ...`, `export ...`, etc.)
     if _is_env_preamble(s_core):
         return 0
 
@@ -188,7 +222,32 @@ def _exec_subcommand(sub, host, port, stop_state):
         print(f"publishing #1: geometry_msgs.msg.Point(x={x}, y={y}, z={z})")
         return 0
 
-    # 4. `echo ok` (health check) & generic `echo ...`
+    # 3b. `ros2 topic pub ... /cmd_vel ...`
+    if "ros2 topic pub" in s_core and "/cmd_vel" in s_core:
+        mvx = re.search(r"linear\s*:\s*\{[^}]*\bx\s*:\s*([-+]?\d+(?:\.\d+)?)", s_core)
+        mwz = re.search(r"angular\s*:\s*\{[^}]*\bz\s*:\s*([-+]?\d+(?:\.\d+)?)", s_core)
+        vx = float(mvx.group(1)) if mvx else 0.0
+        wz = float(mwz.group(1)) if mwz else 0.0
+        try:
+            status, data = http_json(
+                host, port, "POST", "/api/cmd_vel",
+                {"vx": vx, "wz": wz, "ttl_s": 0.45},
+                timeout=5.0,
+            )
+        except Exception as exc:
+            sys.stderr.write(f"sim_bridge: cmd_vel failed: {exc}\n")
+            return 1
+        if status >= 400 or not data.get("ok", True):
+            sys.stderr.write(f"sim_bridge: cmd_vel rejected: {data}\n")
+            return 1
+        print("publisher: beginning loop")
+        return 0
+
+    # 4. `nohup ros2 launch ...` (start.sh bringup/arm launch — sim_server already hosts virtual nodes)
+    if re.match(r"^(?:nohup\s+)?ros2\s+launch\s+", s_core):
+        return 0 if check_health(host, port) else 1
+
+    # 5. `echo ok` (health check) & generic `echo ...`
     if re.match(r"^echo\s+['\"]?ok['\"]?$", s_core):
         if check_health(host, port):
             print("ok")
@@ -202,28 +261,29 @@ def _exec_subcommand(sub, host, port, stop_state):
         print(msg)
         return 0
 
-    # 5. `pgrep -fc`
-    if "pgrep -fc" in s_core:
+    # 6. `pgrep -fc` / `pgrep -f`
+    if "pgrep -fc" in s_core or re.match(r"^pgrep\s+-[A-Za-z]*f[A-Za-z]*\s+", s_core):
         if check_health(host, port):
             print("1")
             return 0
         print("0")
         return 1
 
-    # 6. `ros2 node list`
+    # 7. `ros2 node list`
     if "ros2 node list" in s_core:
         if check_health(host, port):
             print("/crobot_control_node")
             print("/crobot_arm_node")
+            print("/camera/camera")
             print("/usb_cam_node")
             return 0
         return 1
 
-    # 7. `pkill ... agent_stream_recorder` (without stop.sh cleanup)
+    # 8. `pkill ... agent_stream_recorder` (without stop.sh cleanup)
     if "agent_stream_recorder" in s_core and "pkill" in s_core and "rm -f /tmp/agent_" not in s_core:
         return 0
 
-    # 8. `stop.sh` cleanup (`rm -f /tmp/agent_` or `pkill`)
+    # 9. `stop.sh` cleanup (`rm -f /tmp/agent_` or `pkill`)
     if "rm -f /tmp/agent_" in s_core or "pkill" in s_core:
         if not stop_state.get("sent"):
             stop_state["sent"] = True
@@ -233,6 +293,13 @@ def _exec_subcommand(sub, host, port, stop_state):
                 pass
             if not stop_state.get("has_explicit_echo"):
                 print("remaining=0")
+        return 0
+
+    # 10. Benign scratch log/shm cleanup (`rm -f /tmp/bringup.log ...`, `rm -rf /dev/shm/rcllog`)
+    if re.match(
+        r"^rm\s+-(?:rf|fr|f|r)\s+(?:/dev/shm/|/tmp/)[A-Za-z0-9_.*-]+(?:\s+(?:/dev/shm/|/tmp/)[A-Za-z0-9_.*-]+)*$",
+        s_core,
+    ):
         return 0
 
     sys.stderr.write(f"sim_bridge: unsupported remote command: {s}\n")
@@ -268,7 +335,11 @@ def main(argv=None):
         )
         return proc.returncode
 
-    # 2. Split compound shell commands (`&&`, `;`, newlines) respecting quotes & execute strictly in order
+    # 1b. Compound bash e-stop script from `stop.sh` (contains bash `if`/`for` around zero cmd_vel + pump off + pkill)
+    if "estop_cmd_vel=sent" in remote_cmd and "estop_pump_off=sent" in remote_cmd and "pkill" in remote_cmd:
+        return _exec_stop_sh_compound(host, port)
+
+    # 2. Split compound shell commands (`&&`, `;`, standalone `&`, newlines) respecting quotes & execute strictly in order
     subcmds = _split_shell_commands(remote_cmd)
     if not subcmds:
         sys.stderr.write(f"sim_bridge: unsupported remote command: {remote_cmd}\n")

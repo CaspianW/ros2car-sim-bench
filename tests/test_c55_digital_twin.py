@@ -1297,27 +1297,33 @@ class C55DigitalTwinTests(unittest.TestCase):
             {"noise": {"arm_y_backlash_mm": 0.0, "arm_z_backlash_mm": 0.0, "arm_zero_drift_mm": 0.0}},
         )
 
-        # Hover over target, then compound: env source + pump ON + sleep 0.3 + double-send /position touchdown
+        # Hover over target, then compound with full real $ROS2CAR_ROS_ENV preamble (incl. mkdir -p /dev/shm/rcllog)
+        ros_env = (
+            "mkdir -p /dev/shm/rcllog 2>/dev/null; export ROS_LOG_DIR=/dev/shm/rcllog; "
+            "source /opt/ros/humble/setup.bash; source /home/pi/crobot_ws_ros2/install/setup.bash; "
+            "export ROS_DOMAIN_ID=10; export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp; "
+        )
         buf_out, buf_err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
             rc_hov = sim_bridge.main([
                 sim_uri,
-                'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 270.0, y: -35.0, z: 25.0}"',
+                ros_env + 'timeout 15 ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 270.0, y: -35.0, z: 25.0}" --keep-alive 2',
             ])
             rc_pick = sim_bridge.main([
                 sim_uri,
-                'source /opt/ros/humble/setup.bash && export ROS_DOMAIN_ID=0 && '
-                'ros2 service call /set_arm_cup std_srvs/srv/SetBool "{data: true}" && '
+                ros_env
+                + 'timeout 15 ros2 service call /set_arm_cup std_srvs/srv/SetBool "{data: true}" >/dev/null && '
                 'sleep 0.3 && '
-                'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 270.0, y: -35.0, z: -16.0}" && '
+                'timeout 15 ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 270.0, y: -35.0, z: -16.0}" --keep-alive 1 >/dev/null && '
                 'sleep 0.3 && '
-                'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 270.0, y: -35.0, z: -16.0}"',
+                'timeout 15 ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 270.0, y: -35.0, z: -16.0}" --keep-alive 1 >/dev/null',
             ])
             rc_carry = sim_bridge.main([
                 sim_uri,
-                'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 270.0, y: -35.0, z: 75.0}" && '
-                'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 295.0, y: 68.0, z: 75.0}" && '
-                'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 295.0, y: 68.0, z: 22.0}"',
+                ros_env
+                + 'timeout 15 ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 270.0, y: -35.0, z: 75.0}" --keep-alive 2 && '
+                'timeout 15 ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 295.0, y: 68.0, z: 75.0}" --keep-alive 2 && '
+                'timeout 15 ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 295.0, y: 68.0, z: 22.0}" --keep-alive 2',
             ])
         self.assertEqual(rc_hov, 0, buf_err.getvalue())
         self.assertEqual(rc_pick, 0, buf_err.getvalue())
@@ -1331,11 +1337,12 @@ class C55DigitalTwinTests(unittest.TestCase):
         with contextlib.redirect_stdout(buf_out2), contextlib.redirect_stderr(buf_err2):
             rc_drop = sim_bridge.main([
                 sim_uri,
-                'ros2 service call /set_arm_cup std_srvs/srv/SetBool "{data: false}" && '
+                ros_env
+                + 'timeout 15 ros2 service call /set_arm_cup std_srvs/srv/SetBool "{data: false}" >/dev/null && '
                 'sleep 0.5 && '
-                'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 250.0, y: 0.0, z: 110.0}" && '
+                'timeout 15 ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 250.0, y: 0.0, z: 110.0}" --keep-alive 2 >/dev/null && '
                 'sleep 0.3 && '
-                'ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 250.0, y: 0.0, z: 110.0}"',
+                'timeout 15 ros2 topic pub --once /position geometry_msgs/msg/Point "{x: 250.0, y: 0.0, z: 110.0}" --keep-alive 2 >/dev/null',
             ])
         self.assertEqual(rc_drop, 0, buf_err2.getvalue())
         _, tr_after = _http_get_json(self.base_url, "/api/eval/c55_pick_truth")
