@@ -1786,15 +1786,13 @@ class SimEngine:
 
                 did_physics = False
                 if force_render or phys_accum >= target_period - 0.002:
-                    if phys_accum >= dt_step:
-                        n_sub = min(max_substeps, int(phys_accum // dt_step))
-                        phys_accum = max(0.0, phys_accum - n_sub * dt_step)
-                        if n_sub >= max_substeps and phys_accum > dt_step:
-                            phys_accum = dt_step
+                    if force_render:
+                        n_sub = min(max_substeps, max(substeps_per_frame, int(phys_accum // dt_step)))
                     else:
-                        # Immediate forced tick (e.g. pump/sync/reset) without artificially advancing sim_time by 48 ms
-                        n_sub = 1
-                        phys_accum = max(0.0, phys_accum - dt_step)
+                        n_sub = min(max_substeps, max(1, int(phys_accum // dt_step)))
+                    phys_accum = max(0.0, phys_accum - n_sub * dt_step)
+                    if n_sub >= max_substeps and phys_accum > dt_step:
+                        phys_accum = dt_step
                     did_physics = True
                     for _ in range(n_sub):
                         if self._step_physics(ctx, dt_step):
@@ -3364,12 +3362,19 @@ class SimEngine:
 
         data.ctrl[car_act] = ctx["car_target"]
 
-        # 2. Smooth task-space arm trajectory (default 260 mm/s matching 25kg servos; configurable via car.arm_slew_speed_mps)
+        # 2. Smooth task-space arm trajectory (default 260 mm/s for XY/lifts; configurable via car.arm_slew_speed_mps)
+        #    Synchronize downward Z descent with the -2.2 N downward force cap (~140 mm/s) so touchdown/press windows never expire early.
         arm_slew_mps = float((ctx["cfg"].get("car") or {}).get("arm_slew_speed_mps") or 0.260)
         arm_slew_mps = _clamp(arm_slew_mps, 0.05, 1.0)
-        max_step = arm_slew_mps * dt
         diff = ctx["arm_goal_m"] - ctx["arm_curr_m"]
         dist = float(np.linalg.norm(diff))
+        eff_speed = arm_slew_mps
+        if diff[2] < -1e-6 and dist > 1e-9:
+            max_down_z = min(arm_slew_mps, 0.140)
+            frac_z = abs(float(diff[2])) / dist
+            if eff_speed * frac_z > max_down_z:
+                eff_speed = max_down_z / max(1e-6, frac_z)
+        max_step = eff_speed * dt
         if dist > max_step and dist > 1e-9:
             ctx["arm_curr_m"] += diff * (max_step / dist)
             ctx["arm_slew_done_sim_t"] = None
