@@ -1763,6 +1763,69 @@ class C55DigitalTwinTests(unittest.TestCase):
                     gap_mm = math.hypot(kp["W_rear"][0] - kp["W_rear_ee"][0], kp["W_rear"][1] - kp["W_rear_ee"][1]) * 1000.0
                     self.assertLess(gap_mm, 1e-3, f"4-bar gap at {(x,y,z)}: {gap_mm:.4f}mm")
 
+    def test_21_c55_bellows_cup_realtime_pacing_and_arm_slew_speed(self):
+        """Verify 2-bellows cup/spring/nut remodel, arm_slew_speed_mps config, and ~1.0x wall-clock pacing under dual-view rendering."""
+        # 1. c55_real_acrylic MJCF has 6-turn chrome spring, thickened 3.2mm chrome rod, warm-silver nut, and opaque 2-bellows cup; legacy untouched
+        cfg_c55, _ = scene_presets.build_c55_random_pick_config({"seed": 2026, "empty_table": True})
+        xml_c55 = model_builder.build_mjcf(cfg_c55)
+        self.assertIn('name="spring_ring_5"', xml_c55)
+        self.assertIn('name="spring_core" type="cylinder"', xml_c55)
+        self.assertIn('size="0.00320 ', xml_c55)
+        self.assertIn('name="mat_c55_nut_metal" rgba="0.5200 0.5050 0.4750 1.0"', xml_c55)
+        self.assertIn('name="mat_c55_cup" rgba="0.9850 0.9620 0.9200 1.0" emission="0.0"', xml_c55)
+
+        cfg_leg = scene_presets.get_preset("bench_l1_arm_pick", seed=2026)
+        self.assertNotIn("arm_slew_speed_mps", cfg_leg["car"])
+        xml_leg = model_builder.build_mjcf(cfg_leg)
+        self.assertIn('size="0.00240 0.00900"', xml_leg)
+        self.assertNotIn("mesh_c55_bell_cup", xml_leg)
+
+        # 2. car.arm_slew_speed_mps normalization + runtime lift timing comparison
+        cfg_slow = scene_presets.normalize_scene_config({"car": {"arm_slew_speed_mps": 0.02}}, base=cfg_c55)
+        self.assertAlmostEqual(cfg_slow["car"]["arm_slew_speed_mps"], 0.05, places=3)
+        cfg_fast = scene_presets.normalize_scene_config({"car": {"arm_slew_speed_mps": 2.5}}, base=cfg_c55)
+        self.assertAlmostEqual(cfg_fast["car"]["arm_slew_speed_mps"], 1.0, places=3)
+
+        _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {"seed": 2026, "empty_table": True, "realism_tier": "standard", "post_pump_drop_first_move": False},
+        )
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 270.0, "y": 0.0, "z": -15.0}, "wait_settle": True})
+        _, st0 = _http_get_json(self.base_url, "/api/state")
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 270.0, "y": 0.0, "z": 65.0}, "wait_settle": True})
+        _, st1 = _http_get_json(self.base_url, "/api/state")
+        dt_default_sim = float(st1["sim_time_s"]) - float(st0["sim_time_s"])
+        self.assertLess(dt_default_sim, 1.15, f"Default 260mm/s lift took too long: {dt_default_sim:.3f}s")
+
+        _http_post_json(self.base_url, "/api/scene/config", {"car": {"arm_slew_speed_mps": 0.10}})
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 270.0, "y": 0.0, "z": -15.0}, "wait_settle": True})
+        _, st2 = _http_get_json(self.base_url, "/api/state")
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "arm", "payload": {"x": 270.0, "y": 0.0, "z": 65.0}, "wait_settle": True})
+        _, st3 = _http_get_json(self.base_url, "/api/state")
+        dt_slow_sim = float(st3["sim_time_s"]) - float(st2["sim_time_s"])
+        self.assertGreater(dt_slow_sim, dt_default_sim + 0.35, f"arm_slew_speed_mps=0.10 ({dt_slow_sim:.3f}s) not slower than default ({dt_default_sim:.3f}s)")
+
+        # 3. Non-headless dual-view 10 FPS wall-clock pacing tracks ~1.0x real-time (not 0.27x slow-mo)
+        import sim_engine as _se
+        eng_rt = _se.SimEngine(config=cfg_c55, headless=False)
+        eng_rt.start()
+        try:
+            time.sleep(0.25)
+            w0 = time.monotonic()
+            s0 = float(eng_rt.get_state()["sim_time_s"])
+            for _ in range(20):
+                _ = eng_rt.get_view_jpg("first")
+                _ = eng_rt.get_view_jpg("third")
+                time.sleep(0.10)
+            w1 = time.monotonic()
+            s1 = float(eng_rt.get_state()["sim_time_s"])
+            ratio = (s1 - s0) / max(1e-6, w1 - w0)
+            self.assertGreaterEqual(ratio, 0.80, f"Dual-view real-time ratio too slow: {ratio:.3f}x")
+            self.assertLessEqual(ratio, 1.15, f"Dual-view real-time ratio too fast: {ratio:.3f}x")
+        finally:
+            eng_rt.stop()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

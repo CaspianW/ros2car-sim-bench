@@ -222,6 +222,8 @@ def _resolve_sim_ids(model):
             chassis_gids.add(int(gid))
     wall_gid = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "rear_wall"))
     table_gid = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "tabletop"))
+    nut_sid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "nut_bottom_site")
+    c55_nut_top_z = float(model.site_pos[nut_sid, 2]) + 0.00660 if nut_sid >= 0 else -0.04740
 
     return {
         "jnt_qpos": {k: v[1] for k, v in jnt_info.items()},
@@ -245,7 +247,8 @@ def _resolve_sim_ids(model):
         "cup_plunger_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "cup_plunger"),
         "cam_head_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "cam_head"),
         "cup_site_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "cup_mouth_site"),
-        "nut_site_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "nut_bottom_site"),
+        "nut_site_id": nut_sid,
+        "c55_nut_top_z": c55_nut_top_z,
         "cam_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, "robot_cam"),
         "cam_wide_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, "robot_cam_wide"),
         "spring_core_id": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "spring_core"),
@@ -563,21 +566,36 @@ def _sync_fourbar_visual_links(model, data, ids=None):
             _place_3d_capsule(model, fb.get(f"arm_tube_{k}", -1), pts[k], pts[k + 1])
 
     q_spring = _clamp(data.qpos[jq["cup_spring"]], 0.0, 0.014)
-    z_wrist_bot = -0.0345 if ids.get("is_c55_acrylic") else -0.0325
-    z_nut_top = -0.0479 + q_spring
     ring_ids = ids["spring_ring_ids"]
     n_rings = len(ring_ids)
-    for i, gid in enumerate(ring_ids):
-        if gid >= 0:
-            frac = (i + 0.5) / float(max(1, n_rings))
-            model.geom_pos[gid, 2] = z_nut_top + frac * (z_wrist_bot - z_nut_top)
-
     core_id = ids["spring_core_id"]
-    if core_id >= 0:
-        z_core_top = -0.0312
-        z_core_bot = -0.0488 + q_spring
-        model.geom_pos[core_id, 2] = 0.5 * (z_core_top + z_core_bot)
-        model.geom_size[core_id, 1] = max(0.0005, 0.5 * (z_core_top - z_core_bot))
+    if ids.get("is_c55_acrylic"):
+        z_wrist_bot = -0.03450
+        z_nut_top = float(ids.get("c55_nut_top_z", -0.04740)) + q_spring
+        r_wire = 0.00052
+        z_lo = z_nut_top + r_wire
+        z_hi = max(z_lo + 0.0005, z_wrist_bot - r_wire)
+        for i, gid in enumerate(ring_ids):
+            if gid >= 0:
+                frac = (i + 0.5) / float(max(1, n_rings))
+                model.geom_pos[gid, 2] = z_lo + frac * (z_hi - z_lo)
+        if core_id >= 0:
+            z_core_top = -0.03150
+            z_core_bot = min(z_core_top - 0.0010, z_nut_top - 0.0004)
+            model.geom_pos[core_id, 2] = 0.5 * (z_core_top + z_core_bot)
+            model.geom_size[core_id, 1] = max(0.0005, 0.5 * (z_core_top - z_core_bot))
+    else:
+        z_wrist_bot = -0.0325
+        z_nut_top = -0.0479 + q_spring
+        for i, gid in enumerate(ring_ids):
+            if gid >= 0:
+                frac = (i + 0.5) / float(max(1, n_rings))
+                model.geom_pos[gid, 2] = z_nut_top + frac * (z_wrist_bot - z_nut_top)
+        if core_id >= 0:
+            z_core_top = -0.0312
+            z_core_bot = -0.0488 + q_spring
+            model.geom_pos[core_id, 2] = 0.5 * (z_core_top + z_core_bot)
+            model.geom_size[core_id, 1] = max(0.0005, 0.5 * (z_core_top - z_core_bot))
 
     mujoco.mj_forward(model, data)
 
@@ -1731,7 +1749,9 @@ class SimEngine:
             self._ready_evt.set()
             return
 
-        substeps_per_frame = 12  # 12 * 0.004s = 0.048s (~20.8 Hz render, 250 Hz physics)
+        substeps_per_frame = 12  # 12 * 0.004s = 0.048s (~20.8 Hz nominal render, 250 Hz physics)
+        max_substeps = 60        # cap catch-up to 60 * 0.004s = 0.24s per frame to prevent spiral-of-death
+        phys_accum = 0.0
         last_physics_t = time.monotonic()
         last_render_t = last_physics_t
         last_tp_render_t = last_physics_t
@@ -1741,6 +1761,9 @@ class SimEngine:
             while not self._stop_evt.is_set():
                 t0 = time.monotonic()
                 force_render, post_render_evts, orbit_evts, has_orbit_update, orbit_interactive = self._drain_commands(ctx)
+                if ctx.pop("_reset_phys_clock", False):
+                    phys_accum = 0.0
+                    last_physics_t = time.monotonic()
 
                 # Ultra-fast 3rd-person orbit path: bypasses fp/fp_hd/realism/state snapshot (~15 ms full 1280x960 MSAA)
                 if has_orbit_update and not force_render:
@@ -1755,12 +1778,25 @@ class SimEngine:
 
                 dt_step = float(ctx["model"].opt.timestep)
                 target_period = substeps_per_frame * dt_step
+                max_catchup_s = max_substeps * dt_step
                 now = time.monotonic()
+                dt_wall_phys = max(0.0, now - last_physics_t)
+                last_physics_t = now
+                phys_accum = min(phys_accum + min(dt_wall_phys, max_catchup_s), max_catchup_s)
+
                 did_physics = False
-                if force_render or (now - last_physics_t) >= target_period - 0.002:
-                    last_physics_t = now
+                if force_render or phys_accum >= target_period - 0.002:
+                    if phys_accum >= dt_step:
+                        n_sub = min(max_substeps, int(phys_accum // dt_step))
+                        phys_accum = max(0.0, phys_accum - n_sub * dt_step)
+                        if n_sub >= max_substeps and phys_accum > dt_step:
+                            phys_accum = dt_step
+                    else:
+                        # Immediate forced tick (e.g. pump/sync/reset) without artificially advancing sim_time by 48 ms
+                        n_sub = 1
+                        phys_accum = max(0.0, phys_accum - dt_step)
                     did_physics = True
-                    for _ in range(substeps_per_frame):
+                    for _ in range(n_sub):
                         if self._step_physics(ctx, dt_step):
                             force_render = True
 
@@ -1819,7 +1855,7 @@ class SimEngine:
                         evt.set()
 
                 now = time.monotonic()
-                next_phys_s = (last_physics_t + target_period) - now
+                next_phys_s = max(0.0, target_period - phys_accum) - max(0.0, now - last_physics_t)
                 sleep_s = min(next_phys_s, 0.02)
                 if self._tp_needs_hq_restore:
                     hq_rem = 0.185 - (now - self._last_orbit_interactive_t)
@@ -2110,6 +2146,7 @@ class SimEngine:
         ctx.update({
             "_renderer": renderer,
             "_rebuild_count": prev_rebuild_n,
+            "_reset_phys_clock": True,
             "cfg": copy.deepcopy(cfg),
             "model": model,
             "data": data,
@@ -3327,8 +3364,10 @@ class SimEngine:
 
         data.ctrl[car_act] = ctx["car_target"]
 
-        # 2. Smooth task-space arm trajectory (~140 mm/s) -> analytical 3-DOF IK + parallel wrist
-        max_step = 0.140 * dt
+        # 2. Smooth task-space arm trajectory (default 260 mm/s matching 25kg servos; configurable via car.arm_slew_speed_mps)
+        arm_slew_mps = float((ctx["cfg"].get("car") or {}).get("arm_slew_speed_mps") or 0.260)
+        arm_slew_mps = _clamp(arm_slew_mps, 0.05, 1.0)
+        max_step = arm_slew_mps * dt
         diff = ctx["arm_goal_m"] - ctx["arm_curr_m"]
         dist = float(np.linalg.norm(diff))
         if dist > max_step and dist > 1e-9:

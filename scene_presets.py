@@ -1419,6 +1419,11 @@ def normalize_scene_config(cfg=None, base=None):
             out["car"]["nut_to_cup_mm"] = round(_clamp(car["nut_to_cup_mm"], 8.0, 35.0), 3)
         if "cup_lip_radius_mm" in car and car["cup_lip_radius_mm"] is not None:
             out["car"]["cup_lip_radius_mm"] = round(_clamp(car["cup_lip_radius_mm"], 5.0, 20.0), 3)
+        if "arm_slew_speed_mps" in car:
+            if car["arm_slew_speed_mps"] is not None:
+                out["car"]["arm_slew_speed_mps"] = round(_clamp(car["arm_slew_speed_mps"], 0.05, 1.0), 4)
+            else:
+                out["car"].pop("arm_slew_speed_mps", None)
         if isinstance(car.get("arm_xyz"), (list, tuple)) and len(car["arm_xyz"]) == 3:
             ax, ay, az = (float(v) for v in car["arm_xyz"])
             asc_cur = out["car"].get("arm_scale") if isinstance(out["car"].get("arm_scale"), dict) else None

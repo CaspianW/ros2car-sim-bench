@@ -660,75 +660,118 @@ def _extruded_xz_plate_mesh_xml(name, poly_mm, center_mm, half_thick_m=0.00150):
     return f'    <mesh name="{name}" vertex="{vstr}" face="{fstr}"/>'
 
 
-def _c55_procedural_meshes_xml(nut_to_cup_mm=12.1, cup_mouth_r_m=0.0100):
-    """Generate smooth inline procedural meshes for c55_real_acrylic: bell cup, compact spring coil, hex nut, triangular shark-fin wrist plate."""
+def _c55_procedural_meshes_xml(nut_to_cup_mm=14.0, cup_mouth_r_m=0.0100):
+    """Generate smooth inline procedural meshes for c55_real_acrylic: 2-bellows accordion cup, continuous chrome helical spring, warm-silver hex nut, triangular shark-fin wrist plate."""
     z_bot = -WRIST_DROP_M
     h_cup = max(0.0085, float(nut_to_cup_mm) / 1000.0)
     z_top = z_bot + h_cup
-    r_lip = max(0.0088, min(0.0112, float(cup_mouth_r_m) * 1.10))
-    # 1. Watertight bell-shaped frosted silicone cup: cylindrical neck -> convex mid-belly -> crisp step crease -> thick stepped sealing lip
+    r_lip = max(0.0096, min(0.0106, float(cup_mouth_r_m) * 1.025))
+    r_sleeve = 0.00695
+    r_bellows1 = min(r_lip - 0.00075, max(0.0091, r_lip * 0.92))
+    # 1. Watertight 2-bellows accordion frosted silicone suction cup (strict outward CCW normals):
+    #    - t=0.00..0.40: wide smooth straight cylindrical upper sleeve (OD 13.9mm > hex nut AF 12.6mm)
+    #    - t=0.40..0.48: rounded Waist 1 neck groove (r ~ 5.95 mm)
+    #    - t=0.48..0.71: rounded 1st bellows convex ring (r ~ 9.43 mm)
+    #    - t=0.71..0.77: deep crisp horizontal shadow groove Waist 2 (r ~ 6.35 mm)
+    #    - t=0.77..1.00: wider 2nd bellows & bottom sealing lip (r_lip ~ 10.25 mm) tapering into hollow seal cavity
     outer_pts = [
-        (0.00520, 0.00),
-        (0.00545, 0.04),
-        (0.00550, 0.30),
-        (0.00635, 0.40),
-        (0.00765, 0.52),
-        (0.00815, 0.63),
-        (0.00775, 0.71),
-        (0.00755, 0.74),
-        (0.00885, 0.80),
-        (r_lip, 0.89),
-        (r_lip + 0.00010, 0.96),
-        (r_lip - 0.00035, 1.00),
+        (0.00655, 0.000),
+        (0.00690, 0.014),
+        (r_sleeve, 0.036),
+        (r_sleeve, 0.215),
+        (r_sleeve, 0.388),
+        (0.00660, 0.415),
+        (0.00605, 0.440),
+        (0.00595, 0.460),
+        (0.00640, 0.482),
+        (0.00775, 0.518),
+        (0.00890, 0.560),
+        (r_bellows1, 0.602),
+        (r_bellows1 - 0.00008, 0.638),
+        (0.00865, 0.674),
+        (0.00735, 0.706),
+        (0.00645, 0.730),
+        (0.00635, 0.748),
+        (0.00665, 0.768),
+        (0.00805, 0.802),
+        (0.00940, 0.846),
+        (r_lip - 0.00010, 0.894),
+        (r_lip + 0.00008, 0.938),
+        (r_lip - 0.00015, 0.976),
+        (r_lip - 0.00060, 1.000),
     ]
     inner_pts = [
-        (r_lip - 0.00185, 1.00),
-        (r_lip - 0.00215, 0.86),
-        (0.00585, 0.65),
-        (0.00330, 0.36),
-        (0.00315, 0.03),
-        (0.00520, 0.00),
+        (r_lip - 0.00180, 1.000),
+        (r_lip - 0.00175, 0.922),
+        (0.00560, 0.758),
+        (0.00720, 0.610),
+        (0.00465, 0.452),
+        (0.00385, 0.160),
+        (0.00385, 0.024),
+        (0.00615, 0.000),
     ]
     cup_prof = [(r, z_top - t * h_cup) for r, t in (outer_pts + inner_pts)]
-    cup_mesh = _rev_mesh_xml("mesh_c55_bell_cup", cup_prof, n_seg=40)
+    cup_mesh = _rev_mesh_xml("mesh_c55_bell_cup", cup_prof, n_seg=48)
 
-    # 2. Compact bright stainless-steel helical spring coil torus (R=4.15 mm, wire r=0.44 mm, ~7.5 deg pitch)
-    nu, nv = 28, 10
-    R_coil, r_wire, pitch_amp = 0.00415, 0.00044, 0.00058
+    # 2. Bright polished chrome helical spring single-turn open-helix mesh (R=5.00 mm, wire r=0.52 mm, 6 seamless turns)
+    #    Starts/ends at u=-pi/2 (back side away from macro profile) with left-hand front slope matching real photo.
+    nu, nv = 32, 10
+    R_coil, r_wire, pitch = 0.00500, 0.00052, 0.00198
+    u0 = -0.5 * math.pi
     s_verts, s_faces = [], []
-    for iu in range(nu):
-        u = 2.0 * math.pi * iu / float(nu)
+    tx_dz = -pitch / (2.0 * math.pi)
+    t_len = math.hypot(R_coil, tx_dz)
+    for iu in range(nu + 1):
+        frac = iu / float(nu)
+        u = u0 + 2.0 * math.pi * frac
         cu, su = math.cos(u), math.sin(u)
-        z_off = pitch_amp * su
+        cx, cy, cz = R_coil * cu, R_coil * su, (0.5 - frac) * pitch
+        # Orthonormal cross-section basis (N = radial outward, B = T x N)
+        tx, ty, tz = (-R_coil * su) / t_len, (R_coil * cu) / t_len, tx_dz / t_len
+        nx, ny, nz = cu, su, 0.0
+        bx = ty * nz - tz * ny
+        by = tz * nx - tx * nz
+        bz = tx * ny - ty * nx
         for iv in range(nv):
             v = 2.0 * math.pi * iv / float(nv)
             cv, sv = math.cos(v), math.sin(v)
-            rr = R_coil + r_wire * cv
-            s_verts.extend((rr * cu, rr * su, z_off + r_wire * sv))
+            s_verts.extend((
+                cx + r_wire * (cv * nx + sv * bx),
+                cy + r_wire * (cv * ny + sv * by),
+                cz + r_wire * (cv * nz + sv * bz),
+            ))
     for iu in range(nu):
-        iun = (iu + 1) % nu
         for iv in range(nv):
             ivn = (iv + 1) % nv
             a = iu * nv + iv
-            b = iun * nv + iv
-            c = iun * nv + ivn
+            b = (iu + 1) * nv + iv
+            c = (iu + 1) * nv + ivn
             d = iu * nv + ivn
             s_faces.extend((a, b, c, a, c, d))
+    # Watertight end caps at s=0 and s=1
+    c0_idx = len(s_verts) // 3
+    s_verts.extend((R_coil * math.cos(u0), R_coil * math.sin(u0), 0.5 * pitch))
+    c1_idx = c0_idx + 1
+    s_verts.extend((R_coil * math.cos(u0), R_coil * math.sin(u0), -0.5 * pitch))
+    for iv in range(nv):
+        ivn = (iv + 1) % nv
+        s_faces.extend((c0_idx, ivn, iv))
+        s_faces.extend((c1_idx, nu * nv + iv, nu * nv + ivn))
     spring_mesh = (
         f'    <mesh name="mesh_c55_spring_coil" '
         f'vertex="{" ".join(f"{v:.5f}" for v in s_verts)}" '
         f'face="{" ".join(str(idx) for idx in s_faces)}"/>'
     )
 
-    # 3. Crisp split-normal 6-faceted polished stainless/nickel M8/M10 pneumatic fitting hex nut (~14.6 mm across flats, 7.4 mm height)
-    h_nut = 0.00740
-    r_hex = 0.01460 / math.sqrt(3.0)
-    r_top = 0.00635
-    r_wash = 0.00720
-    r_in = 0.00300
+    # 3. Crisp split-normal 6-faceted brushed warm-silver/nickel hex nut (~12.6 mm AF, 6.6 mm height; narrower than 13.8 mm silicone sleeve OD)
+    h_nut = 0.00660
+    r_hex = 0.01260 / math.sqrt(3.0)
+    r_top = 0.00580
+    r_wash = 0.00625
+    r_in = 0.00315
     z_hi = z_top + h_nut
-    z_sh = z_top + h_nut - 0.00115
-    z_lo = z_top + 0.00100
+    z_sh = z_top + h_nut - 0.00090
+    z_lo = z_top + 0.00085
     z_bot = z_top
     nv_verts, nv_faces = [], []
 
@@ -869,19 +912,24 @@ def _c55_wrist_assembly_xml():
     return "\n".join(lines)
 
 
-def _spring_coil_geoms(end_effector_style="legacy", nut_to_cup_mm=13.5):
-    """Exposed coil spring rings around central steel rod inside arm_ee."""
+def _spring_coil_geoms(end_effector_style="legacy", nut_to_cup_mm=14.0):
+    """Exposed coil spring rings around central chrome steel plunger rod inside arm_ee."""
     if str(end_effector_style or "legacy") == "c55_real_acrylic":
-        z_nut_top = -WRIST_DROP_M + float(nut_to_cup_mm) / 1000.0 + 0.00740
-        z_lo = min(-0.0405, z_nut_top + 0.0012)
-        z_hi = -0.0354
-        n_coils = 5 if (z_hi - z_lo) < 0.0105 else 6
-        zs = [z_lo + (z_hi - z_lo) * (i / float(max(1, n_coils - 1))) for i in range(n_coils)]
-        z_mid = 0.5 * (z_nut_top + z_hi)
-        hz_rod = max(0.0040, 0.5 * (z_hi - z_nut_top) + 0.0008)
+        z_nut_top = -WRIST_DROP_M + float(nut_to_cup_mm) / 1000.0 + 0.00660
+        r_wire = 0.00052
+        z_wrist_bot = -0.03450
+        # 6 continuous turns strictly bounded within [z_nut_top + r_wire, z_wrist_bot - r_wire] (zero nut clip, zero top stub)
+        z_lo = z_nut_top + r_wire
+        z_hi = max(z_lo + 0.0005, z_wrist_bot - r_wire)
+        n_coils = 6
+        zs = [z_lo + (z_hi - z_lo) * ((i + 0.5) / float(n_coils)) for i in range(n_coils)]
+        z_core_top = -0.03150
+        z_core_bot = min(z_core_top - 0.0010, z_nut_top - 0.0004)
+        z_mid = 0.5 * (z_core_top + z_core_bot)
+        hz_rod = max(0.0040, 0.5 * (z_core_top - z_core_bot))
         lines = [
-            f'          <geom name="spring_core" type="cylinder" pos="0 0 {z_mid:.5f}" size="0.00220 {hz_rod:.5f}" '
-            'material="mat_c55_thread_rod" contype="0" conaffinity="0"/>'
+            f'          <geom name="spring_core" type="cylinder" pos="0 0 {z_mid:.5f}" size="0.00320 {hz_rod:.5f}" '
+            'material="mat_spring_steel" contype="0" conaffinity="0"/>'
         ]
         for i, zv in enumerate(zs):
             lines.append(
@@ -976,15 +1024,15 @@ def _hex_nut_geoms(nut_style="matte_cyl", nut_to_cup_mm=13.5, end_effector_style
     )
     if str(end_effector_style or "legacy") == "c55_real_acrylic":
         nut_mid_z = nut_bottom_z + 0.00370
-        top_bevel_z = nut_bottom_z + 0.00690
+        top_bevel_z = nut_bottom_z + 0.00630
         lines = [
-            # Preserve exact collision geom name/footprint while rendering high-fidelity chamfered 6-sided M8/M10 metallic nut (~14.6 mm AF)
+            # Preserve exact collision geom name/footprint while rendering high-fidelity chamfered 6-sided warm-silver hex nut (~12.6 mm AF, 6.6 mm H)
             f'            <geom name="hex_nut" type="cylinder" pos="0 0.00025 {nut_mid_z:.5f}" '
             'size="0.00740 0.00370" rgba="0 0 0 0" mass="0.025" contype="4" conaffinity="1"/>',
             '            <geom name="hex_nut_vis" type="mesh" mesh="mesh_c55_hex_nut" pos="0 0.00025 0.00000" '
             'material="mat_c55_nut_metal" contype="0" conaffinity="0"/>',
             f'            <geom name="hex_nut_chamfer" type="cylinder" pos="0 0.00025 {top_bevel_z:.5f}" '
-            'size="0.00630 0.00035" material="mat_c55_nut_bevel" contype="0" conaffinity="0"/>',
+            'size="0.00565 0.00028" material="mat_c55_nut_bevel" contype="0" conaffinity="0"/>',
             site_line,
         ]
         return "\n".join(lines)
@@ -1286,12 +1334,12 @@ def build_mjcf(cfg=None):
             '\n    <material name="mat_c55_spacer" rgba="0.9850 0.9820 0.9650 1.0" emission="0.34" specular="0.24" shininess="0.32"/>'
             '\n    <material name="mat_c55_red_collar" rgba="0.9400 0.2400 0.1400 1.0" specular="0.38" shininess="0.48"/>'
             '\n    <material name="mat_c55_tube" rgba="0.9650 0.9650 0.9550 0.88" emission="0.16" specular="0.30" shininess="0.38"/>'
-            '\n    <material name="mat_spring_steel" rgba="0.8400 0.8650 0.8950 1.0" specular="1.00" shininess="0.97" reflectance="0.36"/>'
-            '\n    <material name="mat_c55_thread_rod" rgba="0.6200 0.6400 0.6700 1.0" specular="0.90" shininess="0.90"/>'
-            '\n    <material name="mat_c55_nut_metal" rgba="0.2200 0.2300 0.2500 1.0" specular="1.00" shininess="0.97" reflectance="0.38"/>'
-            '\n    <material name="mat_c55_nut_bevel" rgba="0.8200 0.8400 0.8700 1.0" specular="1.00" shininess="0.99" reflectance="0.52"/>'
-            '\n    <material name="mat_c55_cup" rgba="0.9950 0.9900 0.9800 0.90" emission="0.0" specular="0.24" shininess="0.30"/>'
-            '\n    <material name="mat_c55_cup_bore" rgba="0.4800 0.4800 0.5000 0.12" emission="0.0" specular="0.08" shininess="0.12"/>'
+            '\n    <material name="mat_spring_steel" rgba="0.8800 0.9000 0.9250 1.0" specular="1.00" shininess="0.72" reflectance="0.65"/>'
+            '\n    <material name="mat_c55_thread_rod" rgba="0.7800 0.8000 0.8250 1.0" specular="0.96" shininess="0.72" reflectance="0.50"/>'
+            '\n    <material name="mat_c55_nut_metal" rgba="0.5200 0.5050 0.4750 1.0" specular="1.00" shininess="0.52" reflectance="0.52"/>'
+            '\n    <material name="mat_c55_nut_bevel" rgba="0.8800 0.8650 0.8350 1.0" specular="1.00" shininess="0.88" reflectance="0.64"/>'
+            '\n    <material name="mat_c55_cup" rgba="0.9850 0.9620 0.9200 1.0" emission="0.0" specular="0.20" shininess="0.24" reflectance="0.02"/>'
+            '\n    <material name="mat_c55_cup_bore" rgba="0.4400 0.4400 0.4600 0.18" emission="0.0" specular="0.08" shininess="0.12"/>'
             '\n    <material name="mat_c55_servo_blue" rgba="0.0950 0.3900 0.8000 1.0" specular="0.72" shininess="0.80" reflectance="0.10"/>'
         )
         wrist_visual_xml = _c55_wrist_assembly_xml()
@@ -1307,7 +1355,7 @@ def build_mjcf(cfg=None):
             f'            <geom name="cup_mouth" type="cylinder" pos="0 0 -0.06575" size="{cup_mouth_r_m:.5f} 0.00225"\n'
             f'                  rgba="0 0 0 0" mass="0.02" friction="{cup_fric}"{cup_prio_xml} condim="4"\n'
             '                  contype="4" conaffinity="1" solimp="0.95 0.99 0.001" solref="0.01 1"/>\n'
-            f'            <geom name="cup_bore_vis" type="cylinder" pos="0 0 {z_cup_top - 0.00210:.5f}" size="0.00260 0.00200"\n'
+            f'            <geom name="cup_bore_vis" type="cylinder" pos="0 0 {z_cup_top - 0.00265:.5f}" size="0.00310 0.00255"\n'
             '                  material="mat_c55_cup_bore" contype="0" conaffinity="0"/>\n'
             '            <geom name="cup_bell_vis" type="mesh" mesh="mesh_c55_bell_cup" pos="0 0 0"\n'
             '                  material="mat_c55_cup" contype="0" conaffinity="0"/>\n'
@@ -1562,7 +1610,7 @@ def build_mjcf(cfg=None):
     <position name="act_car_yaw" joint="car_yaw" kp="180" kv="22" ctrlrange="-100 100"/>
     <position name="act_arm_yaw" joint="arm_yaw" kp="120" kv="8.0" ctrlrange="-1.57 1.57" forcerange="-3.0 3.0"/>
     <position name="act_arm_r" joint="arm_r" kp="900" kv="45.0" ctrlrange="0.025 0.34" forcerange="-8.0 8.0"/>
-    <position name="act_arm_z" joint="arm_z" kp="900" kv="45.0" ctrlrange="-0.16 0.15" forcerange="-2.2 2.2"/>
+    <position name="act_arm_z" joint="arm_z" kp="900" kv="45.0" ctrlrange="-0.16 0.15" forcerange="-2.2 4.8"/>
   </actuator>
 
   <keyframe>
