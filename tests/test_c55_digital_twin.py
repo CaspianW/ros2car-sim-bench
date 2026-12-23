@@ -1826,6 +1826,84 @@ class C55DigitalTwinTests(unittest.TestCase):
         finally:
             eng_rt.stop()
 
+    def test_22_shadow_twin_tier_y_offset_and_seal_coverage_z_gate(self):
+        """Verify shadow_twin zero-secondary-noise tier, arm_scale.y_offset_m, and cup_seal_coverage vertical Z gate."""
+        # 1. shadow_twin zeros all secondary synthetic arm noise & post_pump_drop_first_move while keeping strict seal & c55 visuals
+        cfg_sh, meta_sh = scene_presets.build_c55_random_pick_config({
+            "seed": 2026,
+            "empty_table": True,
+            "realism_tier": "shadow_twin",
+            "arm_scale": {"y_offset_m": 0.0125, "x_base_m": 0.252},
+        })
+        self.assertEqual(meta_sh["realism_tier"], "shadow_twin")
+        self.assertEqual(cfg_sh["car"]["end_effector_style"], "c55_real_acrylic")
+        self.assertFalse(cfg_sh["firmware"]["post_pump_drop_first_move"])
+        self.assertTrue(cfg_sh["noise"]["strict_suction_seal"])
+        self.assertAlmostEqual(cfg_sh["noise"]["suction_min_coverage"], 0.92, places=3)
+        self.assertAlmostEqual(cfg_sh["noise"]["overpress_reject_mm"], 25.0, places=2)
+        for k_zero in (
+            "arm_polar_warp_mm", "arm_gravity_sag_mm", "arm_low_z_forward_mm", "arm_low_z_compress_mm",
+            "arm_xy_jitter_mm", "arm_z_jitter_mm", "arm_y_backlash_mm", "arm_z_backlash_mm",
+            "arm_z_drift_deg", "arm_zero_drift_mm", "arm_deadband_mm", "arm_noise_mm",
+        ):
+            self.assertEqual(float(cfg_sh["noise"][k_zero]), 0.0, f"shadow_twin must zero {k_zero}")
+        self.assertAlmostEqual(cfg_sh["car"]["arm_scale"]["y_offset_m"], 0.0125, places=5)
+        self.assertAlmostEqual(cfg_sh["car"]["arm_scale"]["x_base_m"], 0.252, places=5)
+
+        # 2. arm_scale.y_offset_m exact forward/inverse roundtrip (default 0.0 leaves existing presets unchanged)
+        asc = cfg_sh["car"]["arm_scale"]
+        p_loc = model_builder.arm_cmd_to_local_m([260.0, 20.0, 10.0], arm_scale=asc)
+        p_loc_0 = model_builder.arm_cmd_to_local_m([260.0, 20.0, 10.0], arm_scale={**asc, "y_offset_m": 0.0})
+        self.assertAlmostEqual(p_loc[1] - p_loc_0[1], 0.0125, places=5)
+        cmd_rt = model_builder.local_m_to_arm_cmd(p_loc, arm_scale=asc)
+        self.assertAlmostEqual(cmd_rt[0], 260.0, places=1)
+        self.assertAlmostEqual(cmd_rt[1], 20.0, places=1)
+        self.assertAlmostEqual(cmd_rt[2], 10.0, places=1)
+
+        # 3. real_stress and standard defaults strictly unchanged
+        cfg_st, _ = scene_presets.build_c55_random_pick_config({"seed": 2026, "empty_table": True, "realism_tier": "real_stress"})
+        self.assertGreater(cfg_st["noise"]["arm_polar_warp_mm"], 0.0)
+        self.assertTrue(cfg_st["firmware"]["post_pump_drop_first_move"])
+
+        # 4. cup_seal_coverage vertical Z gate: 0.0 when hovering unattached at Z=80, >0.92 at touchdown & when attached at Z=80
+        _http_post_json(
+            self.base_url,
+            "/api/scene/c55_random_pick",
+            {
+                "seed": 404,
+                "realism_tier": "shadow_twin",
+                "block_type": "cube_40",
+                "color": "yellow",
+                "arm_xy_cmd": [270.0, 0.0],
+                "yaw_deg": 0.0,
+            },
+        )
+        # Unattached high hover directly above yellow block -> cup_seal_coverage MUST be strictly 0.0
+        _, r_hi = _http_post_json(
+            self.base_url,
+            "/api/shadow/step",
+            {"cmd_type": "arm", "payload": {"x": 270.0, "y": 0.0, "z": 80.0}, "wait_settle": True},
+        )
+        self.assertIsNone(r_hi.get("attached_block"))
+        self.assertEqual(float(r_hi.get("cup_seal_coverage", -1.0)), 0.0, f"High hover Z=80 must report 0.0 seal, got {r_hi}")
+
+        # Touchdown & attach -> seal >= 0.92 both at touchdown and while lifted attached at Z=80
+        _http_post_json(self.base_url, "/api/shadow/step", {"cmd_type": "pump", "payload": {"on": True}, "wait_settle": True})
+        _, r_td = _http_post_json(
+            self.base_url,
+            "/api/shadow/step",
+            {"cmd_type": "arm", "payload": {"x": 270.0, "y": 0.0, "z": -6.0}, "wait_settle": True},
+        )
+        self.assertGreaterEqual(float(r_td.get("cup_seal_coverage", 0.0)), 0.92)
+        self.assertIsNotNone(r_td.get("attached_block"))
+        _, r_lift = _http_post_json(
+            self.base_url,
+            "/api/shadow/step",
+            {"cmd_type": "arm", "payload": {"x": 270.0, "y": 0.0, "z": 80.0}, "wait_settle": True},
+        )
+        self.assertIsNotNone(r_lift.get("attached_block"))
+        self.assertGreaterEqual(float(r_lift.get("cup_seal_coverage", 0.0)), 0.92)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

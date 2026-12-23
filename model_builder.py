@@ -147,8 +147,9 @@ def arm_cmd_to_local_m(arm_xyz, arm_scale=None):
             max(0.0, (z_arm - ARM_Z_REF) * ARM_Z_SCALE),
         )
     x_ref, x_base_m, sx_m, sy_m, sz_m, z_ref, z_drift, z_drift_ref = resolve_arm_scale(arm_scale)
+    y_offset_m = float(arm_scale.get("y_offset_m", 0.0))
     x_m = x_base_m + sx_m * ((x_arm - x_ref) + z_drift * (z_arm - z_drift_ref))
-    y_m = sy_m * y_arm
+    y_m = y_offset_m + sy_m * y_arm
     z_m = max(0.0, (z_arm - z_ref) * sz_m)
     return (x_m, y_m, z_m)
 
@@ -173,9 +174,10 @@ def local_m_to_arm_cmd(pos_local_m, arm_scale=None):
             round(ARM_Z_REF + z_m / ARM_Z_SCALE, 2),
         ]
     x_ref, x_base_m, sx_m, sy_m, sz_m, z_ref, z_drift, z_drift_ref = resolve_arm_scale(arm_scale)
+    y_offset_m = float(arm_scale.get("y_offset_m", 0.0))
     z_cmd = z_ref + z_m / max(1e-9, sz_m)
     x_cmd = x_ref + (x_m - x_base_m) / max(1e-9, sx_m) - z_drift * (z_cmd - z_drift_ref)
-    y_cmd = y_m / max(1e-9, sy_m)
+    y_cmd = (y_m - y_offset_m) / max(1e-9, sy_m)
     return [round(x_cmd, 2), round(y_cmd, 2), round(z_cmd, 2)]
 
 

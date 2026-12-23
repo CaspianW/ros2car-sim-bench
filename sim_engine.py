@@ -3769,10 +3769,15 @@ class SimEngine:
             b_id = b["body_id"]
             p2 = data.xpos[b_id]
             R2 = data.xmat[b_id].reshape(3, 3)
-            _, _, _, half_u, half_v, align, u_idx, v_idx, _ = block_upward_face(R2, b["size_m"])
+            axis_idx, sign, half_h, half_u, half_v, align, u_idx, v_idx, _ = block_upward_face(R2, b["size_m"])
             if align < 0.96:
                 continue
             loc = R2.T @ (p_cup - p2)
+            # Only report non-zero seal coverage when attached to this block OR within vertical contact window [-15, +18] mm
+            if ctx["attached_idx"] != b["idx"]:
+                dz_top = sign * float(loc[axis_idx]) - half_h
+                if not (-0.015 <= dz_top <= 0.018):
+                    continue
             cov = compute_cup_top_coverage(float(loc[u_idx]), float(loc[v_idx]), half_u, half_v, radius_m=cup_r_m)
             if cov > best_cov:
                 best_cov = cov

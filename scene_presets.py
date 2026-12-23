@@ -121,7 +121,7 @@ LIGHTING_PRESETS = {
 }
 
 C55_ARM_SHADOW_MODES = ("none", "realistic", "harsh_overhead")
-C55_REALISM_TIERS = ("standard", "real_stress")
+C55_REALISM_TIERS = ("standard", "real_stress", "shadow_twin")
 BLOCK_FINISHES = ("matte", "glossy_varnish")
 C55_EDGE_ZONES = ("any", "left", "right", "near_left", "near_right", "far_left", "far_right")
 
@@ -1399,6 +1399,7 @@ def normalize_scene_config(cfg=None, base=None):
                     ("sz_ratio", 0.30, 3.00, 5),
                     ("x_ref", 100.0, 350.0, 3),
                     ("x_base_m", 0.05, 0.35, 5),
+                    ("y_offset_m", -0.10, 0.10, 5),
                     ("z_table_cmd", -80.0, 40.0, 3),
                     ("z_phys_table_cmd", -80.0, 40.0, 3),
                     ("arm_z_drift", -0.5, 0.5, 5),
@@ -2102,10 +2103,11 @@ def _c55_arm_xy_to_world_m(x_cmd, y_cmd, z_cmd, arm_scale):
     sy_m = sx_m * float(arm_scale.get("sy_ratio", 1.665))
     x_ref = float(arm_scale.get("x_ref", 250.0))
     x_base_m = float(arm_scale.get("x_base_m", 0.185))
+    y_offset_m = float(arm_scale.get("y_offset_m", 0.0))
     z_drift = float(arm_scale.get("arm_z_drift", 0.0322))
     z_drift_ref = float(arm_scale.get("z_drift_ref", 31.0))
     x_m = x_base_m + sx_m * ((float(x_cmd) - x_ref) + z_drift * (float(z_cmd) - z_drift_ref))
-    y_m = sy_m * float(y_cmd)
+    y_m = y_offset_m + sy_m * float(y_cmd)
     return round(x_m, 4), round(y_m, 4)
 
 
@@ -2670,7 +2672,7 @@ def build_c55_random_pick_config(params=None):
     if p.get("post_pump_drop_first_move") is not None:
         cfg["firmware"]["post_pump_drop_first_move"] = bool(p["post_pump_drop_first_move"])
 
-    # 2c. Realism tier ("standard" default: 100% v3 compatible; "real_stress": nonlinear warp + low-Z + sag + jitter + wood/cup friction + varnish + dynamic AE/AWB)
+    # 2c. Realism tier ("standard" default; "real_stress": full synthetic perturbations; "shadow_twin": pure zero-secondary-noise digital twin for live real-car shadowing)
     raw_tier = p.get("realism_tier")
     realism_tier = "standard" if raw_tier is None else str(raw_tier).strip().lower()
     if realism_tier not in C55_REALISM_TIERS:
@@ -2680,6 +2682,33 @@ def build_c55_random_pick_config(params=None):
             cfg["noise"][k_st] = v_st
         cfg["floor"]["friction"] = C55_REAL_STRESS_FLOOR_FRICTION
         cfg["car"]["cup_friction"] = C55_REAL_STRESS_CUP_FRICTION
+    elif realism_tier == "shadow_twin":
+        # Pure shadow twin: keep c55 visual domain (acrylic bellows cup, lighting, USB ISP) & strict suction seal,
+        # while zeroing all secondary synthetic arm noise & post-pump UART drops so real-car commands replay cleanly.
+        for k_zero in (
+            "arm_polar_warp_mm",
+            "arm_gravity_sag_mm",
+            "arm_low_z_forward_mm",
+            "arm_low_z_compress_mm",
+            "arm_xy_jitter_mm",
+            "arm_z_jitter_mm",
+            "arm_y_backlash_mm",
+            "arm_z_backlash_mm",
+            "arm_z_drift_deg",
+            "arm_zero_drift_mm",
+            "arm_deadband_mm",
+            "arm_noise_mm",
+            "usb_cam_dynamic_ae_strength",
+            "usb_cam_dynamic_awb_strength",
+        ):
+            cfg["noise"][k_zero] = 0.0
+        cfg["noise"]["strict_suction_seal"] = True
+        cfg["noise"]["suction_min_coverage"] = 0.92
+        cfg["noise"]["overpress_reject_mm"] = 25.0
+        if p.get("post_pump_drop_first_move") is None:
+            cfg["firmware"]["post_pump_drop_first_move"] = False
+    if isinstance(p.get("arm_scale"), dict):
+        cfg["car"]["arm_scale"] = {**(cfg["car"].get("arm_scale") or {}), **copy.deepcopy(p["arm_scale"])}
     for k_override in (
         "arm_polar_warp_mm",
         "arm_gravity_sag_mm",
