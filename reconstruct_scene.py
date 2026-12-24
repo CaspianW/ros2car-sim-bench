@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from fit95_catalog import GAP_PX, MAX_FIT_PX, SIZES, solve
+from fit95_catalog import GAP_PX, MAX_FIT_PX, MAX_SEARCH, SIZES, solve
 from fit95_r02 import save, sha
 from fit95_r02_eval import encode
 from fit95_r03_render import render
@@ -67,6 +67,7 @@ def reconstruct(observations, output, image=None, camera=DEFAULT_CAMERA,
                 profile=None, refine_edges=False):
     started = time.perf_counter()
     out = Path(output)
+    out.mkdir(exist_ok=True,parents=True)
     cam, camera_meta = calibration(camera,profile)
     bgr = read_image(image)
     objects = parse(read_json(observations))
@@ -82,7 +83,8 @@ def reconstruct(observations, output, image=None, camera=DEFAULT_CAMERA,
         row = rows[i]
         all_masks[i] = mask
         row['state'] = state
-        row['metrics'] = metrics(row['observation'], state, mask, bool(row['occluded_by']))
+        row['metrics'] = metrics(row['observation'], state, mask, bool(row['occluded_by']),
+                                 row['refinement']['used'])
         encode(out/f"mask_{row['block_name']}.png", mask.astype('uint8')*255)
 
     count = len(rows)
@@ -94,19 +96,23 @@ def reconstruct(observations, output, image=None, camera=DEFAULT_CAMERA,
     meta = dict(schema_version=1, status=status, camera=camera_meta, coverage=counts,
                 frame='C55, +X forward, +Y left, +Z up; yaw CCW from +X along D to A',
                 units=dict(size_mm='mm',pos_m='m',xy_mm='mm',yaw_deg='deg',pixels='640x480 distorted'),
-                dimensions_source='fixed_catalog', catalog=dict(zip('ABC', SIZES)),
+                axis_order='top 0,1,2,3 clockwise; yaw along 3->0, square symmetry 90 deg',
+                table_plane_mm=0., dimensions_source='fixed_catalog', catalog=dict(zip('ABC', SIZES)),
                 mapping=[dict(id=r['id'], block_name=r['block_name'], selected=r['selected'],
                               status=r['status'], gap_px=r['gap_px'], confidence=r['confidence'],
+                              xy_mm=r['state']['xyz_mm'][:2] if r['state'] else None,
+                              size_mm=r['state']['size_mm'] if r['state'] else None,
+                              yaw_deg=r['state']['yaw_deg'] if r['state'] else None,
                               candidates=[dict(label=c['label'],scene_score_px=c['scene_score_px'],
                                                fit_px=c['fit_px']) for c in r['candidates']]) for r in rows])
     cfg['reconstruction'] = meta
     save(out/'scene.json',cfg)
     check_scene(out/'scene.json',cfg)
     encode(out/'fpv.png',fpv)
-    report = dict(**meta, objects=rows, search=search, limits=dict(gap_px=GAP_PX,fit_px=MAX_FIT_PX),
+    report = dict(**meta, objects=rows, search=search, limits=dict(gap_px=GAP_PX,fit_px=MAX_FIT_PX,max_search=MAX_SEARCH),
                   image_sha256=sha(image) if image else None, observations_sha256=sha(observations),
                   scene_sha256=sha(out/'scene.json'), scene_loader_verified=True)
-    comparison(out/'compare.png', bgr, fpv, all_masks, report)
+    comparison(out/'compare.png', bgr, fpv, report)
     if bgr is not None:
         overlay(out/'overlay.png',bgr,all_masks,rows)
     (out/'receipt.md').write_text(receipt(report),encoding='utf8')

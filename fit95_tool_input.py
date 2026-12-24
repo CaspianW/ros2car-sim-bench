@@ -1,4 +1,5 @@
 """固定标定、像素坐标和可选边线校正。"""
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -10,6 +11,7 @@ from fit95_camera import quad
 from fit95_r02 import locate_top, read_camera, sha
 
 DEFAULT_CAMERA = Path(__file__).resolve().parent / 'configs/fit95_r02_camera.json'
+SNAPSHOT = '3b0e832263522652cf3fcec60f97e7933e10c2ef754da7aa7f8592fced0c5a78'
 PARENT = '508e29aec1439ac1a6691db0e2820871182fe4b086de54d0c823fbd45ee874af'
 
 
@@ -24,6 +26,9 @@ def read_json(path):
 
 def calibration(path=DEFAULT_CAMERA, profile=None):
     ref = read_json(DEFAULT_CAMERA)
+    payload = json.dumps(ref, sort_keys=True, separators=(',', ':')).encode()
+    if hashlib.sha256(payload).hexdigest() != SNAPSHOT:
+        raise ValueError('内置相机快照与已冻结版本不符')
     cfg = read_json(path)
     if not isinstance(cfg, dict):
         raise ValueError('camera 必须是冻结候选或含 camera.K/D 的 C55 档案')
@@ -41,14 +46,19 @@ def calibration(path=DEFAULT_CAMERA, profile=None):
                 or intr.get('image_wh') != [640, 480] or not intr.get('apply_lens_distortion', True)
                 or raw.get('car_id', 'car_home_c55') != 'car_home_c55'):
             raise ValueError('profile 车辆、像素分辨率或 K/D 与冻结相机不符')
-    record = dict(ref, file_sha256=sha(path), profile_sha256=sha(profile) if profile else None)
+    record = dict(ref, file_sha256=sha(DEFAULT_CAMERA if path == profile else path),
+                  profile_sha256=sha(profile) if profile else None, car_id='car_home_c55',
+                  extrinsics_source='R02', image_wh=[640,480])
     return read_camera(ref), record
 
 
 def read_image(path):
     if path is None:
         return None
-    image = cv2.imdecode(np.frombuffer(Path(path).read_bytes(), np.uint8),
+    buf = Path(path).read_bytes()
+    if not buf:
+        raise ValueError(f'image 为空文件 {path}')
+    image = cv2.imdecode(np.frombuffer(buf, np.uint8),
                          cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
     if image is None or image.shape != (480, 640, 3):
         raise ValueError('image 必须是 640×480 原始畸变图片，不能自动缩放或旋转')

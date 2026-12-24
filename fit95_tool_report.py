@@ -15,9 +15,10 @@ def point_errors(uv, targets):
     return dict(count=len(visible), distance_px=values, rms_px=rms(visible) if visible else None)
 
 
-def metrics(item, state, mask, occluded):
+def metrics(item, state, mask, occluded, used_top):
     uv = np.array(state['uv'])
-    result = dict(fit_top=point_errors(uv[:4],item['top']),
+    result = dict(fit_top=point_errors(uv[:4],used_top),
+                  raw_top=point_errors(uv[:4],item['top']),
                   fit_bottom=point_errors(uv[4:],item['bottom']),
                   held_bottom=point_errors(uv[4:],item['check_bottom']),
                   simulated_xywh=cv2.boundingRect(mask.astype('uint8')), visible_iou=None,
@@ -91,6 +92,7 @@ def receipt(report):
         notes.append('待复核实例未写进场景。图中只显示已选件，部分遮挡关系可能因此变化。')
     return '\n'.join(lines+['']+notes+['',
         '相机固定为 R02 联合候选 508e29ae。规格来自允许重复的三种实测规格库。坐标取车体前方为 +X、左方为 +Y。',
+        '求解按桌面高度 0 mm 计算。原仿真初始帧留有 0.4 mm 间隙，表中误差按实际渲染位置计算。',
         '全场代价越低越好。分差是强制该实例改用其他规格时的最小代价增量，不代表概率。',
         '顶角与输入底角用于求解。仅 check_bottom 和额外提供的 outline 从未参与选型。未做实物尺量、拾取或独立验收。',''])
 
@@ -106,7 +108,7 @@ def font(size, bold=False):
     return ImageFont.load_default(size=size)
 
 
-def comparison(path, image, fpv, masks, report):
+def comparison(path, image, fpv, report):
     n = len(report['objects'])
     width = 1352 if image is not None else 688
     canvas = Image.new('RGB',(width, 690+max(n,1)*47),'#f3f6f6')

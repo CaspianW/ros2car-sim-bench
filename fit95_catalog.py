@@ -180,6 +180,15 @@ def visibility(items, distances):
     return stats
 
 
+def direct_evidence(obs):
+    # 竖棱上的点若都紧挨顶角，则不能当成独立的侧面证据。
+    for top, bottom, side in zip(obs['top'],obs['bottom'],obs['sides'],strict=True):
+        samples = ([] if bottom is None else [bottom]) + (side or [])
+        if any(np.linalg.norm(np.subtract(point,top)) > 2*GAP_PX for point in samples):
+            return True
+    return False
+
+
 def assess(fit, gap, stats, direct, incomplete=False):
     reasons = []
     if incomplete:
@@ -193,7 +202,7 @@ def assess(fit, gap, stats, direct, incomplete=False):
     supported = (stats['non_top_edge_px'] >= 12 and
                  (stats['side_support'] or 0.) >= .4)
     if not direct and not supported:
-        reasons.append('只有顶角，缺少可靠侧面证据')
+        reasons.append('缺少可靠底角或侧面证据')
     return reasons
 
 
@@ -244,7 +253,7 @@ def solve(cam, observations, image):
         scores.sort(key=lambda x:float('inf') if x['scene_score_px'] is None else x['scene_score_px'])
         feasible = [s for s in scores if s['scene_score_px'] is not None]
         gap = None if len(feasible)<2 else feasible[1]['scene_score_px']-feasible[0]['scene_score_px']
-        direct = any(x is not None for x in obs['bottom']+obs['sides'])
+        direct = direct_evidence(obs)
         if not feasible:
             reasons = ['没有可行位姿' if not choices else '组合存在实体重叠或搜索未完成']
         else:
