@@ -76,7 +76,7 @@ def freeze(inputs, dest):
         out = []
         for i, row in enumerate(rows):
             top, bottom = row['top'], row['bottom']
-            out.append(dict(id=f'B{i}', estimate=solve(cam, top, bottom),
+            out.append(dict(id=f'I{i+1:02d}', estimate=solve(cam, top, bottom),
                             holdout=leave_out(cam, top, bottom)))
         save(dest/f'{key}.json', dict(camera=cameras[key], instances=out))
     manifest = dict(baseline=BASELINE,
