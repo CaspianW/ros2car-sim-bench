@@ -1,0 +1,260 @@
+"""规格枚举和首视角深度检查。求解器只接收像素和几何约束。"""
+from dataclasses import dataclass
+from itertools import islice, product
+from math import prod
+
+import cv2
+import numpy as np
+from scipy.optimize import least_squares
+
+from fit95_estimate import estimate
+from fit95_scene import corners, known_size
+
+SIZES = ((30, 30, 30), (40, 40, 20), (40, 40, 40))
+# 以手读顶角约 2 px 的误差为参考。这些是复核提示，非概率或验收阈值。
+GAP_PX = 2.
+MAX_FIT_PX = 4.
+MAX_SEARCH = 729
+
+
+@dataclass
+class Proposal:
+    index: int
+    label: str
+    row: dict
+    footprint: np.ndarray
+    rounded_footprint: np.ndarray
+    depth: np.ndarray
+    outside_top: np.ndarray
+    region: tuple
+    observed: np.ndarray
+
+
+def segment_distance(samples, a, b):
+    v = b-a
+    t = np.clip((samples-a) @ v / max(v @ v, 1.e-12), 0, 1)
+    return samples - (a + t[:, None]*v)
+
+
+def build_pose(cam, dims, top, bottom, sides):
+    seed = known_size(cam, top, dims)
+    guess = np.r_[seed['xy_mm'], np.deg2rad(seed['yaw_deg'])]
+    bases = [i for i, v in enumerate(bottom) if v is not None]
+    runs = [(i, np.array(seq)) for i, seq in enumerate(sides) if seq is not None]
+
+    def residual(pose):
+        uv = cam.project(corners(pose[:2], pose[2], dims))
+        items = [(uv[:4]-top).ravel()]
+        # 底角约 3 px，顶角约 2 px。每条竖边按两个端点计权。
+        for j in bases:
+            items.append((uv[j+4]-bottom[j])*(2/3))
+        for j, pts in runs:
+            d = segment_distance(pts, uv[j], uv[j+4])
+            items.append(d.ravel() * np.sqrt(2/len(pts)) * (2/3))
+        return np.concatenate(items)
+
+    pose = guess
+    if bases or runs:
+        fit = least_squares(residual, guess, x_scale='jac', loss='soft_l1', f_scale=2.)
+        if not fit.success:
+            raise ValueError('位姿不收敛')
+        pose = fit.x
+    xyz = corners(pose[:2], pose[2], dims)
+    uv = cam.project(xyz)
+    obs = np.vstack([top]+[bottom[j] for j in bases]+[a for _,a in runs])
+    dist = np.linalg.norm(uv[:4]-top, axis=1).tolist()
+    base = [None]*4
+    side = [None]*4
+    for j in bases:
+        base[j] = float(np.linalg.norm(uv[j+4]-bottom[j]))
+    for j, pts in runs:
+        d = segment_distance(pts, uv[j], uv[j+4])
+        side[j] = float(np.sqrt(np.mean(np.sum(d*d, axis=1))))
+    # 保留未截断的几何残差。底边定位弱时不允许用顶面小残差掩盖冲突。
+    cost = float(np.linalg.norm(residual(pose))/np.sqrt(4+len(bases)+2*len(runs)))
+    return dict(size_mm=list(dims), xy_mm=pose[:2].tolist(), yaw_deg=float(np.degrees(pose[2])),
+                fit_px=cost, fit_top_px=dist, fit_bottom_px=base, fit_side_rms_px=side,
+                projection=uv.tolist()), xyz, obs
+
+
+def raster(cam, rays, row):
+    """在畸变像素的反投影射线上求长方体的首个交点，保留真实遮挡顺序。"""
+    uv = np.array(row['projection'])
+    left, up = np.maximum(np.floor(uv.min(0)).astype(int)-4, 0)
+    right, down = np.minimum(np.ceil(uv.max(0)).astype(int)+5, [640,480])
+    r = rays[up:down,left:right]
+    a = np.deg2rad(row['yaw_deg'])
+    c, s = np.cos(a), np.sin(a)
+    rotation = np.array([[c,-s,0],[s,c,0],[0,0,1.]])
+    half = np.array(row['size_mm'])/2
+    origin = (cam.center-np.r_[row['xy_mm'],half[2]]) @ rotation
+    direction = r @ rotation
+    direction[abs(direction)<1.e-12] = 1.e-12
+    near = (-half-origin)/direction
+    far = (half-origin)/direction
+    enter = np.minimum(near,far).max(axis=2)
+    leave = np.maximum(near,far).min(axis=2)
+    depth = np.where((enter>0)&(leave>=enter), enter, np.inf).astype('f')
+    top = cv2.fillConvexPoly(np.zeros(depth.shape, np.uint8),
+                             np.rint(uv[:4]-[left,up]).astype('i'), 1)
+    outside = cv2.dilate(top,np.ones((7,7),np.uint8)) == 0
+    return depth, outside, (slice(up,down),slice(left,right))
+
+
+def image_distances(image):
+    if image is None:
+        return None
+    # 只用各通道的局部梯度，不判断颜色类别。
+    edges = cv2.Canny(cv2.GaussianBlur(image,(3,3),0), 32, 80, L2gradient=True)
+    return cv2.distanceTransform(255-edges,cv2.DIST_L2,cv2.DIST_MASK_PRECISE)
+
+
+def candidates(cam, rays, k, obs):
+    options, invalid = [], []
+    for i, dims in enumerate(SIZES):
+        label = 'ABC'[i]
+        try:
+            row, xyz, samples = build_pose(cam, dims, obs['top'], obs['bottom'], obs['sides'])
+            if max(abs(v) for v in row['xy_mm']) > 2200:
+                raise ValueError('超出场景坐标范围')
+            depth, outside, region = raster(cam, rays, row)
+            if not np.isfinite(depth).any():
+                raise ValueError('无可见投影')
+            rounded = corners(np.round(np.array(row['xy_mm'])/1000,4)*1000,
+                              np.deg2rad(round(row['yaw_deg'],2)), dims)
+            options.append(Proposal(k,label,row,xyz[:4,:2].astype('f'),
+                                    rounded[:4,:2].astype('f'),depth,outside,region,samples))
+        except (ValueError, FloatingPointError) as exc:
+            invalid.append(dict(label=label, size_mm=dims, reason=str(exc)))
+    return options, invalid
+
+
+def conflict(a,b):
+    for key in ('footprint','rounded_footprint'):
+        area = cv2.intersectConvexConvex(getattr(a,key),getattr(b,key))[0]
+        if area > 0:
+            return float(area)
+    return 0.
+
+
+def visibility(items, distances):
+    # 以最近可见面分配实例。仅用未被遮挡且不贴近顶面和遮挡物的外缘验证侧面。
+    depth = np.full((480,640),np.inf,'f')
+    owner = np.full((480,640),-1,np.int32)
+    for obj in items:
+        here = depth[obj.region]
+        win = obj.depth < here
+        here[win] = obj.depth[win]
+        owner[obj.region][win] = obj.index
+    stats = {}
+    for obj in items:
+        own = owner[obj.region]
+        vis = own == obj.index
+        valid = np.isfinite(obj.depth)
+        hidden = valid & ~vis
+        ids, counts = np.unique(own[hidden],return_counts=True)
+        above = {int(k):int(v) for k,v in zip(ids,counts)}
+        rim = vis & ~(cv2.erode(vis.astype('uint8'),np.ones((3,3),np.uint8)).astype(bool))
+        pure = rim & obj.outside_top & (cv2.dilate(hidden.astype('uint8'),np.ones((5,5),np.uint8))==0)
+        pts = np.rint(obj.observed).astype(int)
+        pts = np.clip(pts,[0,0],[639,479])
+        wrongly_hidden = 0
+        for x,y in pts:
+            patch = owner[max(y-3,0):y+4,max(x-3,0):x+4]
+            if not (patch==obj.index).any() and (patch>=0).all():
+                wrongly_hidden += 1
+        edge_cost, support = None, None
+        if distances is not None and rim.any():
+            dist = distances[obj.region]
+            edge_cost = float(np.minimum(dist[rim],8).mean())
+            if pure.any():
+                support = float(np.mean(dist[pure]<=2))
+        ratio = float(hidden.sum()/valid.sum())
+        penalty = 6*wrongly_hidden/len(pts) + (0.6*edge_cost if edge_cost is not None else 0.)
+        if not vis.any():
+            penalty += 20.
+        stats[obj.index] = dict(occluded_pixels_by_index=above, hidden_fraction=ratio,
+                                hidden_markers=wrongly_hidden, edge_cost_px=edge_cost,
+                                non_top_edge_px=int(pure.sum()), side_support=support,
+                                contribution_px=obj.row['fit_px']+penalty)
+    return stats
+
+
+def assess(fit, gap, stats, direct, incomplete=False):
+    reasons = []
+    if incomplete:
+        reasons.append('搜索截断，未证实全局最优')
+    if fit > MAX_FIT_PX:
+        reasons.append('几何残差较大')
+    if gap is not None and gap < GAP_PX:
+        reasons.append('候选并列或分差不足')
+    if stats['hidden_markers'] or stats['hidden_fraction'] >= 1:
+        reasons.append('可见标注与前后遮挡冲突')
+    supported = (stats['non_top_edge_px'] >= 12 and
+                 (stats['side_support'] or 0.) >= .4)
+    if not direct and not supported:
+        reasons.append('只有顶角，缺少可靠侧面证据')
+    return reasons
+
+
+def solve(cam, observations, image):
+    if not observations:
+        return [], dict(combinations=0, evaluated=0, rejected_overlap=0, ranked=[])
+    grid = np.indices((480,640))[::-1].transpose(1,2,0)
+    rays = cam.rays(grid).reshape(480,640,3)
+    options, invalid = zip(*(candidates(cam,rays,i,o) for i,o in enumerate(observations)))
+    for choices in options:
+        choices.sort(key=lambda x:x.row['fit_px'])
+    active = [choices for choices in options if choices]
+    total = prod(map(len,active)) if active else 0
+    distances = image_distances(image)
+    ranked, rejected = [], []
+    for combo in islice(product(*active), min(MAX_SEARCH,total)):
+        overlaps = []
+        for j,obj in enumerate(combo):
+            for other in combo[:j]:
+                area = conflict(obj,other)
+                if area:
+                    overlaps.append(dict(indices=[other.index,obj.index], area_mm2=area))
+        code = ''.join(c.label for c in combo)
+        if overlaps:
+            rejected.append(dict(code=code, overlap=overlaps))
+            continue
+        stats = visibility(combo,distances)
+        cost = sum(s['contribution_px'] for s in stats.values())
+        ranked.append(dict(code=code, score_px=cost, stats=stats,
+                           labels={obj.index:obj.label for obj in combo}))
+    ranked.sort(key=lambda item:item['score_px'])
+    best = ranked[0] if ranked else None
+    incomplete = total>MAX_SEARCH
+    search = dict(combinations=total, evaluated=len(ranked)+len(rejected),
+                  exhaustive=not incomplete, rejected_overlap=len(rejected), conflicts=rejected,
+                  order=[o[0].index for o in active], ranked=[
+                      dict(code=r['code'],score_px=r['score_px']) for r in ranked],
+                  best_stats=best['stats'] if best else None)
+    outputs = []
+    for i, (choices, errors, obs) in enumerate(zip(options,invalid,observations)):
+        scores = []
+        for choice in choices:
+            feasible = next((r for r in ranked if r['labels'][i]==choice.label),None)
+            scores.append(dict(label=choice.label, **choice.row,
+                               scene_score_px=feasible['score_px'] if feasible else None,
+                               best_combination=feasible['code'] if feasible else None,
+                               visibility=feasible['stats'][i] if feasible else None))
+        scores.sort(key=lambda x:float('inf') if x['scene_score_px'] is None else x['scene_score_px'])
+        feasible = [s for s in scores if s['scene_score_px'] is not None]
+        gap = None if len(feasible)<2 else feasible[1]['scene_score_px']-feasible[0]['scene_score_px']
+        direct = any(x is not None for x in obs['bottom']+obs['sides'])
+        if not feasible:
+            reasons = ['没有可行位姿' if not choices else '组合存在实体重叠或搜索未完成']
+        else:
+            win = feasible[0]
+            reasons = assess(win['fit_px'],gap,win['visibility'],direct,incomplete)
+        # 连续尺寸解只作诊断，不能覆盖库内规格。
+        diagnostic = estimate(cam, obs['top'], obs['bottom'], sigma_px=2.)
+        outputs.append(dict(status='review' if reasons else 'resolved', reasons=reasons,
+                            confidence='review' if reasons else ('direct' if direct else 'image_supported'),
+                            selected=feasible[0]['label'] if not reasons else None,
+                            gap_px=gap, candidates=scores, infeasible=errors,
+                            free_size_diagnostic=diagnostic))
+    return outputs, search
