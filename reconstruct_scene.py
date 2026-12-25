@@ -103,7 +103,9 @@ def reconstruct(observations, output, image=None, camera=DEFAULT_CAMERA,
                               xy_mm=r['state']['xyz_mm'][:2] if r['state'] else None,
                               size_mm=r['state']['size_mm'] if r['state'] else None,
                               yaw_deg=r['state']['yaw_deg'] if r['state'] else None,
+                              evidence=r['evidence'],
                               candidates=[dict(label=c['label'],scene_score_px=c['scene_score_px'],
+                                               top_rms_px=c['top_rms_px'],
                                                fit_px=c['fit_px']) for c in r['candidates']]) for r in rows])
     cfg['reconstruction'] = meta
     save(out/'scene.json',cfg)

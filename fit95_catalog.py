@@ -73,7 +73,8 @@ def build_pose(cam, dims, top, bottom, sides):
     # 保留未截断的几何残差。底边定位弱时不允许用顶面小残差掩盖冲突。
     cost = float(np.linalg.norm(residual(pose))/np.sqrt(4+len(bases)+2*len(runs)))
     return dict(size_mm=list(dims), xy_mm=pose[:2].tolist(), yaw_deg=float(np.degrees(pose[2])),
-                fit_px=cost, fit_top_px=dist, fit_bottom_px=base, fit_side_rms_px=side,
+                fit_px=cost, top_rms_px=float(np.sqrt(np.mean(np.square(dist)))),
+                fit_top_px=dist, fit_bottom_px=base, fit_side_rms_px=side,
                 projection=uv.tolist()), xyz, obs
 
 
@@ -189,6 +190,48 @@ def direct_evidence(obs):
     return False
 
 
+def image_supported(stats):
+    return stats['non_top_edge_px'] >= 12 and (stats['side_support'] or 0.) >= .4
+
+
+def neighbor_evidence(obs, choices, winners, win):
+    """单件排序仅用标注几何。检查把该件换回首选会与哪些全场候选相交。"""
+    local = choices[0] if choices else None
+    bottoms = [j for j, p in enumerate(obs['bottom']) if p is not None]
+    reach = [max(float(np.linalg.norm(np.subtract(p, top))) for p in side) if side else 0.
+             for top, side in zip(obs['top'], obs['sides'])]
+    gap = choices[1].row['fit_px'] - local.row['fit_px'] if len(choices) > 1 else None
+    evidence = dict(independent=local.label if local else None, independent_gap_px=gap,
+                    joint=win['label'] if win else None,
+                    bottom_indices=bottoms, side_reach_px=reach, conflicts=[],
+                    conflict_review=False, suggested_bottom=None,
+                    image_supported=image_supported(win['visibility']) if win else False)
+    if not win or local.label == win['label']:
+        return evidence
+
+    for peer in winners:
+        if peer.index == local.index:
+            continue
+        # 与枚举时保持相同的凸多边形参数顺序，包括场景坐标取整后的复查。
+        area = conflict(peer, local) if peer.index > local.index else conflict(local, peer)
+        if area:
+            evidence['conflicts'].append(dict(index=peer.index, label=peer.label, area_mm2=area))
+    # 短竖棱可以同时落在两种规格上。比较同一棱对两种规格的区分能力。
+    advantage = [a-b if a is not None else None for a, b in
+                 zip(local.row['fit_side_rms_px'], win['fit_side_rms_px'])]
+    side_favors_joint = any(r > 2*GAP_PX and v is not None and v >= GAP_PX
+                            for r, v in zip(reach, advantage))
+    loss = win['fit_px'] - local.row['fit_px']
+    evidence.update(fit_loss_px=loss, side_advantage_px=advantage, side_favors_joint=side_favors_joint)
+    # 强几何冲突时，普通边缘支持只说明附近有边，不能独自证明新高度。
+    evidence['conflict_review'] = (bool(evidence['conflicts']) and not bottoms and not side_favors_joint
+                                   and (loss >= GAP_PX or not evidence['image_supported']))
+    if evidence['conflict_review']:
+        # 优先补已看见的竖棱。没有竖棱时建议从最靠近画面下方的顶角检查。
+        evidence['suggested_bottom'] = max(range(4), key=lambda j: (reach[j], obs['top'][j][1]))
+    return evidence
+
+
 def assess(fit, gap, stats, direct, incomplete=False):
     reasons = []
     if incomplete:
@@ -199,9 +242,7 @@ def assess(fit, gap, stats, direct, incomplete=False):
         reasons.append('候选并列或分差不足')
     if stats['hidden_markers'] or stats['hidden_fraction'] >= 1:
         reasons.append('可见标注与前后遮挡冲突')
-    supported = (stats['non_top_edge_px'] >= 12 and
-                 (stats['side_support'] or 0.) >= .4)
-    if not direct and not supported:
+    if not direct and not image_supported(stats):
         reasons.append('缺少可靠底角或侧面证据')
     return reasons
 
@@ -235,6 +276,7 @@ def solve(cam, observations, image):
                            labels={obj.index:obj.label for obj in combo}))
     ranked.sort(key=lambda item:item['score_px'])
     best = ranked[0] if ranked else None
+    winners = [p for group in active for p in group if best and best['labels'][p.index] == p.label]
     incomplete = total>MAX_SEARCH
     search = dict(combinations=total, evaluated=len(ranked)+len(rejected),
                   exhaustive=not incomplete, rejected_overlap=len(rejected), conflicts=rejected,
@@ -254,16 +296,19 @@ def solve(cam, observations, image):
         feasible = [s for s in scores if s['scene_score_px'] is not None]
         gap = None if len(feasible)<2 else feasible[1]['scene_score_px']-feasible[0]['scene_score_px']
         direct = direct_evidence(obs)
+        evidence = neighbor_evidence(obs, choices, winners, feasible[0] if feasible else None)
         if not feasible:
             reasons = ['没有可行位姿' if not choices else '组合存在实体重叠或搜索未完成']
         else:
             win = feasible[0]
             reasons = assess(win['fit_px'],gap,win['visibility'],direct,incomplete)
+            if evidence['conflict_review']:
+                reasons.append('替代规格缺少独立证据')
         # 连续尺寸解只作诊断，不能覆盖库内规格。
         diagnostic = estimate(cam, obs['top'], obs['bottom'], sigma_px=2.)
         outputs.append(dict(status='review' if reasons else 'resolved', reasons=reasons,
                             confidence='review' if reasons else ('direct' if direct else 'image_supported'),
                             selected=feasible[0]['label'] if not reasons else None,
-                            gap_px=gap, candidates=scores, infeasible=errors,
+                            gap_px=gap, candidates=scores, infeasible=errors, evidence=evidence,
                             free_size_diagnostic=diagnostic))
     return outputs, search

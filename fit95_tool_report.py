@@ -67,6 +67,17 @@ def receipt(report):
     for r in report['objects']:
         name = label(r['id'])
         gap = number(r['gap_px']) if r['gap_px'] is not None else '无可比分支'
+        evidence = r['evidence']
+        if evidence['joint']:
+            win = r['candidates'][0]
+            notes.append(f"- {name} 单件首选 {evidence['independent']}，全场候选 {evidence['joint']}。"
+                         f"求解时顶角 RMS {number(win['top_rms_px'])} px，混合残差 {number(win['fit_px'])} px。")
+        if evidence['conflict_review']:
+            peers = '、'.join(f"{label(report['objects'][p['index']]['id'])}（{number(p['area_mm2'])} mm²）"
+                             for p in evidence['conflicts'])
+            j = evidence['suggested_bottom']
+            notes.append(f"- {name} 的单件首选与以下邻件的候选足迹相交，{peers}。"
+                         f"若可见，请沿 top[{j}] 补标 bottom[{j}]。若被挡住，留空并改用可见竖棱或另一视角。")
         if r['status'] != 'resolved':
             lines.append(f'| {name} | 待复核 | 空 | 空 | {gap} | 空 | 空 | 空 | 空 |')
             detail = '，'.join(f"{v['label']} {size_text(v['size_mm'])}（{number(v['scene_score_px'])}）"
