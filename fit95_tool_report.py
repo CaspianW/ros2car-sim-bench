@@ -76,8 +76,13 @@ def receipt(report):
             peers = '、'.join(f"{label(report['objects'][p['index']]['id'])}（{number(p['area_mm2'])} mm²）"
                              for p in evidence['conflicts'])
             j = evidence['suggested_bottom']
-            notes.append(f"- {name} 的单件首选与以下邻件的候选足迹相交，{peers}。"
-                         f"若可见，请沿 top[{j}] 补标 bottom[{j}]。若被挡住，留空并改用可见竖棱或另一视角。")
+            if evidence['contrary_bottom']:
+                point = next(p for p in evidence['bottom_comparison'] if p['index']==j)
+                hint = (f"请核对 bottom[{j}] 与 top[{j}] 的对应关系。该底角的单件误差为"
+                        f" {number(point['independent_px'])} px，改选后为 {number(point['joint_px'])} px。")
+            else:
+                hint = f"若可见，请沿 top[{j}] 补标 bottom[{j}]。若被挡住，留空并改用可见竖棱或另一视角。"
+            notes.append(f"- {name} 的单件首选与以下邻件的候选足迹相交，{peers}。{hint}")
         if r['status'] != 'resolved':
             lines.append(f'| {name} | 待复核 | 空 | 空 | {gap} | 空 | 空 | 空 | 空 |')
             detail = '，'.join(f"{v['label']} {size_text(v['size_mm'])}（{number(v['scene_score_px'])}）"

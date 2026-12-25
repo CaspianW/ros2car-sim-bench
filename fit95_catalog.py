@@ -223,10 +223,18 @@ def neighbor_evidence(obs, choices, winners, win):
                             for r, v in zip(reach, advantage))
     loss = win['fit_px'] - local.row['fit_px']
     evidence.update(fit_loss_px=loss, side_advantage_px=advantage, side_favors_joint=side_favors_joint)
-    # 强几何冲突时，普通边缘支持只说明附近有边，不能独自证明新高度。
-    evidence['conflict_review'] = (bool(evidence['conflicts']) and not bottoms and not side_favors_joint
-                                   and (loss >= GAP_PX or not evidence['image_supported']))
-    if evidence['conflict_review']:
+    # 底角按同一索引逐点比较。补充更多侧棱不能抵消该点与替代规格的矛盾。
+    comparisons = [dict(index=j, independent_px=local.row['fit_bottom_px'][j],
+                        joint_px=win['fit_bottom_px'][j]) for j in bottoms]
+    contrary = [p for p in comparisons if p['joint_px'] > MAX_FIT_PX
+                and p['joint_px'] - p['independent_px'] >= GAP_PX]
+    # 轮廓附近有边并不证明改选后的高度。仍允许有区分力的竖棱支持改选。
+    evidence.update(bottom_comparison=comparisons, contrary_bottom=[p['index'] for p in contrary])
+    evidence['conflict_review'] = bool(evidence['conflicts'] and
+                                       (contrary or (not bottoms and not side_favors_joint)))
+    if evidence['conflict_review'] and contrary:
+        evidence['suggested_bottom'] = max(contrary, key=lambda p:p['joint_px'])['index']
+    elif evidence['conflict_review']:
         # 优先补已看见的竖棱。没有竖棱时建议从最靠近画面下方的顶角检查。
         evidence['suggested_bottom'] = max(range(4), key=lambda j: (reach[j], obs['top'][j][1]))
     return evidence
@@ -303,7 +311,8 @@ def solve(cam, observations, image):
             win = feasible[0]
             reasons = assess(win['fit_px'],gap,win['visibility'],direct,incomplete)
             if evidence['conflict_review']:
-                reasons.append('替代规格缺少独立证据')
+                reasons.append('替代规格与可见底角矛盾' if evidence['contrary_bottom']
+                               else '替代规格缺少独立证据')
         # 连续尺寸解只作诊断，不能覆盖库内规格。
         diagnostic = estimate(cam, obs['top'], obs['bottom'], sigma_px=2.)
         outputs.append(dict(status='review' if reasons else 'resolved', reasons=reasons,
