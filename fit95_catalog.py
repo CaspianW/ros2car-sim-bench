@@ -8,6 +8,7 @@ import numpy as np
 from scipy.optimize import least_squares
 
 from fit95_estimate import estimate
+from fit95_separation import footprint, pair_check, refit
 from fit95_scene import corners, known_size
 
 SIZES = ((30, 30, 30), (40, 40, 20), (40, 40, 40))
@@ -36,9 +37,7 @@ def segment_distance(samples, a, b):
     return samples - (a + t[:, None]*v)
 
 
-def build_pose(cam, dims, top, bottom, sides):
-    seed = known_size(cam, top, dims)
-    guess = np.r_[seed['xy_mm'], np.deg2rad(seed['yaw_deg'])]
+def pose_errors(cam, dims, top, bottom, sides):
     bases = [i for i, v in enumerate(bottom) if v is not None]
     runs = [(i, np.array(seq)) for i, seq in enumerate(sides) if seq is not None]
 
@@ -53,12 +52,19 @@ def build_pose(cam, dims, top, bottom, sides):
             items.append(d.ravel() * np.sqrt(2/len(pts)) * (2/3))
         return np.concatenate(items)
 
-    pose = guess
-    if bases or runs:
-        fit = least_squares(residual, guess, x_scale='jac', loss='soft_l1', f_scale=2.)
-        if not fit.success:
-            raise ValueError('位姿不收敛')
-        pose = fit.x
+    return residual, bases, runs
+
+
+def build_pose(cam, dims, top, bottom, sides, pose=None):
+    residual, bases, runs = pose_errors(cam, dims, top, bottom, sides)
+    if pose is None:
+        seed = known_size(cam, top, dims)
+        pose = np.r_[seed['xy_mm'], np.deg2rad(seed['yaw_deg'])]
+        if bases or runs:
+            fit = least_squares(residual, pose, x_scale='jac', loss='soft_l1', f_scale=2.)
+            if not fit.success:
+                raise ValueError('位姿不收敛')
+            pose = fit.x
     xyz = corners(pose[:2], pose[2], dims)
     uv = cam.project(xyz)
     obs = np.vstack([top]+[bottom[j] for j in bases]+[a for _,a in runs])
@@ -110,32 +116,30 @@ def image_distances(image):
     return cv2.distanceTransform(255-edges,cv2.DIST_L2,cv2.DIST_MASK_PRECISE)
 
 
+def proposal(cam, rays, k, label, dims, obs, pose=None):
+    row, xyz, samples = build_pose(cam, dims, obs['top'], obs['bottom'], obs['sides'], pose)
+    if max(abs(v) for v in row['xy_mm']) > 2200:
+        raise ValueError('超出场景坐标范围')
+    depth, outside, region = raster(cam, rays, row)
+    if not np.isfinite(depth).any():
+        raise ValueError('无可见投影')
+    return Proposal(k,label,row,xyz[:4,:2],footprint(row,True),
+                    depth,outside,region,samples)
+
+
 def candidates(cam, rays, k, obs):
     options, invalid = [], []
     for i, dims in enumerate(SIZES):
         label = 'ABC'[i]
         try:
-            row, xyz, samples = build_pose(cam, dims, obs['top'], obs['bottom'], obs['sides'])
-            if max(abs(v) for v in row['xy_mm']) > 2200:
-                raise ValueError('超出场景坐标范围')
-            depth, outside, region = raster(cam, rays, row)
-            if not np.isfinite(depth).any():
-                raise ValueError('无可见投影')
-            rounded = corners(np.round(np.array(row['xy_mm'])/1000,4)*1000,
-                              np.deg2rad(round(row['yaw_deg'],2)), dims)
-            options.append(Proposal(k,label,row,xyz[:4,:2].astype('f'),
-                                    rounded[:4,:2].astype('f'),depth,outside,region,samples))
+            options.append(proposal(cam,rays,k,label,dims,obs))
         except (ValueError, FloatingPointError) as exc:
             invalid.append(dict(label=label, size_mm=dims, reason=str(exc)))
     return options, invalid
 
 
 def conflict(a,b):
-    for key in ('footprint','rounded_footprint'):
-        area = cv2.intersectConvexConvex(getattr(a,key),getattr(b,key))[0]
-        if area > 0:
-            return float(area)
-    return 0.
+    return pair_check(b,a)['area_mm2']
 
 
 def visibility(items, distances):
@@ -213,9 +217,9 @@ def neighbor_evidence(obs, choices, winners, win):
         if peer.index == local.index:
             continue
         # 与枚举时保持相同的凸多边形参数顺序，包括场景坐标取整后的复查。
-        area = conflict(peer, local) if peer.index > local.index else conflict(local, peer)
-        if area:
-            evidence['conflicts'].append(dict(index=peer.index, label=peer.label, area_mm2=area))
+        pair = pair_check(local, peer) if peer.index > local.index else pair_check(peer, local)
+        if pair['overlap']:
+            evidence['conflicts'].append(dict(index=peer.index, label=peer.label, **pair))
     # 短竖棱可以同时落在两种规格上。比较同一棱对两种规格的区分能力。
     advantage = [a-b if a is not None else None for a, b in
                  zip(local.row['fit_side_rms_px'], win['fit_side_rms_px'])]
@@ -267,26 +271,42 @@ def solve(cam, observations, image):
     total = prod(map(len,active)) if active else 0
     distances = image_distances(image)
     ranked, rejected = [], []
-    for combo in islice(product(*active), min(MAX_SEARCH,total)):
+    checks = {}
+    repair = None
+    for n,combo in enumerate(islice(product(*active), min(MAX_SEARCH,total))):
         overlaps = []
         for j,obj in enumerate(combo):
             for other in combo[:j]:
-                area = conflict(obj,other)
-                if area:
-                    overlaps.append(dict(indices=[other.index,obj.index], area_mm2=area))
+                key = (other.index,other.label,obj.index,obj.label)
+                if key not in checks:
+                    checks[key] = pair_check(other,obj)
+                if checks[key]['overlap']:
+                    overlaps.append(checks[key])
         code = ''.join(c.label for c in combo)
+        # 只重拟合每件单独首选组成的第一组。原有候选留给其他组合，不共享修正后的位姿。
+        if n == 0 and overlaps and total <= MAX_SEARCH:
+            def rebuild(item,pose):
+                return proposal(cam,rays,item.index,item.label,item.row['size_mm'],observations[item.index],pose)
+            residuals = {p.index:pose_errors(cam,p.row['size_mm'],observations[p.index]['top'],
+                                        observations[p.index]['bottom'],observations[p.index]['sides'])[0]
+                      for p in combo}
+            fixed, repair = refit(combo,overlaps,residuals,rebuild,GAP_PX)
+            repair['code'] = code
+            if fixed:
+                combo, overlaps = fixed, []
         if overlaps:
             rejected.append(dict(code=code, overlap=overlaps))
             continue
         stats = visibility(combo,distances)
         cost = sum(s['contribution_px'] for s in stats.values())
         ranked.append(dict(code=code, score_px=cost, stats=stats,
+                           poses={obj.index:obj for obj in combo},
                            labels={obj.index:obj.label for obj in combo}))
     ranked.sort(key=lambda item:item['score_px'])
     best = ranked[0] if ranked else None
-    winners = [p for group in active for p in group if best and best['labels'][p.index] == p.label]
+    winners = list(best['poses'].values()) if best else []
     incomplete = total>MAX_SEARCH
-    search = dict(combinations=total, evaluated=len(ranked)+len(rejected),
+    search = dict(combinations=total, evaluated=len(ranked)+len(rejected), refit=repair,
                   exhaustive=not incomplete, rejected_overlap=len(rejected), conflicts=rejected,
                   order=[o[0].index for o in active], ranked=[
                       dict(code=r['code'],score_px=r['score_px']) for r in ranked],
@@ -296,7 +316,8 @@ def solve(cam, observations, image):
         scores = []
         for choice in choices:
             feasible = next((r for r in ranked if r['labels'][i]==choice.label),None)
-            scores.append(dict(label=choice.label, **choice.row,
+            fitted = feasible['poses'][i] if feasible else choice
+            scores.append(dict(label=choice.label, **fitted.row,
                                scene_score_px=feasible['score_px'] if feasible else None,
                                best_combination=feasible['code'] if feasible else None,
                                visibility=feasible['stats'][i] if feasible else None))
@@ -305,6 +326,15 @@ def solve(cam, observations, image):
         gap = None if len(feasible)<2 else feasible[1]['scene_score_px']-feasible[0]['scene_score_px']
         direct = direct_evidence(obs)
         evidence = neighbor_evidence(obs, choices, winners, feasible[0] if feasible else None)
+        if repair and i in repair['indices']:
+            evidence['refit'] = repair['status']
+            evidence['independent_pose'] = choices[0].row
+            evidence['refit_used'] = bool(best and best['code'] == repair['code'])
+            # 重拟合不能把远离顶角的一小簇点当成测得的竖棱长度。
+            if evidence['refit_used'] and not evidence['bottom_indices']:
+                span = max((float(np.linalg.norm(np.ptp(s,axis=0))) for s in obs['sides'] if s),default=0.)
+                evidence['side_span_px'] = span
+                direct = direct and span >= GAP_PX
         if not feasible:
             reasons = ['没有可行位姿' if not choices else '组合存在实体重叠或搜索未完成']
         else:
@@ -313,6 +343,11 @@ def solve(cam, observations, image):
             if evidence['conflict_review']:
                 reasons.append('替代规格与可见底角矛盾' if evidence['contrary_bottom']
                                else '替代规格缺少独立证据')
+        if reasons and evidence['suggested_bottom'] is None:
+            missing = [j for j,b in enumerate(obs['bottom']) if b is None]
+            if missing:
+                evidence['suggested_bottom'] = max(missing, key=lambda j: (evidence['side_reach_px'][j],
+                                                                           obs['top'][j][1]))
         # 连续尺寸解只作诊断，不能覆盖库内规格。
         diagnostic = estimate(cam, obs['top'], obs['bottom'], sigma_px=2.)
         outputs.append(dict(status='review' if reasons else 'resolved', reasons=reasons,

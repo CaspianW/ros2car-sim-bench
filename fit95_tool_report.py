@@ -72,6 +72,8 @@ def receipt(report):
             win = r['candidates'][0]
             notes.append(f"- {name} 单件首选 {evidence['independent']}，全场候选 {evidence['joint']}。"
                          f"求解时顶角 RMS {number(win['top_rms_px'])} px，混合残差 {number(win['fit_px'])} px。")
+        if evidence.get('refit_used'):
+            notes.append(f"- {name} 参与了联合位姿修正，连续和写入场景后的足迹均已检查。")
         if evidence['conflict_review']:
             peers = '、'.join(f"{label(report['objects'][p['index']]['id'])}（{number(p['area_mm2'])} mm²）"
                              for p in evidence['conflicts'])
@@ -84,6 +86,9 @@ def receipt(report):
                 hint = f"若可见，请沿 top[{j}] 补标 bottom[{j}]。若被挡住，留空并改用可见竖棱或另一视角。"
             notes.append(f"- {name} 的单件首选与以下邻件的候选足迹相交，{peers}。{hint}")
         if r['status'] != 'resolved':
+            j = evidence['suggested_bottom']
+            if not evidence['conflict_review'] and j is not None:
+                notes.append(f"- {name} 若能看清 top[{j}] 下方的底角，请补标 bottom[{j}]。遮挡时留空，改用其他可见棱或视角。")
             lines.append(f'| {name} | 待复核 | 空 | 空 | {gap} | 空 | 空 | 空 | 空 |')
             detail = '，'.join(f"{v['label']} {size_text(v['size_mm'])}（{number(v['scene_score_px'])}）"
                                for v in r['candidates'] if v['scene_score_px'] is not None)
