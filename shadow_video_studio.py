@@ -1551,11 +1551,10 @@ def _extract_compact_sim_state(st):
     if not isinstance(st, dict):
         return {}
     cup_obs = st.get("cup_observation") if isinstance(st.get("cup_observation"), dict) else {}
-    return {
+    state = {
         "arm_cmd_xyz": st.get("arm_cmd_xyz"),
         "arm_actual_xyz": st.get("arm_actual_xyz"),
         "pump_on": bool(st.get("pump_on", False)),
-        "attached_block": st.get("attached_block"),
         "cup_seal_coverage": float(cup_obs.get("cup_seal_coverage", 0.0) or 0.0),
         "cup_seal_candidate": cup_obs.get("cup_seal_candidate"),
         "frame_seq": st.get("frame_seq"),
@@ -1567,6 +1566,9 @@ def _extract_compact_sim_state(st):
         "sim_time_s": st.get("sim_time_s"),
         "wall_time_s": st.get("wall_time_s"),
     }
+    if "attached_block" in st:
+        state["attached_block"] = st["attached_block"]
+    return state
 
 
 def _fetch_and_save_shadow_report(sim_url, out_dir):
@@ -1864,7 +1866,7 @@ def cmd_record_stop(args):
     stop_flag = sdir / "_sim_record.stop"
     status_path = sdir / "_sim_recorder_status.json"
     if not status_path.is_file():
-        print(json.dumps(dict(status="SIM_STOP_UNCONFIRMED", state="IDLE")))
+        print(json.dumps(dict(status="SIM_STOP_UNCONFIRMED", state="IDLE", verified_close=False)))
         return 1
     if not stop_flag.exists():
         stop_flag.write_text(f"stop {int(time.time() * 1000)}\n", encoding="utf-8")
@@ -1875,7 +1877,9 @@ def cmd_record_stop(args):
         if status_path.is_file():
             try:
                 last_st = json.loads(status_path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
+                if not isinstance(last_st, dict):
+                    last_st = {}
+            except (ValueError, OSError):
                 last_st = {}
             if last_st.get("state") in ("STOPPED", "FAILED"):
                 break
@@ -1883,7 +1887,20 @@ def cmd_record_stop(args):
             break
         time.sleep(0.1)
     if last_st.get("state") != "STOPPED" or not last_st.get("frames"):
-        print(json.dumps(dict(status="SIM_STOP_UNCONFIRMED", state=last_st.get("state", "UNKNOWN"))))
+        print(json.dumps(dict(status="SIM_STOP_UNCONFIRMED", state=last_st.get("state", "UNKNOWN"),
+                              verified_close=False)))
+        return 1
+
+    # A STOPPED receipt alone says nothing about the files a caller can read.
+    try:
+        _, media = _media_index(sdir / "_sim_stream.jsonl", sim=True)
+        if not media["verified_close"]:
+            raise ValueError("Legacy stream is available for recovery only")
+        if json.loads(status_path.read_bytes()) != last_st:
+            raise ValueError("Recorder status changed during verification")
+    except (ValueError, OSError) as exc:
+        print(json.dumps(dict(status="SIM_STOP_UNCONFIRMED", state="STOPPED",
+                              verified_close=False, reason=str(exc))))
         return 1
 
     rep_path = sdir / "shadow_report.json"
@@ -1892,6 +1909,7 @@ def cmd_record_stop(args):
         _fetch_and_save_shadow_report(sim_url, sdir)
     out = {
         "status": "SIM_RECORDING_STOPPED",
+        "verified_close": True,
         "errors": last_st.get("errors"),
         "reason": last_st.get("reason"),
         "state": last_st["state"],
@@ -1980,6 +1998,7 @@ def _compose_3pane_frame(
     seal_cov,
     sync_dt_ms,
     fw_dropped_reason,
+    attachment_known=True,
     fast_fwd_idle=False,
     fonts=None,
     pane_w=640,
@@ -2007,7 +2026,7 @@ def _compose_3pane_frame(
     x_cur = 18
     y_mid = (bar_h - 38) // 2
     x_cur = _draw_pill_badge(
-        dr, x_cur, y_mid, f"T+{elapsed_s:05.1f}s", fonts["hud_big"],
+        dr, x_cur, y_mid, ("ENDS" if elapsed_s is None else f"T+{elapsed_s:05.1f}s"), fonts["hud_big"],
         bg=(28, 36, 52), border=(84, 110, 150), fg=(240, 247, 255), h=38, pad_x=16,
     ) + 12
 
@@ -2031,7 +2050,7 @@ def _compose_3pane_frame(
             bg=(36, 42, 54), border=(92, 102, 120), fg=(186, 198, 216), h=38, pad_x=14,
         ) + 12
 
-    att_str = str(attached_block) if attached_block else "NONE"
+    att_str = str(attached_block) if attached_block is not None else ("NONE" if attachment_known else "UNKNOWN")
     att_bg = (22, 78, 99) if attached_block else (30, 36, 48)
     att_bd = (56, 189, 248) if attached_block else (76, 88, 108)
     att_fg = (224, 242, 254) if attached_block else (196, 206, 222)
@@ -2409,7 +2428,8 @@ def _build_timeline_samples(
         if prev_st is not None:
             if bool(st.get("pump_on")) != bool(prev_st.get("pump_on")):
                 moved = True
-            if st.get("attached_block") != prev_st.get("attached_block"):
+            if (("attached_block" in st) != ("attached_block" in prev_st)
+                    or st.get("attached_block") != prev_st.get("attached_block")):
                 moved = True
             for k_xyz, tol in (("arm_cmd_xyz", 0.2), ("arm_actual_xyz", 0.6)):
                 a, b = st.get(k_xyz), prev_st.get(k_xyz)
@@ -2736,6 +2756,7 @@ def _build_fidelity_report(
             "sim_attached_blocks": all_attached,
             "sim_final_attached_block": sim_final_attached,
             "sim_final_attachment_known": "attached_block" in final_state,
+            "sim_final_attachment_status": _attachment_status(final_state),
             "sim_final_source": "last_state_poll" if sim_recs else ("last_trace" if trace_recs else None),
             "outcome_match_basis": "ever_attached",
             "sim_max_cup_seal_coverage": sim_max_seal,
@@ -2752,6 +2773,9 @@ def _render_fidelity_markdown(rep):
     uv = rep["cup_uv_consistency"]
     so = rep["suction_outcome"]
     vids = rep.get("videos") or {}
+    attachment = so["sim_final_attachment_status"]
+    if attachment == "ATTACHED":
+        attachment += f" ({so['sim_final_attached_block']})"
 
     off_mode = tl.get("sim_time_offset_mode", "manual")
     off_ms = tl.get("sim_time_offset_ms", 0.0)
@@ -2813,7 +2837,7 @@ def _render_fidelity_markdown(rep):
         "",
         "| Metric | Real c55 | Sim Twin |",
         "| :--- | :--- | :--- |",
-        f"| Grasp / Attached | `{so['real_outcome']}` | `{so['sim_attached_blocks'] or 'NONE'}` (final: `{so['sim_final_attached_block']}`) |",
+        f"| Grasp / Attached | `{so['real_outcome']}` | `{so['sim_attached_blocks'] or 'NONE'}` (final `{attachment}`) |",
         f"| Max Cup Seal Coverage | — | `{so['sim_max_cup_seal_coverage'] * 100.0:.1f}%` |",
         f"| Pump ON Frames | — | `{so['sim_pump_on_frames']}` |",
         f"| Outcome Match (ever attached) | `{so['outcome_match']}` | — |",
@@ -2821,7 +2845,26 @@ def _render_fidelity_markdown(rep):
         "## 5. Output Video Artifacts",
         "",
     ])
+    source = (rep.get("sources") or {}).get("sim")
+    if source:
+        lines.append("Recorder close verified." if source["verified_close"] else
+                     "Recovery only. The recorder close could not be verified.")
+        lines.append("Equal receive times do not establish simultaneous exposure.")
+    for key, label in (("last_pair", "Last video pair"), ("last_exact_pair", "Last equal receive times")):
+        item = rep.get(key)
+        if item:
+            where = f"at output {item['output_index']}" if item["output_index"] is not None else "in the sources"
+            lines.append(f"{label} ({item['pair_kind']}) {where}. "
+                         f"Real #{item['real_index']} at {item['real_ts_ms']} ms, "
+                         f"sim #{item['sim_index']} at {item['sim_ts_ms']} ms. "
+                         f"Corrected difference {item['sync_dt_ms']} ms.")
+        else:
+            lines.append(f"{label} unavailable.")
     end = rep.get("terminal")
+    if end and end.get("separate_end_times"):
+        lines.append(f"Independent endpoints, {end['sync_dt_ms']} ms apart after correction. "
+                     f"Real #{end['real_index']} at {end['real_ts_ms']} ms (reused {end['real_reused']}). "
+                     f"Sim #{end['sim_index']} at {end['sim_ts_ms']} ms (reused {end['sim_reused']}).")
     if end:
         lines.extend([
             f"Selected simulator record {end['sim_index']} at {end['sim_ts_ms']} ms. "
@@ -2880,6 +2923,8 @@ def _media_index(path, *, sim):
     status = {}
     if sim and path.name == "_sim_stream.jsonl" and status_path.is_file():
         status = json.loads(status_path.read_bytes())
+        if not isinstance(status, dict):
+            raise ValueError("Invalid recorder status")
         if status.get("state") != "STOPPED":
             raise ValueError(f"Recording is not STOPPED: {status.get('state')}")
     keys = ("first_b64", "third_b64") if sim else ("b64",)
@@ -2946,7 +2991,7 @@ def _media_index(path, *, sim):
         raise ValueError(f"Empty recording: {path}")
     if packed and not status:
         raise ValueError("Packed media requires _sim_stream.jsonl and its STOPPED recorder status")
-    if status and status.get("frames") != len(rows):
+    if status and (type(status.get("frames")) is not int or status["frames"] != len(rows)):
         raise ValueError("Recorder frame count mismatch")
     if packed or "index_sha256" in status:
         if (status.get("index_sha256") != digest.hexdigest()
@@ -2958,6 +3003,11 @@ def _media_index(path, *, sim):
                         state=tail.get("state"))
         if status.get("last_frame") != expected:
             raise ValueError("Recorder terminal record mismatch")
+        if packed and status.get("payload_file", blob.name) != blob.name:
+            raise ValueError("Recorder payload filename mismatch")
+        if not packed and (status.get("payload_file") is not None or status.get("payload_bytes", 0) != 0
+                           or status.get("payload_sha256") is not None):
+            raise ValueError("Inline receipt refers to an external payload")
     if packed and (blob.stat().st_size != status.get("payload_bytes")
                    or _file_sha256(blob) != status.get("payload_sha256")):
         raise ValueError("Recorder payload mismatch")
@@ -2993,6 +3043,12 @@ def _check_stream_frame(rec, key, *, raw=None):
     _native_png(raw)
 
 
+def _attachment_status(state):
+    if not state or "attached_block" not in state:
+        return "UNKNOWN"
+    return "NONE" if state["attached_block"] is None else "ATTACHED"
+
+
 def _end_record(sim, si):
     meta = sim.get("first_meta") or {}
     return dict(sim_index=si, sim_ts_ms=sim["ts_ms"],
@@ -3003,7 +3059,29 @@ def _end_record(sim, si):
                 first_meta=meta or {"source": "legacy-unverified" if sim.get("first_b64") else "missing",
                                     "original_wh": list(NATIVE_WH) if sim.get("first_b64") else None},
                 same_state_seq=meta.get("same_state_seq"), state=sim.get("state"),
+                attachment_status=_attachment_status(sim.get("state")),
                 poll_complete_ms=sim.get("poll_complete_ms"))
+
+
+def _last_exact_indices(real_ts, sim_ts, offset):
+    """Latest equal receive times after offset correction. Prefer the last duplicate."""
+    ri, si = len(real_ts) - 1, len(sim_ts) - 1
+    while ri >= 0 and si >= 0:
+        delta = real_ts[ri] - (sim_ts[si] - offset)
+        if delta == 0:
+            return ri, si
+        if delta > 0:
+            ri -= 1
+        else:
+            si -= 1
+    return None
+
+
+def _pair_info(ri, si, real_ts, sim_ts, offset, output_index=None):
+    delta = abs(real_ts[ri] - (sim_ts[si] - offset))
+    return dict(real_index=ri, sim_index=si, real_ts_ms=real_ts[ri], sim_ts_ms=sim_ts[si],
+                offset_ms=offset, sync_dt_ms=delta, output_index=output_index,
+                pair_kind="exact" if delta == 0 else "nearest")
 
 
 def _pin_terminal(samples, real_ts, sim_ts, offset, explicit):
@@ -3011,6 +3089,8 @@ def _pin_terminal(samples, real_ts, sim_ts, offset, explicit):
     si = len(sim_ts) - 1
     sim_end = sim_ts[si] - offset
     ri = _nearest_index(real_ts, sim_end) if explicit else len(real_ts) - 1
+    if explicit and real_ts[ri] == sim_end:
+        ri = bisect.bisect_right(real_ts, sim_end) - 1
     end = sim_end if explicit else max(real_ts[ri], sim_end)
     last = samples[-1][0]
     already_selected = (_nearest_index(real_ts, last) == ri and
@@ -3020,6 +3100,27 @@ def _pin_terminal(samples, real_ts, sim_ts, offset, explicit):
     else:
         samples.append((end, False))
     return ri, si, not already_selected
+
+
+def _video_samples(samples, real_ts, sim_ts, offset, explicit, disjoint, exact):
+    """Keep the last exact source pair even if trimming or the FPS grid skipped it."""
+    ri, si, appended = _pin_terminal(samples, real_ts, sim_ts, offset, explicit)
+    endpoint = (*samples[-1], ri, si)
+    if disjoint:
+        return [endpoint], False, None, None
+    plan = [(t, ff, _nearest_index(real_ts, t), _nearest_index(sim_ts, t + offset))
+            for t, ff in samples[:-1]]
+    plan.append(endpoint)
+    exact_pos = None
+    if exact is not None:
+        exact_pos = next((i for i in reversed(range(len(plan))) if plan[i][2:] == exact), None)
+        if exact_pos is None:
+            t = real_ts[exact[0]]
+            exact_pos = bisect.bisect_right(plan, t, key=lambda row: row[0])
+            plan.insert(exact_pos, (t, False, *exact))
+    # An unmatched endpoint has two clocks and contributes no synchronization sample.
+    pair_pos = len(plan) - 1 - int(real_ts[ri] != sim_ts[si] - offset)
+    return plan, appended, pair_pos if pair_pos >= 0 else None, exact_pos
 
 
 def cmd_compile(args):
@@ -3104,6 +3205,9 @@ def cmd_compile(args):
         perceive_events = [r for r in perceive_events if float(r.get("ts_ms", 0)) <= end_ms - sim_time_offset_ms]
 
     sources = dict(real=real_info, sim=sim_info, requested_sim_index=requested)
+    real_ts = [float(r["ts_ms"]) for r in real_recs]
+    sim_ts = [float(r["ts_ms"]) for r in sim_recs]
+    exact = _last_exact_indices(real_ts, sim_ts, sim_time_offset_ms)
     if args.report_only:
         rep = _build_fidelity_report(
             real_recs=real_recs,
@@ -3126,6 +3230,8 @@ def cmd_compile(args):
         )
         rep["sources"] = sources
         rep["terminal"] = _end_record(sim_recs[-1], len(sim_recs) - 1) if sim_recs else None
+        rep["last_pair"] = None  # No output timeline in report-only mode.
+        rep["last_exact_pair"] = _pair_info(*exact, real_ts, sim_ts, sim_time_offset_ms) if exact else None
         rep_json_path = out_dir / "fidelity_report.json"
         rep_md_path = out_dir / "fidelity_report.md"
         _atomic_write_json(rep_json_path, rep)
@@ -3133,6 +3239,7 @@ def cmd_compile(args):
         print(json.dumps({
             "status": "REPORT_COMPILED",
             "terminal": rep["terminal"],
+            "last_exact_pair": rep["last_exact_pair"],
             "sim_time_offset": sim_time_offset_info,
             "fidelity_report_json": str(rep_json_path.as_posix()),
             "fidelity_report_md": str(rep_md_path.as_posix()),
@@ -3142,8 +3249,6 @@ def cmd_compile(args):
         }, ensure_ascii=False, indent=2))
         return 0
 
-    real_ts = [float(r["ts_ms"]) for r in real_recs]
-    sim_ts = [float(r["ts_ms"]) for r in sim_recs]
     trace_ts = [float(r.get("ts_ms", 0.0)) for r in trace_recs]
 
     t_start = max(real_ts[0], sim_ts[0] - sim_time_offset_ms)
@@ -3169,11 +3274,11 @@ def cmd_compile(args):
         sim_time_offset_ms=sim_time_offset_ms,
     )
 
-    end_ri, end_si, appended = _pin_terminal(
-        timeline_samples, real_ts, sim_ts, sim_time_offset_ms, requested is not None)
-    if timeline_mode == "separate_endpoints":
-        timeline_samples = timeline_samples[-1:]
-        appended = False
+    plan, appended, pair_pos, exact_pos = _video_samples(
+        timeline_samples, real_ts, sim_ts, sim_time_offset_ms, requested is not None,
+        timeline_mode == "separate_endpoints", exact)
+    last_pair = last_exact = None
+    prev_ri = prev_si = None
     pane_w, pane_h = 640, int(args.pane_height)
     bar_h = 80
     div_w = 2
@@ -3218,15 +3323,18 @@ def cmd_compile(args):
     index = None
     try:
         index = index_path.open("w", encoding="utf-8")
-        for t_cur, is_ff in timeline_samples:
-            t_sim_q = t_cur + sim_time_offset_ms
-            terminal = compiled_frames == len(timeline_samples) - 1
-            ri = end_ri if terminal else _nearest_index(real_ts, t_cur)
-            si = end_si if terminal else _nearest_index(sim_ts, t_sim_q)
-            sync_dt = abs(real_ts[ri] - (sim_ts[si] - sim_time_offset_ms))
+        for t_cur, is_ff, ri, si in plan:
+            terminal = compiled_frames == len(plan) - 1
+            pair = _pair_info(ri, si, real_ts, sim_ts, sim_time_offset_ms, compiled_frames)
+            sync_dt = pair["sync_dt_ms"]
             separate = terminal and sync_dt > 0
+            t_sim_q = sim_ts[si] if separate else t_cur + sim_time_offset_ms
             if not separate:
                 sync_dts.append(sync_dt)
+            if compiled_frames == pair_pos:
+                last_pair = pair
+            if compiled_frames == exact_pos:
+                last_exact = pair
 
             r_bgr = _get_real_bgr(ri)
             sf_bgr, st_bgr = _get_sim_pair(si)
@@ -3257,10 +3365,11 @@ def cmd_compile(args):
                 r_bgr,
                 sf_bgr,
                 st_bgr,
-                elapsed_s=elapsed_s,
+                elapsed_s=None if separate else elapsed_s,
                 cmd_xyz=cmd_xyz,
                 pump_on=pump_on,
                 attached_block=attached_block,
+                attachment_known="attached_block" in st_dict,
                 seal_cov=seal_cov,
                 sync_dt_ms=sync_dt,
                 fw_dropped_reason=fw_drop_r,
@@ -3275,6 +3384,16 @@ def cmd_compile(args):
             notices = []
             if terminal:
                 notices.append("END / SEPARATE TIMES" if separate else "END")
+            if compiled_frames == exact_pos:
+                notices.append("LAST EXACT PAIR")
+            elif compiled_frames == pair_pos:
+                notices.append("LAST NEAREST PAIR")
+            if separate or compiled_frames in (pair_pos, exact_pos):
+                notices.append(f"REAL #{ri} {real['ts_ms']}ms / SIM #{si} {sim['ts_ms']}ms")
+            if ri == prev_ri:
+                notices.append("REAL REUSED")
+            if si == prev_si:
+                notices.append("SIM REUSED")
             if entry["same_state_seq"] is not True:
                 notices.append("STATE SEQ MISMATCH" if entry["same_state_seq"] is False else "STATE SYNC UNKNOWN")
             if notices:
@@ -3288,7 +3407,11 @@ def cmd_compile(args):
             vw_sf.write(sf_bgr)
             vw_st.write(st_bgr)
             entry.update(
-                output_index=compiled_frames, timeline_ms=t_cur, pane_wh=[pane_w, pane_h],
+                output_index=compiled_frames, timeline_ms=None if separate else t_cur, pane_wh=[pane_w, pane_h],
+                pair_kind="separate_endpoints" if separate else pair["pair_kind"],
+                last_pair=compiled_frames == pair_pos, last_exact_pair=compiled_frames == exact_pos,
+                real_reused=ri == prev_ri, sim_reused=si == prev_si,
+                real_endpoint=ri == len(real_ts) - 1, sim_endpoint=si == len(sim_ts) - 1,
                 terminal=terminal, separate_end_times=separate, sync_dt_ms=sync_dt,
                 real_index=ri, real_ts_ms=real["ts_ms"], real_original_wh=list(NATIVE_WH),
                 real_seq=real.get("seq", real.get("frame_seq")), real_sha256=real["b64"].sha256,
@@ -3296,6 +3419,7 @@ def cmd_compile(args):
                 real_stream=Path(args.real_stream).name, sim_stream=Path(args.sim_stream).name,
                 offset_ms=sim_time_offset_ms)
             index.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            prev_ri, prev_si = ri, si
             compiled_frames += 1
     finally:
         for w in writers:
@@ -3344,6 +3468,8 @@ def cmd_compile(args):
     )
     rep["sources"] = sources
     rep["terminal"] = entry
+    rep["last_pair"] = last_pair
+    rep["last_exact_pair"] = last_exact
     rep["timeline"]["terminal_appended"] = appended
     rep["timeline"]["mux_count_and_tail_checked"] = True
     rep["camera_inputs"]["frame_index"] = index_path.name
@@ -3355,6 +3481,8 @@ def cmd_compile(args):
     out_summary = {
         "status": "COMPILED",
         "terminal": entry,
+        "last_pair": last_pair,
+        "last_exact_pair": last_exact,
         "compiled_frames": compiled_frames,
         "duration_s": round(duration_s, 2),
         "timeline_mode": timeline_mode,
