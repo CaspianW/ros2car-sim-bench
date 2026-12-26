@@ -9,6 +9,8 @@ import argparse
 import base64
 import bisect
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from functools import lru_cache
 import copy
 import hashlib
 import json
@@ -1579,13 +1581,54 @@ def _fetch_and_save_shadow_report(sim_url, out_dir):
     return None
 
 
-def _record_worker(sim_url, out_dir, fps, max_sec):
+def _fresh_recording(directory):
+    # Never erase a previous session or append to a truncated recording.
+    for name in ("_sim_stream.jsonl", "_sim_stream.frames", "_sim_recorder_status.json",
+                 "_sim_record.stop", "_sim_recorder.log", "shadow_report.json"):
+        if (directory / name).exists():
+            raise FileExistsError(f"{name} already exists. Select a fresh recording directory.")
+
+
+class _FrameStore:
+    """Append original encoded bytes once per digest. Flush payloads before publishing offsets."""
+
+    def __init__(self, fp):
+        self.fp = fp
+        self.entries = {}
+        self.digest = hashlib.sha256()
+
+    def put(self, raw):
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest not in self.entries:
+            start = self.fp.tell()
+            self.fp.write(raw)
+            self.digest.update(raw)
+            self.entries[digest] = dict(offset=start, size=len(raw), sha256=digest)
+        return self.entries[digest]
+
+
+def _record_worker(sim_url, out_dir, fps, max_sec, storage="packed"):
     sdir = _norm_path(out_dir)
     sdir.mkdir(parents=True, exist_ok=True)
+    _fresh_recording(sdir)
+    status = sdir / "_sim_recorder_status.json"
+    # An exclusive reservation also prevents two concurrent starts sharing a stream.
+    with status.open("x", encoding="utf-8") as reservation:
+        json.dump(dict(state="STARTING", pid=os.getpid(), frames=0), reservation)
+    try:
+        return _record_session(sim_url, sdir, fps, max_sec, storage)
+    except Exception as exc:
+        _atomic_write_json(status, dict(state="FAILED", pid=os.getpid(), reason=str(exc)))
+        raise
+
+
+def _record_session(sim_url, sdir, fps, max_sec, storage):
     stop_flag = sdir / "_sim_record.stop"
     stream_path = sdir / "_sim_stream.jsonl"
     status_path = sdir / "_sim_recorder_status.json"
     log_path = sdir / "_sim_recorder.log"
+    blob_path = stream_path.with_suffix(".frames")
+    index_hash = hashlib.sha256()
     base_url = str(sim_url).rstrip("/")
     fps_f = max(1.0, min(30.0, float(fps)))
     period_s = 1.0 / fps_f
@@ -1597,6 +1640,7 @@ def _record_worker(sim_url, out_dir, fps, max_sec):
 
     _atomic_write_json(status_path, {
         "state": "STARTING",
+        "storage": storage,
         "pid": os.getpid(),
         "sim_url": base_url,
         "fps": fps_f,
@@ -1616,7 +1660,10 @@ def _record_worker(sim_url, out_dir, fps, max_sec):
             state_dict = f_state.result()
         return first_bytes, first_meta, third_bytes, state_dict
 
-    with open(log_path, "w", encoding="utf-8") as logf, open(stream_path, "a", encoding="utf-8") as sf:
+    with log_path.open("x", encoding="utf-8") as logf, stream_path.open("xb") as sf, \
+            (blob_path.open("xb") if storage == "packed" else nullcontext()) as blob:
+        store = _FrameStore(blob) if blob else None
+        last_frame = None
         logf.write(f"sim_record_worker start pid={os.getpid()} sim_url={base_url} fps={fps_f} max_sec={max_sec}\n")
         logf.flush()
         while True:
@@ -1630,6 +1677,14 @@ def _record_worker(sim_url, out_dir, fps, max_sec):
             loop_t0 = now_m
             try:
                 first_b, first_meta, third_b, st_raw = _poll_one()
+            except Exception as exc:
+                errors += 1
+                logf.write(f"poll error #{errors}: {type(exc).__name__}: {exc}\n")
+                logf.flush()
+                if frames == 0 and errors >= 5:
+                    stop_reason = f"poll_failed:{type(exc).__name__}"
+                    break
+            else:
                 state_seq = st_raw.get("frame_seq")
                 first_meta["state_seq"] = state_seq
                 first_meta["same_state_seq"] = (
@@ -1639,16 +1694,24 @@ def _record_worker(sim_url, out_dir, fps, max_sec):
                     "ts_ms": first_meta["received_unix_ns"] // 1_000_000,
                     "poll_complete_ms": ts_ms,
                     "first_meta": first_meta,
-                    "first_b64": base64.b64encode(first_b).decode("ascii"),
-                    "third_b64": base64.b64encode(third_b).decode("ascii"),
                     "state": _extract_compact_sim_state(st_raw),
                 }
-                sf.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                if store:
+                    rec["packed_v1"] = dict(first=store.put(first_b), third=store.put(third_b))
+                    blob.flush()
+                else:
+                    rec.update(first_b64=base64.b64encode(first_b).decode("ascii"),
+                               third_b64=base64.b64encode(third_b).decode("ascii"))
+                line = (json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+                sf.write(line)
                 sf.flush()
+                index_hash.update(line)
+                last_frame = dict(index=frames, ts_ms=rec["ts_ms"], first_meta=first_meta, state=rec["state"])
                 frames += 1
                 if frames == 1 or frames % 4 == 0:
                     _atomic_write_json(status_path, {
                         "state": "RECORDING",
+                        "storage": storage,
                         "pid": os.getpid(),
                         "sim_url": base_url,
                         "fps": fps_f,
@@ -1657,14 +1720,6 @@ def _record_worker(sim_url, out_dir, fps, max_sec):
                         "errors": errors,
                         "last_ts_ms": rec["ts_ms"],
                     })
-            except Exception as exc:
-                errors += 1
-                logf.write(f"poll error #{errors}: {type(exc).__name__}: {exc}\n")
-                logf.flush()
-                if frames == 0 and errors >= 5:
-                    stop_reason = f"poll_failed:{type(exc).__name__}"
-                    break
-
             elapsed_iter = time.monotonic() - loop_t0
             rem = period_s - elapsed_iter
             if rem > 0.005:
@@ -1675,9 +1730,19 @@ def _record_worker(sim_url, out_dir, fps, max_sec):
                     time.sleep(min(0.05, max(0.0, end_sl - time.monotonic())))
 
         rep_path = _fetch_and_save_shadow_report(base_url, sdir)
-        final_state = "STOPPED" if (frames > 0 or stop_reason == "stop_flag") else "FAILED"
+        final_state = "STOPPED" if frames else "FAILED"
+        os.fsync(sf.fileno())
+        if blob:
+            os.fsync(blob.fileno())
         _atomic_write_json(status_path, {
             "state": final_state,
+            "storage": storage,
+            "index_sha256": index_hash.hexdigest(),
+            "index_bytes": sf.tell(),
+            "payload_bytes": blob.tell() if blob else 0,
+            "payload_sha256": store.digest.hexdigest() if store else None,
+            "payload_file": blob_path.name if blob else None,
+            "last_frame": last_frame,
             "pid": os.getpid(),
             "sim_url": base_url,
             "fps": fps_f,
@@ -1700,9 +1765,7 @@ def cmd_record_start(args):
     stream_path = sdir / "_sim_stream.jsonl"
     status_path = sdir / "_sim_recorder_status.json"
     log_path = sdir / "_sim_recorder.log"
-    for p in (stop_flag, stream_path, status_path, log_path):
-        if p.is_file():
-            p.unlink()
+    _fresh_recording(sdir)
 
     cmd = [
         sys.executable,
@@ -1718,6 +1781,7 @@ def cmd_record_start(args):
         str(args.fps),
         "--max-sec",
         str(args.max_sec),
+        "--storage", args.storage,
     ]
     popen_kw = {
         "stdin": subprocess.DEVNULL,
@@ -1763,6 +1827,8 @@ def cmd_record_start(args):
 
     out = {
         "status": "SIM_RECORDING_STARTED",
+        "storage": args.storage,
+        "payload_file": str(stream_path.with_suffix(".frames")) if args.storage == "packed" else None,
         "pid": proc.pid,
         "sim_url": str(args.sim_url).rstrip("/"),
         "fps": float(args.fps),
@@ -1786,6 +1852,8 @@ def cmd_record_status(args):
     st["alive"] = _is_pid_alive(st.get("pid"))
     if stream_path.is_file():
         st["stream_bytes"] = stream_path.stat().st_size
+        blob = stream_path.with_suffix(".frames")
+        st["total_stream_bytes"] = st["stream_bytes"] + (blob.stat().st_size if blob.is_file() else 0)
     print(json.dumps(st, ensure_ascii=False, indent=2))
     return 0
 
@@ -1795,30 +1863,40 @@ def cmd_record_stop(args):
     sdir.mkdir(parents=True, exist_ok=True)
     stop_flag = sdir / "_sim_record.stop"
     status_path = sdir / "_sim_recorder_status.json"
-    stop_flag.write_text(f"stop {int(time.time() * 1000)}\n", encoding="utf-8")
+    if not status_path.is_file():
+        print(json.dumps(dict(status="SIM_STOP_UNCONFIRMED", state="IDLE")))
+        return 1
+    if not stop_flag.exists():
+        stop_flag.write_text(f"stop {int(time.time() * 1000)}\n", encoding="utf-8")
 
-    sim_url = args.sim_url
     deadline = time.monotonic() + float(args.timeout)
     last_st = {}
-    while time.monotonic() < deadline:
+    while True:
         if status_path.is_file():
             try:
                 last_st = json.loads(status_path.read_text(encoding="utf-8"))
-                if not sim_url and last_st.get("sim_url"):
-                    sim_url = last_st["sim_url"]
-                if last_st.get("state") in ("STOPPED", "FAILED") and not _is_pid_alive(last_st.get("pid")):
-                    break
-            except Exception:
-                pass
+            except json.JSONDecodeError:
+                last_st = {}
+            if last_st.get("state") in ("STOPPED", "FAILED"):
+                break
+        if time.monotonic() >= deadline:
+            break
         time.sleep(0.1)
+    if last_st.get("state") != "STOPPED" or not last_st.get("frames"):
+        print(json.dumps(dict(status="SIM_STOP_UNCONFIRMED", state=last_st.get("state", "UNKNOWN"))))
+        return 1
 
     rep_path = sdir / "shadow_report.json"
+    sim_url = args.sim_url or last_st.get("sim_url")
     if not rep_path.is_file() and sim_url:
         _fetch_and_save_shadow_report(sim_url, sdir)
-
     out = {
         "status": "SIM_RECORDING_STOPPED",
-        "state": last_st.get("state", "STOPPED"),
+        "errors": last_st.get("errors"),
+        "reason": last_st.get("reason"),
+        "state": last_st["state"],
+        "last_frame": last_st.get("last_frame"),
+        "storage": last_st.get("storage", "inline"),
         "frames": int(last_st.get("frames", 0)),
         "stream_file": str((sdir / "_sim_stream.jsonl").as_posix()),
         "shadow_report": str(rep_path.as_posix()) if rep_path.is_file() else None,
@@ -1835,16 +1913,14 @@ def _load_jsonl(path):
     p = _norm_path(path)
     if not p.is_file():
         return rows
-    for raw in p.read_text(encoding="utf-8", errors="replace").splitlines():
-        ln = raw.strip()
-        if not ln:
-            continue
-        try:
-            obj = json.loads(ln)
-            if isinstance(obj, dict):
-                rows.append(obj)
-        except Exception:
-            continue
+    with p.open("r", encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    rows.append(obj)
+            except ValueError:
+                continue
     return rows
 
 
@@ -2153,7 +2229,7 @@ def _estimate_sim_time_offset_auto(
         n_grid = max_grid
 
     def _decode_small_blur(b64_str):
-        img = _decode_b64_bgr(b64_str)
+        img = _decode_frame(b64_str)
         if img is None:
             return None
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
@@ -2562,9 +2638,10 @@ def _build_fidelity_report(
         if nm not in all_attached:
             all_attached.append(nm)
     sim_max_seal = round(max(sim_stream_max_seal, trace_max_seal), 4)
-    sim_final_attached = (
-        (sim_recs[-1].get("state") or {}).get("attached_block") if sim_recs else None
-    ) or (trace_attached_seq[-1] if trace_attached_seq else None)
+    # A recorded release is explicit. Never substitute an earlier positive attachment.
+    final_state = (sim_recs[-1].get("state") or {}) if sim_recs else (
+        (trace_recs[-1].get("sim") or {}) if trace_recs else {})
+    sim_final_attached = final_state.get("attached_block")
 
     real_outcome = real_attached_arg
     if not real_outcome:
@@ -2658,6 +2735,9 @@ def _build_fidelity_report(
             "sim_ever_attached": bool(all_attached),
             "sim_attached_blocks": all_attached,
             "sim_final_attached_block": sim_final_attached,
+            "sim_final_attachment_known": "attached_block" in final_state,
+            "sim_final_source": "last_state_poll" if sim_recs else ("last_trace" if trace_recs else None),
+            "outcome_match_basis": "ever_attached",
             "sim_max_cup_seal_coverage": sim_max_seal,
             "sim_pump_on_frames": int(sim_pump_on_frames),
             "outcome_match": outcome_match,
@@ -2736,23 +2816,165 @@ def _render_fidelity_markdown(rep):
         f"| Grasp / Attached | `{so['real_outcome']}` | `{so['sim_attached_blocks'] or 'NONE'}` (final: `{so['sim_final_attached_block']}`) |",
         f"| Max Cup Seal Coverage | — | `{so['sim_max_cup_seal_coverage'] * 100.0:.1f}%` |",
         f"| Pump ON Frames | — | `{so['sim_pump_on_frames']}` |",
-        f"| Outcome Match | `{so['outcome_match']}` | — |",
+        f"| Outcome Match (ever attached) | `{so['outcome_match']}` | — |",
         "",
         "## 5. Output Video Artifacts",
         "",
     ])
+    end = rep.get("terminal")
+    if end:
+        lines.extend([
+            f"Selected simulator record {end['sim_index']} at {end['sim_ts_ms']} ms. "
+            f"Video index {end.get('output_index', 'n/a')}. Frame and state sequences match "
+            f"`{end.get('same_state_seq')}`. The final state is the last selected poll.",
+            f"FPV SHA-256 `{end.get('first_sha256')}`. Separate end times "
+            f"`{end.get('separate_end_times', 'n/a')}`.", "",
+        ])
     for k, vp in vids.items():
         lines.append(f"- **{k}**: `{vp}`")
     lines.append("")
     return "\n".join(lines)
 
 
-def _check_stream_frame(rec, key):
+class _FrameRef:
+    """One immutable image in a binary sidecar or one field of a legacy JSON line."""
+
+    __slots__ = ("path", "start", "length", "key", "sha256")
+
+    def __init__(self, path, start, length, key, sha256):
+        self.path, self.start, self.length = path, start, length
+        self.key, self.sha256 = key, sha256
+
+    def read(self):
+        with self.path.open("rb") as stream:
+            stream.seek(self.start)
+            raw = stream.read(self.length)
+        if len(raw) != self.length:
+            raise ValueError(f"Truncated frame at {self.path}:{self.start}")
+        if self.key:
+            raw = base64.b64decode(json.loads(raw)[self.key], validate=True)
+        if hashlib.sha256(raw).hexdigest() != self.sha256:
+            raise ValueError(f"Frame SHA-256 mismatch at {self.path}:{self.start}")
+        return raw
+
+
+def _decode_frame(value):
+    return _decode_img_bytes(value.read()) if isinstance(value, _FrameRef) else _decode_b64_bgr(value)
+
+
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _media_index(path, *, sim):
+    """Validate each input before opening video outputs. Keep offsets and metadata only."""
+    if not path:
+        return [], None
+    path = _norm_path(path)
+    status_path = path.with_name("_sim_recorder_status.json")
+    blob = path.with_suffix(".frames")
+    status = {}
+    if sim and path.name == "_sim_stream.jsonl" and status_path.is_file():
+        status = json.loads(status_path.read_bytes())
+        if status.get("state") != "STOPPED":
+            raise ValueError(f"Recording is not STOPPED: {status.get('state')}")
+    keys = ("first_b64", "third_b64") if sim else ("b64",)
+    packed = False
+    digest = hashlib.sha256()
+    rows = []
+    # Bound an individual malformed line or sidecar reference, even if a newline was lost.
+    limit = 32 * 1024 * 1024
+    with path.open("rb") as stream:
+        while True:
+            offset = stream.tell()
+            line = stream.readline(limit + 1)
+            if not line:
+                break
+            if len(line) > limit:
+                raise ValueError(f"Media row exceeds 32 MiB at {path}:{offset}")
+            digest.update(line)
+            if not line.strip():
+                continue
+            try:
+                data = json.loads(line)
+                if not isinstance(data, dict) or not math.isfinite(float(data["ts_ms"])):
+                    raise ValueError("Expected a timestamped media row")
+                if not isinstance(data.get("state", {}), dict) and data.get("state") is not None:
+                    raise ValueError("Invalid frame state")
+                if not isinstance(data.get("first_meta", {}), dict) and data.get("first_meta") is not None:
+                    raise ValueError("Invalid frame metadata")
+                if rows and float(data["ts_ms"]) < float(rows[-1]["ts_ms"]):
+                    raise ValueError("Timestamp moved backwards. Cannot infer terminal order")
+                # Exclude arbitrary payloads (e.g. annotated images) from the resident index.
+                row = {k: data[k] for k in ("ts_ms", "seq", "frame_seq", "received_mono_ns",
+                                            "poll_complete_ms", "first_meta", "state") if k in data}
+                if rows and packed != ("packed_v1" in data):
+                    raise ValueError("Mixed recording formats")
+                packed = "packed_v1" in data
+                if packed and (not sim or not data.get("first_meta") or any(k in data for k in keys)):
+                    raise ValueError("Invalid packed recording")
+                for key in keys:
+                    if packed:
+                        item = data["packed_v1"][key.split("_")[0]]
+                        start, size = item["offset"], item["size"]
+                        if type(start) is not int or type(size) is not int or start < 0 or not 0 < size <= limit:
+                            raise ValueError("Invalid payload range")
+                        ref = _FrameRef(blob, start, size, None, item["sha256"])
+                        raw = ref.read()
+                    elif data.get(key):
+                        raw = base64.b64decode(data[key], validate=True)
+                        ref = _FrameRef(path, offset, len(line), key, hashlib.sha256(raw).hexdigest())
+                    else:
+                        continue
+                    if key == "third_b64":
+                        if _decode_img_bytes(raw) is None:
+                            raise ValueError("Unreadable third-person image")
+                    else:
+                        _check_stream_frame(data, key, raw=raw)
+                    row[key] = ref
+                if not any(k in row for k in keys) or (row.get("first_meta") and "first_b64" not in row):
+                    raise ValueError("Missing image payload")
+                rows.append(row)
+            except (TypeError, KeyError, ValueError, OSError, OverflowError, cv2.error) as exc:
+                raise ValueError(f"Invalid media at {path}, byte {offset}: {exc}") from exc
+
+    if not rows:
+        raise ValueError(f"Empty recording: {path}")
+    if packed and not status:
+        raise ValueError("Packed media requires _sim_stream.jsonl and its STOPPED recorder status")
+    if status and status.get("frames") != len(rows):
+        raise ValueError("Recorder frame count mismatch")
+    if packed or "index_sha256" in status:
+        if (status.get("index_sha256") != digest.hexdigest()
+                or status.get("storage") != ("packed" if packed else "inline")
+                or status.get("index_bytes") != path.stat().st_size):
+            raise ValueError("Recorder index mismatch")
+        tail = rows[-1]
+        expected = dict(index=len(rows) - 1, ts_ms=tail["ts_ms"], first_meta=tail.get("first_meta"),
+                        state=tail.get("state"))
+        if status.get("last_frame") != expected:
+            raise ValueError("Recorder terminal record mismatch")
+    if packed and (blob.stat().st_size != status.get("payload_bytes")
+                   or _file_sha256(blob) != status.get("payload_sha256")):
+        raise ValueError("Recorder payload mismatch")
+    info = dict(name=path.name, storage="packed" if packed else "inline", frames=len(rows),
+                index_bytes=path.stat().st_size, index_sha256=digest.hexdigest(),
+                payload_bytes=status.get("payload_bytes", 0), payload_sha256=status.get("payload_sha256"),
+                recorder=status.get("state"), reason=status.get("reason"), poll_errors=status.get("errors"),
+                verified_close=bool(status.get("index_sha256")))
+    return rows, info
+
+
+def _check_stream_frame(rec, key, *, raw=None):
     """Verify the input grid before alignment, measurement or presentation resizing."""
-    encoded = rec.get(key)
-    if not encoded:
-        return
-    raw = base64.b64decode(encoded)
+    if raw is None:
+        if not rec.get(key):
+            return
+        raw = base64.b64decode(rec[key], validate=True)
     meta = rec.get("first_meta") if key == "first_b64" else None
     if meta is None:
         _require_native(_decode_img_bytes(raw), key)
@@ -2762,35 +2984,61 @@ def _check_stream_frame(rec, key):
             or meta.get("optics") == "remap-failed"
             or meta.get("sha256") != hashlib.sha256(raw).hexdigest()):
         raise ValueError("Invalid FPV source, dimensions or SHA-256 in first_meta")
-    if meta.get("same_state_seq") is True:
+    if meta.get("same_state_seq") is not None:
         seq = meta.get("seq")
-        if seq is None or seq != meta.get("state_seq") or seq != (rec.get("state") or {}).get("frame_seq"):
+        state_seq = (rec.get("state") or {}).get("frame_seq")
+        if (seq is None or state_seq is None or state_seq != meta.get("state_seq")
+                or meta["same_state_seq"] is not (seq == state_seq)):
             raise ValueError("Inconsistent FPV and state sequence numbers")
     _native_png(raw)
+
+
+def _end_record(sim, si):
+    meta = sim.get("first_meta") or {}
+    return dict(sim_index=si, sim_ts_ms=sim["ts_ms"],
+                sim_seq=meta.get("seq", sim.get("seq", sim.get("frame_seq"))),
+                sim_received_mono_ns=sim.get("received_mono_ns"),
+                first_sha256=getattr(sim.get("first_b64"), "sha256", None),
+                third_sha256=getattr(sim.get("third_b64"), "sha256", None),
+                first_meta=meta or {"source": "legacy-unverified" if sim.get("first_b64") else "missing",
+                                    "original_wh": list(NATIVE_WH) if sim.get("first_b64") else None},
+                same_state_seq=meta.get("same_state_seq"), state=sim.get("state"),
+                poll_complete_ms=sim.get("poll_complete_ms"))
+
+
+def _pin_terminal(samples, real_ts, sim_ts, offset, explicit):
+    """Include the selected record by index, even when adjacent timestamps coincide."""
+    si = len(sim_ts) - 1
+    sim_end = sim_ts[si] - offset
+    ri = _nearest_index(real_ts, sim_end) if explicit else len(real_ts) - 1
+    end = sim_end if explicit else max(real_ts[ri], sim_end)
+    last = samples[-1][0]
+    already_selected = (_nearest_index(real_ts, last) == ri and
+                        _nearest_index(sim_ts, last + offset) == si)
+    if already_selected:
+        samples[-1] = (end, False)
+    else:
+        samples.append((end, False))
+    return ri, si, not already_selected
 
 
 def cmd_compile(args):
     out_dir = _norm_path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    real_recs = _load_jsonl(args.real_stream) if args.real_stream else []
-    sim_recs = _load_jsonl(args.sim_stream) if args.sim_stream else []
-
-    real_recs = [r for r in real_recs if r.get("ts_ms") is not None and r.get("b64")]
-    sim_recs = [r for r in sim_recs if r.get("ts_ms") is not None and (r.get("first_b64") or r.get("third_b64"))]
-    real_recs.sort(key=lambda r: float(r["ts_ms"]))
-    sim_recs.sort(key=lambda r: float(r["ts_ms"]))
+    real_recs, real_info = _media_index(args.real_stream, sim=False)
+    sim_recs, sim_info = _media_index(args.sim_stream, sim=True)
+    requested = getattr(args, "end_sim_index", None)
+    if requested is not None:
+        if not 0 <= requested < len(sim_recs):
+            raise ValueError("--end-sim-index must name a zero-based frame in the simulation stream")
+        sim_recs = sim_recs[:requested + 1]
 
     if not args.report_only:
         if not real_recs:
             raise RuntimeError(f"no valid frames found in --real-stream: {args.real_stream}")
         if not sim_recs:
             raise RuntimeError(f"no valid frames found in --sim-stream: {args.sim_stream}")
-
-    for rec in real_recs:
-        _check_stream_frame(rec, "b64")
-    for rec in sim_recs:
-        _check_stream_frame(rec, "first_b64")
 
     # Load & merge one or more shadow_trace.jsonl files
     trace_recs = []
@@ -2848,6 +3096,14 @@ def cmd_compile(args):
             "fallback_reason": None,
         }
 
+    if not math.isfinite(sim_time_offset_ms):
+        raise ValueError("Non-finite simulation offset")
+    if requested is not None:
+        end_ms = float(sim_recs[-1]["ts_ms"])
+        trace_recs = [r for r in trace_recs if float(r.get("ts_ms", 0)) <= end_ms]
+        perceive_events = [r for r in perceive_events if float(r.get("ts_ms", 0)) <= end_ms - sim_time_offset_ms]
+
+    sources = dict(real=real_info, sim=sim_info, requested_sim_index=requested)
     if args.report_only:
         rep = _build_fidelity_report(
             real_recs=real_recs,
@@ -2868,12 +3124,15 @@ def cmd_compile(args):
             real_attached_arg=args.real_attached,
             video_paths={},
         )
+        rep["sources"] = sources
+        rep["terminal"] = _end_record(sim_recs[-1], len(sim_recs) - 1) if sim_recs else None
         rep_json_path = out_dir / "fidelity_report.json"
         rep_md_path = out_dir / "fidelity_report.md"
         _atomic_write_json(rep_json_path, rep)
         rep_md_path.write_text(_render_fidelity_markdown(rep), encoding="utf-8")
         print(json.dumps({
             "status": "REPORT_COMPILED",
+            "terminal": rep["terminal"],
             "sim_time_offset": sim_time_offset_info,
             "fidelity_report_json": str(rep_json_path.as_posix()),
             "fidelity_report_md": str(rep_md_path.as_posix()),
@@ -2892,9 +3151,9 @@ def cmd_compile(args):
     if t_end >= t_start:
         timeline_mode = "intersection"
     else:
-        timeline_mode = "union_fallback"
-        t_start = min(real_ts[0], sim_ts[0] - sim_time_offset_ms)
-        t_end = max(real_ts[-1], sim_ts[-1] - sim_time_offset_ms)
+        # No shared clock interval. Never synthesize an arbitrarily long gap.
+        timeline_mode = "separate_endpoints"
+        t_start = t_end = sim_ts[-1] - sim_time_offset_ms
 
     timeline_samples, idle_stats = _build_timeline_samples(
         t_start,
@@ -2910,6 +3169,11 @@ def cmd_compile(args):
         sim_time_offset_ms=sim_time_offset_ms,
     )
 
+    end_ri, end_si, appended = _pin_terminal(
+        timeline_samples, real_ts, sim_ts, sim_time_offset_ms, requested is not None)
+    if timeline_mode == "separate_endpoints":
+        timeline_samples = timeline_samples[-1:]
+        appended = False
     pane_w, pane_h = 640, int(args.pane_height)
     bar_h = 80
     div_w = 2
@@ -2922,6 +3186,7 @@ def cmd_compile(args):
     p_sim_fp = out_dir / "video_sim_first.mp4"
     p_sim_tp = out_dir / "video_sim_third.mp4"
 
+    fonts = _load_ui_fonts()
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     vw_3 = cv2.VideoWriter(str(p_3pane), fourcc, fps, (tri_w, tri_h))
     vw_r = cv2.VideoWriter(str(p_real), fourcc, fps, (pane_w, pane_h))
@@ -2934,39 +3199,34 @@ def cmd_compile(args):
             w.release()
         raise RuntimeError("failed to open one or more OpenCV VideoWriter(mp4v) outputs")
 
-    fonts = _load_ui_fonts()
-    real_cache = {}
-    sim_cache = {}
-
+    # Output time moves forward. Only a repeated nearest frame needs reuse.
+    @lru_cache(maxsize=1)
     def _get_real_bgr(idx):
-        if idx not in real_cache:
-            if len(real_cache) > 12:
-                real_cache.clear()
-            real_cache[idx] = _resize_to_box(_decode_b64_bgr(real_recs[idx].get("b64")), pane_w, pane_h)
-        return real_cache[idx]
+        return _resize_to_box(_decode_frame(real_recs[idx].get("b64")), pane_w, pane_h)
 
+    @lru_cache(maxsize=1)
     def _get_sim_pair(idx):
-        if idx not in sim_cache:
-            if len(sim_cache) > 12:
-                sim_cache.clear()
-            rec = sim_recs[idx]
-            fp = _resize_to_box(_decode_b64_bgr(rec.get("first_b64")), pane_w, pane_h)
-            tp = _resize_to_box(_decode_b64_bgr(rec.get("third_b64")), pane_w, pane_h)
-            sim_cache[idx] = (fp, tp)
-        return sim_cache[idx]
+        rec = sim_recs[idx]
+        fp = _resize_to_box(_decode_frame(rec.get("first_b64")), pane_w, pane_h)
+        tp = _resize_to_box(_decode_frame(rec.get("third_b64")), pane_w, pane_h)
+        return fp, tp
 
     sync_dts = []
     compiled_frames = 0
 
     index_path = out_dir / "camera_frames.jsonl"
-    index = index_path.open("w", encoding="utf-8")
+    index = None
     try:
+        index = index_path.open("w", encoding="utf-8")
         for t_cur, is_ff in timeline_samples:
             t_sim_q = t_cur + sim_time_offset_ms
-            ri = _nearest_index(real_ts, t_cur)
-            si = _nearest_index(sim_ts, t_sim_q)
+            terminal = compiled_frames == len(timeline_samples) - 1
+            ri = end_ri if terminal else _nearest_index(real_ts, t_cur)
+            si = end_si if terminal else _nearest_index(sim_ts, t_sim_q)
             sync_dt = abs(real_ts[ri] - (sim_ts[si] - sim_time_offset_ms))
-            sync_dts.append(sync_dt)
+            separate = terminal and sync_dt > 0
+            if not separate:
+                sync_dts.append(sync_dt)
 
             r_bgr = _get_real_bgr(ri)
             sf_bgr, st_bgr = _get_sim_pair(si)
@@ -3010,6 +3270,16 @@ def cmd_compile(args):
                 pane_h=pane_h,
                 bar_h=bar_h,
             )
+            real, sim = real_recs[ri], sim_recs[si]
+            entry = _end_record(sim, si)
+            notices = []
+            if terminal:
+                notices.append("END / SEPARATE TIMES" if separate else "END")
+            if entry["same_state_seq"] is not True:
+                notices.append("STATE SEQ MISMATCH" if entry["same_state_seq"] is False else "STATE SYNC UNKNOWN")
+            if notices:
+                cv2.putText(tri_bgr, " | ".join(notices), (20, 16), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.48, (75, 202, 255), 1, cv2.LINE_AA)
             dual_bgr = np.hstack([sf_bgr, st_bgr])
 
             vw_3.write(tri_bgr)
@@ -3017,22 +3287,21 @@ def cmd_compile(args):
             vw_d.write(dual_bgr)
             vw_sf.write(sf_bgr)
             vw_st.write(st_bgr)
-            real, sim = real_recs[ri], sim_recs[si]
-            index.write(json.dumps(dict(
+            entry.update(
                 output_index=compiled_frames, timeline_ms=t_cur, pane_wh=[pane_w, pane_h],
+                terminal=terminal, separate_end_times=separate, sync_dt_ms=sync_dt,
                 real_index=ri, real_ts_ms=real["ts_ms"], real_original_wh=list(NATIVE_WH),
+                real_seq=real.get("seq", real.get("frame_seq")), real_sha256=real["b64"].sha256,
+                real_received_mono_ns=real.get("received_mono_ns"),
                 real_stream=Path(args.real_stream).name, sim_stream=Path(args.sim_stream).name,
-                poll_complete_ms=sim.get("poll_complete_ms"),
-                sim_index=si, sim_ts_ms=sim["ts_ms"], offset_ms=sim_time_offset_ms,
-                first_meta=sim.get("first_meta") or dict(
-                    source="legacy-unverified" if sim.get("first_b64") else "missing",
-                    original_wh=list(NATIVE_WH) if sim.get("first_b64") else None),
-            )) + "\n")
+                offset_ms=sim_time_offset_ms)
+            index.write(json.dumps(entry, ensure_ascii=False) + "\n")
             compiled_frames += 1
     finally:
-        index.close()
         for w in writers:
             w.release()
+        if index is not None:
+            index.close()
 
     video_paths = {
         "video_real_vs_sim_3pane": str(p_3pane.as_posix()),
@@ -3041,6 +3310,18 @@ def cmd_compile(args):
         "video_sim_first": str(p_sim_fp.as_posix()),
         "video_sim_third": str(p_sim_tp.as_posix()),
     }
+    # A writer can silently drop frames. Confirm the muxed count and read back the tail.
+    for path in video_paths.values():
+        cap = cv2.VideoCapture(path)
+        try:
+            if int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) != compiled_frames:
+                raise RuntimeError(f"Encoded frame count mismatch: {path}")
+            if compiled_frames > 1 and not cap.set(cv2.CAP_PROP_POS_FRAMES, compiled_frames - 1):
+                raise RuntimeError(f"Cannot seek to terminal frame: {path}")
+            if not cap.read()[0]:
+                raise RuntimeError(f"Cannot decode terminal frame: {path}")
+        finally:
+            cap.release()
     duration_s = compiled_frames / fps
     rep = _build_fidelity_report(
         real_recs=real_recs,
@@ -3061,6 +3342,10 @@ def cmd_compile(args):
         real_attached_arg=args.real_attached,
         video_paths=video_paths,
     )
+    rep["sources"] = sources
+    rep["terminal"] = entry
+    rep["timeline"]["terminal_appended"] = appended
+    rep["timeline"]["mux_count_and_tail_checked"] = True
     rep["camera_inputs"]["frame_index"] = index_path.name
     rep_json_path = out_dir / "fidelity_report.json"
     rep_md_path = out_dir / "fidelity_report.md"
@@ -3069,6 +3354,7 @@ def cmd_compile(args):
 
     out_summary = {
         "status": "COMPILED",
+        "terminal": entry,
         "compiled_frames": compiled_frames,
         "duration_s": round(duration_s, 2),
         "timeline_mode": timeline_mode,
@@ -3136,7 +3422,7 @@ def build_parser():
     p_rst = rec_sub.add_parser("status", help="Inspect simulator recorder status.")
     p_rst.add_argument("--out-dir", required=True)
 
-    p_rsp = rec_sub.add_parser("stop", help="Gracefully stop simulator recorder and fetch shadow_report.json.")
+    p_rsp = rec_sub.add_parser("stop", help="Wait for a confirmed STOPPED recording with at least one frame.")
     p_rsp.add_argument("--out-dir", required=True)
     p_rsp.add_argument("--sim-url", default=None)
     p_rsp.add_argument("--timeout", type=float, default=8.0)
@@ -3146,6 +3432,10 @@ def build_parser():
     p_rw.add_argument("--out-dir", required=True)
     p_rw.add_argument("--fps", type=float, default=10.0)
     p_rw.add_argument("--max-sec", type=float, default=900.0)
+
+    for recorder in (p_rs, p_rw):
+        recorder.add_argument("--storage", choices=("packed", "inline"), default="packed",
+                              help="Store original frames in a deduplicated .frames sidecar or legacy Base64 JSONL.")
 
     # 3. compile
     p_cmp = sub.add_parser("compile", help="Align real & sim streams on UTC timeline, render 3-pane + solo MP4s & fidelity report.")
@@ -3162,6 +3452,8 @@ def build_parser():
     p_cmp.add_argument("--trim-idle-sec", type=float, default=0.0, help="Compress static Agent-thinking gaps longer than N sec (e.g. 4.0)")
     p_cmp.add_argument("--sim-time-offset-ms", default="0.0", help="Sim timestamp offset in ms (float or 'auto'; positive advances lagging sim frames)")
     p_cmp.add_argument("--report-only", action="store_true", help="Compute fidelity_report.md/.json without rendering MP4s")
+    p_cmp.add_argument("--end-sim-index", type=int,
+                       help="End on this zero-based simulation record (default: final captured record).")
     p_cmp.add_argument("--pane-height", type=int, default=480)
 
     return ap
@@ -3180,7 +3472,7 @@ def main(argv=None):
         if args.rec_cmd == "stop":
             return cmd_record_stop(args)
         if args.rec_cmd == "_worker":
-            return _record_worker(args.sim_url, args.out_dir, args.fps, args.max_sec)
+            return _record_worker(args.sim_url, args.out_dir, args.fps, args.max_sec, args.storage)
     if args.cmd == "compile":
         return cmd_compile(args)
     return 2
