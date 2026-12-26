@@ -1,5 +1,7 @@
 """Procedural MuJoCo 4.0 MJCF builder for the official CAD Crobot suction rover and configurable scenes."""
 from html import escape
+import copy
+import xml.etree.ElementTree as ET
 import math
 from pathlib import Path
 
@@ -64,6 +66,12 @@ C55_WRIST_PEAK_DX = -0.01200
 C55_WRIST_PEAK_DZ = -0.01150
 C55_WRIST_REAR_DX = -0.02850
 C55_WRIST_REAR_DZ = -0.02550
+# C55 visual dimensions in metres. Arm commands and contact geometry stay unchanged.
+C55_MEASURED_WRIST_RAISE_M = 0.01150  # 45mm measured span vs baseline 33.5mm
+C55_MEASURED_FRONT_DX_M = C55_WRIST_REAR_DX + math.sqrt(0.055**2 - (0.0033)**2)
+C55_MEASURED_FRONT_EXT_M = C55_MEASURED_FRONT_DX_M - 0.01850
+C55_MEASURED_POST_HALF_M = 0.00400
+C55_MEASURED_POST_AF_M = 0.00500
 C55_EL_PEAK_DR = C55_WRIST_PEAK_DX - C55_WRIST_REAR_DX    # +0.01650 m
 C55_EL_PEAK_DZ = C55_WRIST_PEAK_DZ - C55_WRIST_REAR_DZ    # +0.01400 m
 C55_SH_REAR_DR = -0.02400
@@ -662,7 +670,7 @@ def _extruded_xz_plate_mesh_xml(name, poly_mm, center_mm, half_thick_m=0.00150):
     return f'    <mesh name="{name}" vertex="{vstr}" face="{fstr}"/>'
 
 
-def _c55_procedural_meshes_xml(nut_to_cup_mm=14.0, cup_mouth_r_m=0.0100):
+def _c55_procedural_meshes_xml(nut_to_cup_mm=14.0, cup_mouth_r_m=0.0100, measured=False):
     """Generate smooth inline procedural meshes for c55_real_acrylic: 2-bellows accordion cup, continuous chrome helical spring, warm-silver hex nut, triangular shark-fin wrist plate."""
     z_bot = -WRIST_DROP_M
     h_cup = max(0.0085, float(nut_to_cup_mm) / 1000.0)
@@ -817,7 +825,46 @@ def _c55_procedural_meshes_xml(nut_to_cup_mm=14.0, cup_mouth_r_m=0.0100):
         (-12.0, -4.5), (-17.5, -6.5), (-25.5, -13.5), (-33.5, -22.5), (-33.0, -31.0),
     ]
     plate_mesh = _extruded_xz_plate_mesh_xml("mesh_c55_wrist_plate", shark_poly_mm, center_mm=(3.0, -33.0), half_thick_m=0.00150)
-    return "\n".join((cup_mesh, spring_mesh, nut_mesh, plate_mesh))
+    assets = [cup_mesh, spring_mesh, nut_mesh, plate_mesh]
+    if measured:
+        # The visible lip has a 21 mm outer diameter. Retain the original inertial mesh.
+        new_lip = 0.01050 - 0.00008
+        delta = new_lip - r_lip
+        new_outer = [(r, t) for r, t in outer_pts]
+        for k in (20, 21, 22, 23):
+            new_outer[k] = (new_outer[k][0] + delta, new_outer[k][1])
+        new_inner = [(r + delta if k < 2 else r, t) for k, (r, t) in enumerate(inner_pts)]
+        assets.append(_rev_mesh_xml("mesh_c55_bell_cup_measured",
+                                    [(r, z_top - t * h_cup) for r, t in new_outer + new_inner],
+                                    n_seg=48))
+        # Preserve measured rear/peak positions in the bracket and extend the
+        # front nose around the longer 55mm rear-to-front screw distance.
+        nose_poly = [(x + C55_MEASURED_FRONT_EXT_M * 1000.0 if x >= 11.5 else x, z)
+                     for x, z in shark_poly_mm]
+        assets.append(_extruded_xz_plate_mesh_xml("mesh_c55_wrist_plate_measured", nose_poly,
+                                                  center_mm=(3.0, -33.0), half_thick_m=0.00150))
+        # The forearm post measures 5 mm across flats and 8 mm along Y.
+        rr = C55_MEASURED_POST_AF_M * 1000.0 / math.sqrt(3.)
+        hex_poly = [(rr * math.cos(k * math.pi / 3.), rr * math.sin(k * math.pi / 3.))
+                    for k in range(6)]
+        assets.append(_extruded_xz_plate_mesh_xml("mesh_c55_fore_post_measured", hex_poly,
+                                                  center_mm=(0.0, 0.0),
+                                                  half_thick_m=C55_MEASURED_POST_HALF_M))
+        # Spread the existing six visual turns over the new span. Turn count is unverified.
+        z_nut_top = z_top + h_nut
+        free_pitch = max(0.0005, (-0.03450 + C55_MEASURED_WRIST_RAISE_M - r_wire)
+                         - (z_nut_top + r_wire)) / 6.0
+        stretched = list(s_verts)
+        for iu in range(nu + 1):
+            shift = (0.5 - iu / float(nu)) * (free_pitch - pitch)
+            for iv in range(nv):
+                stretched[3 * (iu * nv + iv) + 2] += shift
+        stretched[3 * c0_idx + 2] += 0.5 * (free_pitch - pitch)
+        stretched[3 * c1_idx + 2] -= 0.5 * (free_pitch - pitch)
+        assets.append(f'    <mesh name="mesh_c55_spring_coil_measured" '
+                      f'vertex="{" ".join(f"{v:.5f}" for v in stretched)}" '
+                      f'face="{" ".join(str(idx) for idx in s_faces)}"/>')
+    return "\n".join(assets)
 
 
 def _c55_brass_hex_standoff_geoms(prefix, x_m, z_m, half_len_y=0.00620, af_m=0.00440):
@@ -912,6 +959,78 @@ def _c55_wrist_assembly_xml():
     lines.extend(_c55_brass_hex_standoff_geoms("c55_brass_rear", rear_x, rear_z, half_len_y=0.00620, af_m=0.00440))
     lines.extend(_c55_brass_hex_standoff_geoms("c55_brass_front", front_x, front_z, half_len_y=0.00620, af_m=0.00440))
     return "\n".join(lines)
+
+
+def _measured_visual_copies(fragment, transform):
+    """Keep original invisible inertial geometry, add mass-zero noncolliding visual copy.
+
+    Only visual geoms selected by transform are touched. Runtime uses existing
+    names for visible copies; original inertial copies never affect collision.
+    """
+    root = ET.fromstring("<parts>" + fragment + "</parts>")
+    for elem in list(root):
+        if elem.tag != "geom":
+            continue
+        vis = copy.deepcopy(elem)
+        if not transform(vis):
+            continue
+        name = elem.attrib["name"]
+        elem.set("name", name + "_baseline_inertia")
+        elem.attrib.pop("material", None)
+        elem.set("rgba", "0 0 0 0")
+        vis.set("mass", "0")
+        vis.set("contype", "0")
+        vis.set("conaffinity", "0")
+        root.append(vis)
+    return "\n".join(ET.tostring(e, encoding="unicode") for e in root)
+
+
+def _c55_measured_wrist_visual_xml():
+    def transform(g):
+        name = g.attrib.get("name", "")
+        if name == "wrist_clevis":  # unchanged physical collider
+            return False
+        x, y, z = map(float, g.attrib["pos"].split())
+        if name.startswith(("c55_front_screw_", "c55_brass_front_")):
+            x += C55_MEASURED_FRONT_EXT_M
+        g.set("pos", f"{x:.8f} {y:.8f} {z + C55_MEASURED_WRIST_RAISE_M:.8f}")
+        if g.attrib.get("mesh") == "mesh_c55_wrist_plate":
+            g.set("mesh", "mesh_c55_wrist_plate_measured")
+        return True
+    return _measured_visual_copies(_c55_wrist_assembly_xml(), transform)
+
+
+def _c55_measured_forearm_visual_xml(fragment):
+    def transform(g):
+        if g.attrib.get("name") not in ("c55_fore_brass_0", "c55_fore_brass_1"):
+            return False
+        g.set("type", "mesh")
+        g.set("mesh", "mesh_c55_fore_post_measured")
+        g.attrib.pop("size", None)
+        g.attrib.pop("euler", None)
+        return True
+    # The spacing of the plates and screw heads is unverified. Leave it unchanged.
+    return _measured_visual_copies(fragment, transform)
+
+
+def _c55_measured_spring_visual_xml(fragment, nut_to_cup_mm):
+    lo = -WRIST_DROP_M + float(nut_to_cup_mm)/1000. + 0.00660 + 0.00052
+    hi = max(lo + 0.0005, -0.03450 + C55_MEASURED_WRIST_RAISE_M - 0.00052)
+    def transform(g):
+        name = g.attrib.get("name", "")
+        if name.startswith("spring_ring_"):
+            i = int(name.rsplit("_", 1)[-1])
+            g.set("mesh", "mesh_c55_spring_coil_measured")
+            g.set("pos", f"0 0 {lo + (hi-lo)*(i+0.5)/6.:.8f}")
+        elif name == "spring_core":
+            top = -0.03150 + C55_MEASURED_WRIST_RAISE_M
+            bot = min(top - 0.0010, lo - 0.00052 - 0.0004)
+            g.set("pos", f"0 0 {0.5*(bot+top):.8f}")
+            g.set("size", f"0.00320 {0.5*(top-bot):.8f}")
+        else:
+            return False
+        return True
+    return _measured_visual_copies(fragment, transform)
 
 
 def _spring_coil_geoms(end_effector_style="legacy", nut_to_cup_mm=14.0):
@@ -1183,6 +1302,7 @@ def build_mjcf(cfg=None):
     fl_tex = fl_cfg.get("texture", "matte_desk")
     car_cfg = c["car"]
     ee_style = str(car_cfg.get("end_effector_style", "legacy"))
+    measured_wrist = ee_style == "c55_real_acrylic" and car_cfg.get("c55_measured_wrist_visual") is True
     wall_cfg = c.get("wall") or {}
     wall_rgb = hex_to_rgb01(wall_cfg.get("color", "#ededeb"), default=(0.93, 0.93, 0.91))
     wall_x = float(wall_cfg.get("x_m", 1.35))
@@ -1244,7 +1364,7 @@ def build_mjcf(cfg=None):
     hex_nut_xml = _hex_nut_geoms(nut_style, nut_to_cup_mm=nut_to_cup_mm, end_effector_style=ee_style)
     cad_meshes_xml = _cad_mesh_assets_xml()
     if ee_style == "c55_real_acrylic":
-        cad_meshes_xml = cad_meshes_xml + "\n" + _c55_procedural_meshes_xml(nut_to_cup_mm=nut_to_cup_mm, cup_mouth_r_m=cup_mouth_r_m)
+        cad_meshes_xml = cad_meshes_xml + "\n" + _c55_procedural_meshes_xml(nut_to_cup_mm=nut_to_cup_mm, cup_mouth_r_m=cup_mouth_r_m, measured=measured_wrist)
 
     block_assets = []
     block_bodies = []
@@ -1325,6 +1445,9 @@ def build_mjcf(cfg=None):
     spring_xml = _spring_coil_geoms(end_effector_style=ee_style, nut_to_cup_mm=nut_to_cup_mm)
     standoffs_xml = _brass_standoffs_xml()
     fourbar_xml = _fourbar_linkage_geoms_xml(end_effector_style=ee_style)
+    if measured_wrist:
+        fourbar_xml = _c55_measured_forearm_visual_xml(fourbar_xml)
+        spring_xml = _c55_measured_spring_visual_xml(spring_xml, nut_to_cup_mm)
     extra_qpos_parts = block_qpos_parts + target_qpos_parts
     if ee_style == "c55_real_acrylic":
         stat_xml = '<statistic center="0.20 0.0 0.08" extent="0.62"/>'
@@ -1344,7 +1467,7 @@ def build_mjcf(cfg=None):
             '\n    <material name="mat_c55_cup_bore" rgba="0.4400 0.4400 0.4600 0.18" emission="0.0" specular="0.08" shininess="0.12"/>'
             '\n    <material name="mat_c55_servo_blue" rgba="0.0950 0.3900 0.8000 1.0" specular="0.72" shininess="0.80" reflectance="0.10"/>'
         )
-        wrist_visual_xml = _c55_wrist_assembly_xml()
+        wrist_visual_xml = _c55_measured_wrist_visual_xml() if measured_wrist else _c55_wrist_assembly_xml()
         z_cup_top = -WRIST_DROP_M + float(nut_to_cup_mm) / 1000.0
         cup_fric = str(car_cfg.get("cup_friction") or "0.02 0.001 0.0001")
         cup_prio_xml = ' priority="2"' if car_cfg.get("cup_friction") is not None else ""
@@ -1363,6 +1486,13 @@ def build_mjcf(cfg=None):
             '                  material="mat_c55_cup" contype="0" conaffinity="0"/>\n'
             '            <site name="cup_mouth_site" pos="0 0 -0.06800" size="0.002" rgba="0 0 0 0"/>'
         )
+        if measured_wrist:
+            def cup_transform(g):
+                if g.attrib.get("name") == "cup_bell_vis":
+                    g.set("mesh", "mesh_c55_bell_cup_measured")
+                    return True
+                return False
+            cup_visual_xml = _measured_visual_copies(cup_visual_xml, cup_transform)
     else:
         stat_xml = '<statistic center="0.28 0.0 0.10" extent="1.05"/>'
         arm_mat_xml = '<material name="mat_cad_arm" rgba="0.1180 0.1320 0.1550 1.0" specular="0.36" shininess="0.46" reflectance="0.02"/>'

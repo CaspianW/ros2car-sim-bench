@@ -53,6 +53,7 @@ from model_builder import (  # noqa: E402
     DISTORT_OVERSCAN_X,
     DISTORT_OVERSCAN_Y,
     C55_TUBE_SEGMENTS,
+    C55_MEASURED_WRIST_RAISE_M,
     C55_Y_EL_TRI_L,
     C55_Y_FORE_MAIN,
     C55_Y_PAR_L,
@@ -297,6 +298,7 @@ def _resolve_sim_ids(model):
         "wall_gid": wall_gid,
         "table_gid": table_gid,
         "is_c55_acrylic": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "c55_bot_plate") >= 0,
+        "measured_wrist_visual": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_MESH, "mesh_c55_wrist_plate_measured") >= 0,
     }
 
 
@@ -414,7 +416,11 @@ def _sync_fourbar_visual_links(model, data, ids=None):
     data.qvel[jd["arm_sh"]] = 0.0
     data.qvel[jd["arm_el"]] = 0.0
 
-    # Exact analytical double-parallelogram linkage sync in arm_turret (r, z) plane
+    # Exact analytical double-parallelogram linkage sync in arm_turret (r, z) plane.
+    # Align the visible linkage to the raised hinge. Keep joint qpos unchanged.
+    measured = bool(ids.get("measured_wrist_visual"))
+    if measured and is_c55:
+        kp = compute_c55_linkage_keypoints(r_w, z_rel + C55_MEASURED_WRIST_RAISE_M)
     fb = ids.get("fourbar_gids") or {}
     if fb and is_c55 and kp is not None:
         sr, sz = kp["S"]
@@ -570,7 +576,7 @@ def _sync_fourbar_visual_links(model, data, ids=None):
     n_rings = len(ring_ids)
     core_id = ids["spring_core_id"]
     if ids.get("is_c55_acrylic"):
-        z_wrist_bot = -0.03450
+        z_wrist_bot = -0.03450 + (C55_MEASURED_WRIST_RAISE_M if measured else 0.)
         z_nut_top = float(ids.get("c55_nut_top_z", -0.04740)) + q_spring
         r_wire = 0.00052
         z_lo = z_nut_top + r_wire
@@ -580,7 +586,7 @@ def _sync_fourbar_visual_links(model, data, ids=None):
                 frac = (i + 0.5) / float(max(1, n_rings))
                 model.geom_pos[gid, 2] = z_lo + frac * (z_hi - z_lo)
         if core_id >= 0:
-            z_core_top = -0.03150
+            z_core_top = -0.03150 + (C55_MEASURED_WRIST_RAISE_M if measured else 0.)
             z_core_bot = min(z_core_top - 0.0010, z_nut_top - 0.0004)
             model.geom_pos[core_id, 2] = 0.5 * (z_core_top + z_core_bot)
             model.geom_size[core_id, 1] = max(0.0005, 0.5 * (z_core_top - z_core_bot))

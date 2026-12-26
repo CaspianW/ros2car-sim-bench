@@ -1443,6 +1443,9 @@ def normalize_scene_config(cfg=None, base=None):
             out["car"]["nut_style"] = car["nut_style"]
         if car.get("end_effector_style") in END_EFFECTOR_STYLES:
             out["car"]["end_effector_style"] = car["end_effector_style"]
+        # Optional measured-geometry visual hypothesis. Never enable implicitly.
+        if isinstance(car.get("c55_measured_wrist_visual"), bool):
+            out["car"]["c55_measured_wrist_visual"] = car["c55_measured_wrist_visual"]
         if "cup_friction" in car:
             cf_str = _normalize_friction_str(car["cup_friction"])
             if cf_str is not None:
@@ -2523,6 +2526,8 @@ def build_c55_random_pick_config(params=None):
 
     cfg = copy.deepcopy(PRESETS["c55_twin_31deg"])
     cfg["seed"] = seed
+    if p.get("c55_measured_wrist_visual") is True:
+        cfg["car"]["c55_measured_wrist_visual"] = True
 
     # 1. Camera orientation (arbitrary pitch in [18, 38] + realistic small yaw & roll)
     raw_pitch = p.get("camera_pitch_deg") if p.get("camera_pitch_deg") is not None else p.get("pitch_deg")
