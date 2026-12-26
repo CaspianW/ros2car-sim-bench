@@ -102,6 +102,9 @@ FP_WIDTH = 640
 FP_HEIGHT = 480
 FP_HD_WIDTH = 1280
 FP_HD_HEIGHT = 960
+HD_SCALE_X, HD_SCALE_Y = FP_HD_WIDTH / FP_WIDTH, FP_HD_HEIGHT / FP_HEIGHT
+HD_RAW_WIDTH = round((FP_WIDTH + 2 * DISTORT_OVERSCAN_X) * HD_SCALE_X)
+HD_RAW_HEIGHT = round((FP_HEIGHT + 2 * DISTORT_OVERSCAN_Y) * HD_SCALE_Y)
 TP_WIDTH = 1280
 TP_HEIGHT = 960
 
@@ -757,7 +760,7 @@ class _PersistentOffscreenRenderer:
         self._mesh_sig = None
         self._scene = None
         self._fp_buf = np.empty((FP_HEIGHT, FP_WIDTH, 3), dtype=np.uint8)
-        self._fp_wide_buf = None
+        self._wide_buffers = {}
         self._fp_hd_buf = np.empty((FP_HD_HEIGHT, FP_HD_WIDTH, 3), dtype=np.uint8)
         self._tp_buf = np.empty((TP_HEIGHT, TP_WIDTH, 3), dtype=np.uint8)
         self._fp_cam = mujoco.MjvCamera()
@@ -832,13 +835,15 @@ class _PersistentOffscreenRenderer:
             model, data, opt_fp, None, self._fp_wide_cam, mujoco.mjtCatBit.mjCAT_ALL, self._scene
         )
         w_i, h_i = int(width), int(height)
-        if self._fp_wide_buf is None or self._fp_wide_buf.shape != (h_i, w_i, 3):
-            self._fp_wide_buf = np.empty((h_i, w_i, 3), dtype=np.uint8)
+        key = (h_i, w_i)
+        if key not in self._wide_buffers:
+            self._wide_buffers[key] = np.empty((h_i, w_i, 3), dtype=np.uint8)
+        buf = self._wide_buffers[key]
         vp = mujoco.MjrRect(0, 0, w_i, h_i)
         mujoco.mjr_setBuffer(mujoco.mjtFramebuffer.mjFB_OFFSCREEN, self._mjr)
         mujoco.mjr_render(vp, self._scene, self._mjr)
-        mujoco.mjr_readPixels(self._fp_wide_buf, None, vp, self._mjr)
-        return self._fp_wide_buf[::-1].copy()
+        mujoco.mjr_readPixels(buf, None, vp, self._mjr)
+        return buf[::-1].copy()
 
     def render_fp_hd(self, model, data, opt_fp):
         self._gl.make_current()
@@ -900,7 +905,10 @@ class SimEngine:
         expose_tactile_stall=False,
         enable_perceive_overlay=False,
         record_dir=None,
+        hd_lens=False,
     ):
+        self._hd_lens = bool(hd_lens)
+        self._native_meta = self._viewer_meta = None
         self._headless = bool(headless)
         self._enable_perceive_overlay = bool(enable_perceive_overlay)
         self._recorder = EpisodeRecorder(record_dir)
@@ -1296,20 +1304,34 @@ class SimEngine:
         return yuy2_bytes, seq, ts, FP_WIDTH, FP_HEIGHT
 
     def get_frame_png(self):
+        return self.camera_packet("native")[0]
+
+    def camera_packet(self, source):
+        """Snapshot pixels and their publication metadata together. Encode outside the lock."""
         with self._lock:
-            seq = int(self._frame_seq)
-            if self._frame_png_seq == seq and self._frame_png:
-                return self._frame_png
-            rgb_fp = self._frame_fp_rgb
-            fallback = self._frame_png
-        if rgb_fp is None:
-            return fallback
-        png_bytes = _encode_png(rgb_fp)
-        with self._lock:
-            if int(self._frame_seq) == seq:
-                self._frame_png = png_bytes
-                self._frame_png_seq = seq
-        return png_bytes
+            if source == "viewer-jpg":
+                return self._frame_fp_jpg, self._viewer_meta
+            if source == "viewer-png" and self._frame_fp_hd_rgb is not None:
+                rgb, meta = self._frame_fp_hd_rgb, self._viewer_meta
+                native = False
+            else:
+                if source not in ("native", "viewer-png"):
+                    raise ValueError("Unknown camera source")
+                native = True
+                rgb, meta = self._frame_fp_rgb, self._native_meta
+                if source == "viewer-png" and meta:
+                    meta = dict(meta, source="headless-native" if self._headless else "viewer-native-fallback")
+                if self._frame_png_seq == self._frame_seq and self._frame_png:
+                    return self._frame_png, meta
+            seq = self._frame_seq
+        if rgb is None:
+            return b"", None
+        png = _encode_png(rgb)
+        if native:
+            with self._lock:
+                if self._frame_seq == seq:
+                    self._frame_png, self._frame_png_seq = png, seq
+        return png, meta
 
     def get_view_jpg(self, view):
         v = str(view or "").strip().lower()
@@ -1324,21 +1346,14 @@ class SimEngine:
     def get_view_png(self, view):
         """Return lossless HD PNG for Web UI / paper figures (encoded on demand)."""
         v = str(view or "").strip().lower()
+        if v == "first":
+            return self.camera_packet("viewer-png")[0]
+        if v != "third":
+            raise ValueError(f"unknown view '{view}'; expected 'first' or 'third'")
         with self._lock:
-            if v == "first":
-                rgb = self._frame_fp_hd_rgb
-                use_fp_fallback = True
-            elif v == "third":
-                self._tp_render_requested = True
-                rgb = self._frame_tp_rgb
-                use_fp_fallback = False
-            else:
-                raise ValueError(f"unknown view '{view}'; expected 'first' or 'third'")
-        if rgb is not None:
-            return _encode_png(rgb)
-        if use_fp_fallback:
-            return self.get_frame_png()
-        return b""
+            self._tp_render_requested = True
+            rgb = self._frame_tp_rgb
+        return _encode_png(rgb) if rgb is not None else b""
 
     def set_cmd_vel(self, vx, wz, ttl_s=0.45):
         vx_c = _clamp(vx, -0.8, 0.8)
@@ -1986,6 +2001,9 @@ class SimEngine:
         _apply_matte_texture_grain(model, cfg)
 
         if renderer is not None:
+            if self._hd_lens and not self._headless:
+                model.vis.global_.offwidth = HD_RAW_WIDTH
+                model.vis.global_.offheight = HD_RAW_HEIGHT
             renderer.bind_model(model, ids["cam_id"])
 
         opt_fp = mujoco.MjvOption()
@@ -2074,6 +2092,8 @@ class SimEngine:
         # Optional precomputed OpenCV radial/tangential distortion remap LUT (built once per scene)
         dist_maps = None
         dist_maps_wide = None
+        hd_maps = None
+        map_failed = False
         cam_intr = cfg.get("camera_intrinsics")
         if (
             isinstance(cam_intr, dict)
@@ -2107,6 +2127,7 @@ class SimEngine:
                         (undist[:, :, 1] + float(DISTORT_OVERSCAN_Y)).astype(np.float32),
                     )
             except Exception:
+                map_failed = True
                 dist_maps = None
                 dist_maps_wide = None
 
@@ -2146,8 +2167,19 @@ class SimEngine:
         self._expose_vacuum_sensor = bool(er.get("expose_vacuum_sensor", self._expose_vacuum_sensor))
         self._expose_tactile_stall = bool(er.get("expose_tactile_stall", self._expose_tactile_stall))
 
+        if self._hd_lens and not self._headless and dist_maps_wide is not None:
+            # The HD viewport uses the same FOV. Scale focal lengths, principal point and margins.
+            sx, sy = HD_SCALE_X, HD_SCALE_Y
+            hd_k = np.diag([sx, sy, 1.0]) @ K_mat
+            hy, hx = np.indices((FP_HD_HEIGHT, FP_HD_WIDTH), dtype=np.float64)
+            points = np.stack((hx, hy), axis=-1).reshape(-1, 1, 2)
+            rays = cv2.undistortPoints(points, hd_k, D_vec, P=hd_k).reshape(hy.shape + (2,))
+            hd_maps = ((rays[..., 0] + sx * DISTORT_OVERSCAN_X).astype(np.float32),
+                       (rays[..., 1] + sy * DISTORT_OVERSCAN_Y).astype(np.float32))
+
         ctx.clear()
         ctx.update({
+            "hd_maps": hd_maps, "map_failed": map_failed,
             "_renderer": renderer,
             "_rebuild_count": prev_rebuild_n,
             "_reset_phys_clock": True,
@@ -4040,9 +4072,21 @@ class SimEngine:
             if np.any(np.abs(bl_arr) > 1e-4):
                 black_lift = bl_arr
 
+        ctx["_frame_optics"] = "pinhole"
         dist_maps_wide = ctx.get("dist_maps_wide")
         dist_maps = ctx.get("dist_maps")
-        if (
+        if ctx.get("hd_maps") is not None and img.shape[:2] == (
+            HD_RAW_HEIGHT, HD_RAW_WIDTH
+        ):
+            import cv2
+            try:
+                img = cv2.remap(img, *ctx["hd_maps"], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+                ctx["_frame_optics"] = "lens-hd"
+            except cv2.error:
+                ctx["_frame_optics"] = "remap-failed"
+                y, x = (HD_RAW_HEIGHT - FP_HD_HEIGHT) // 2, (HD_RAW_WIDTH - FP_HD_WIDTH) // 2
+                img = img[y:y + FP_HD_HEIGHT, x:x + FP_HD_WIDTH]
+        elif (
             dist_maps_wide is not None
             and img.shape[0] == FP_HEIGHT + 2 * DISTORT_OVERSCAN_Y
             and img.shape[1] == FP_WIDTH + 2 * DISTORT_OVERSCAN_X
@@ -4057,7 +4101,9 @@ class SimEngine:
                     interpolation=cv2.INTER_LINEAR,
                     borderMode=cv2.BORDER_REPLICATE,
                 )
+                ctx["_frame_optics"] = "lens-native"
             except Exception:
+                ctx["_frame_optics"] = "remap-failed"
                 img = img[
                     DISTORT_OVERSCAN_Y : DISTORT_OVERSCAN_Y + FP_HEIGHT,
                     DISTORT_OVERSCAN_X : DISTORT_OVERSCAN_X + FP_WIDTH,
@@ -4073,8 +4119,9 @@ class SimEngine:
                     interpolation=cv2.INTER_LINEAR,
                     borderMode=cv2.BORDER_REPLICATE,
                 )
+                ctx["_frame_optics"] = "lens-native"
             except Exception:
-                pass
+                ctx["_frame_optics"] = "remap-failed"
 
         has_isp = (
             abs(brightness_bias) > 1e-4
@@ -4420,13 +4467,21 @@ class SimEngine:
         else:
             raw_fp = renderer.render_fp(model, data, ctx["opt_fp"])
         rgb_fp = self._apply_camera_realism(ctx, raw_fp)
+        native_optics = "remap-failed" if ctx["map_failed"] else ctx["_frame_optics"]
+        native_camera = "robot_cam_wide" if raw_fp.shape[1] != FP_WIDTH else "robot_cam"
 
         # HD Web UI 1st-person view (1280x960 in GUI mode; skipped in --headless or idle interactive orbit drag)
         rgb_fp_hd = None
         fp_jpg_bytes = None
         if not self._headless:
             if not (skip_fp_hd and self._frame_fp_jpg):
-                rgb_fp_hd = self._apply_camera_realism(ctx, renderer.render_fp_hd(model, data, ctx["opt_fp"]))
+                if ctx["hd_maps"] is not None:
+                    hd_raw = renderer.render_fp_wide(
+                        model, data, ctx["opt_fp"], ctx["cam_wide_id"],
+                        HD_RAW_WIDTH, HD_RAW_HEIGHT)
+                else:
+                    hd_raw = renderer.render_fp_hd(model, data, ctx["opt_fp"])
+                rgb_fp_hd = self._apply_camera_realism(ctx, hd_raw)
                 fp_jpg_bytes = _encode_jpg(rgb_fp_hd, quality=93, subsampling=0)
         else:
             fp_jpg_bytes = _encode_jpg(rgb_fp, quality=93, subsampling=0)
@@ -4644,7 +4699,19 @@ class SimEngine:
             seq = self._frame_seq
             self._frame_ts = ts
             self._frame_fp_rgb = rgb_fp
+            self._native_meta = dict(
+                seq=seq, ts=ts, sim_s=float(data.time), source="native", camera=native_camera,
+                width=FP_WIDTH, height=FP_HEIGHT, optics=native_optics)
             if fp_jpg_bytes is not None:
+                # An orbit-only update can leave the viewer on an earlier frame.
+                if self._headless:
+                    self._viewer_meta = dict(self._native_meta, source="headless-native")
+                else:
+                    wide = ctx["hd_maps"] is not None
+                    self._viewer_meta = dict(
+                        self._native_meta, width=FP_HD_WIDTH, height=FP_HD_HEIGHT,
+                        source="gui-hd" if wide or not self._hd_lens else "gui-hd-no-map",
+                        camera="robot_cam_wide" if wide else "robot_cam", optics=ctx["_frame_optics"])
                 self._frame_fp_jpg = fp_jpg_bytes
                 self._frame_fp_hd_rgb = rgb_fp_hd
             if tp_jpg_bytes is not None:

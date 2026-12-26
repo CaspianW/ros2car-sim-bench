@@ -167,20 +167,24 @@ class SimRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            if path == "/api/frame.png":
-                png = engine.get_frame_png()
-                if not png:
+            if path in ("/api/frame.png", "/api/view/first.png", "/api/view/first.jpg"):
+                kind = {"/api/frame.png": "native", "/api/view/first.png": "viewer-png",
+                        "/api/view/first.jpg": "viewer-jpg"}[path]
+                raw, meta = engine.camera_packet(kind)
+                if not raw or not meta:
                     self._send_json(503, {"ok": False, "error": "frame not ready"})
                     return
-                self._send_bytes(200, png, "image/png")
-                return
-
-            if path == "/api/view/first.jpg":
-                jpg = engine.get_view_jpg("first")
-                if not jpg:
-                    self._send_json(503, {"ok": False, "error": "first-person view not ready"})
-                    return
-                self._send_bytes(200, jpg, "image/jpeg")
+                headers = {
+                    "X-Frame-Seq": str(meta["seq"]), "X-Frame-Ts": str(meta["ts"]),
+                    "X-Sim-Time-S": str(meta["sim_s"]), "X-Frame-Source": meta["source"],
+                    "X-Camera": meta["camera"], "X-Optics": meta["optics"],
+                    "X-Width": str(meta["width"]), "X-Height": str(meta["height"]),
+                }
+                if kind == "viewer-png":
+                    label = "hd" if meta["source"].startswith("gui-hd") else "native"
+                    headers["Content-Disposition"] = f'attachment; filename="crobot_first_{label}.png"'
+                self._send_bytes(200, raw, "image/jpeg" if kind == "viewer-jpg" else "image/png",
+                                 extra_headers=headers)
                 return
 
             if path == "/api/view/third.jpg":
@@ -189,19 +193,6 @@ class SimRequestHandler(BaseHTTPRequestHandler):
                     self._send_json(503, {"ok": False, "error": "third-person view not ready"})
                     return
                 self._send_bytes(200, jpg, "image/jpeg")
-                return
-
-            if path == "/api/view/first.png":
-                png = engine.get_view_png("first")
-                if not png:
-                    self._send_json(503, {"ok": False, "error": "first-person png not ready"})
-                    return
-                self._send_bytes(
-                    200,
-                    png,
-                    "image/png",
-                    extra_headers={"Content-Disposition": 'attachment; filename="crobot_first_hd.png"'},
-                )
                 return
 
             if path == "/api/view/third.png":
@@ -419,6 +410,7 @@ def start_server(
     enable_perceive_overlay=False,
     record_dir=None,
     run_engine_in_background=True,
+    hd_lens=False,
 ):
     """Create SimEngine + SimHTTPServer; HTTP serves in background thread."""
     engine = SimEngine(
@@ -428,6 +420,7 @@ def start_server(
         seed=seed,
         tag=tag,
         headless=headless,
+        hd_lens=hd_lens,
         expose_vacuum_sensor=expose_vacuum_sensor,
         expose_tactile_stall=expose_tactile_stall,
         enable_perceive_overlay=enable_perceive_overlay,
@@ -458,6 +451,8 @@ def main(argv=None):
     parser.add_argument("--tag", default="", help="Run tag for episode recording directory")
     parser.add_argument("--pitch", type=float, default=None, help="Initial camera pitch in degrees")
     parser.add_argument("--headless", action="store_true", help="Headless mode (no browser, skip 3rd-person view)")
+    parser.add_argument("--hd-lens", action="store_true",
+                        help="Apply calibrated lens distortion to the GUI first-person HD view")
     parser.add_argument("--no-browser", action="store_true", help="Do not open Web UI in browser")
     parser.add_argument("--record-dir", default=str(HERE / "episodes"), help="Directory for automatic episode recording (default: ./episodes)")
     parser.add_argument("--no-record", action="store_true", help="Disable automatic episode trajectory recording")
@@ -480,6 +475,7 @@ def main(argv=None):
         seed=args.seed,
         tag=args.tag,
         headless=headless,
+        hd_lens=args.hd_lens,
         expose_vacuum_sensor=args.expose_vacuum_sensor,
         expose_tactile_stall=args.expose_tactile_stall,
         enable_perceive_overlay=args.enable_perceive_overlay,

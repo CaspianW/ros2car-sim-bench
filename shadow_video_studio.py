@@ -10,6 +10,7 @@ import base64
 import bisect
 from concurrent.futures import ThreadPoolExecutor
 import copy
+import hashlib
 import json
 import math
 import os
@@ -253,6 +254,45 @@ def _load_ui_fonts():
 def _decode_img_bytes(raw_bytes):
     arr = np.frombuffer(raw_bytes, dtype=np.uint8)
     return cv2.imdecode(arr, cv2.IMREAD_COLOR)
+
+
+NATIVE_PATH = "/api/frame.png"
+NATIVE_WH = (640, 480)
+
+
+def _require_native(image, label):
+    wh = None if image is None else image.shape[1::-1]
+    if wh != NATIVE_WH:
+        raise ValueError(f"{label} requires native 640x480, received {wh}")
+    return image
+
+
+def _native_png(raw):
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError(f"{NATIVE_PATH} requires a lossless PNG")
+    return _require_native(_decode_img_bytes(raw), NATIVE_PATH)
+
+
+def _fetch_native(base_url, timeout_s=10.0):
+    url = base_url.rstrip("/") + NATIVE_PATH
+    start = time.time_ns()
+    with _http_opener().open(url, timeout=timeout_s) as response:
+        if response.geturl() != url:
+            raise ValueError("Native FPV request was redirected")
+        raw, h = response.read(), response.headers
+    end = time.time_ns()
+    if h.get("X-Frame-Source", "native") != "native" or h.get("X-Optics") == "remap-failed":
+        raise ValueError("Simulator did not publish a valid native camera frame")
+    if (int(h.get("X-Width", 640)), int(h.get("X-Height", 480))) != NATIVE_WH:
+        raise ValueError("Native camera size headers disagree with the 640x480 contract")
+    meta = dict(endpoint=NATIVE_PATH, source=h.get("X-Frame-Source"), camera=h.get("X-Camera"),
+                optics=h.get("X-Optics"), original_wh=list(NATIVE_WH), encoding="png",
+                sha256=hashlib.sha256(raw).hexdigest(), request_unix_ns=start, received_unix_ns=end,
+                seq=int(h["X-Frame-Seq"]) if "X-Frame-Seq" in h else None,
+                published_monotonic_s=float(h["X-Frame-Ts"]) if "X-Frame-Ts" in h else None,
+                sim_time_s=float(h["X-Sim-Time-S"]) if "X-Sim-Time-S" in h else None,
+                exposure_unix_ns=None)
+    return raw, _native_png(raw), meta
 
 
 def _decode_b64_bgr(b64_str):
@@ -968,8 +1008,9 @@ def _build_overlay_and_sbs(
     real_bgr, sim_bgr, out_dir, header_note="", refinement_rows=None, overlay_name="init_overlay_real_vs_sim.png"
 ):
     """Generate 50/50 translucent overlay and side-by-side comparison PNGs."""
+    _require_native(real_bgr, "real image")
     H, W = real_bgr.shape[:2]
-    sim_rs = cv2.resize(sim_bgr, (W, H), interpolation=cv2.INTER_AREA) if sim_bgr.shape[:2] != (H, W) else sim_bgr.copy()
+    sim_rs = _require_native(sim_bgr, "sim image")
 
     overlay_bgr = cv2.addWeighted(real_bgr, 0.50, sim_rs, 0.50, 0.0)
     ov_rgb = cv2.cvtColor(overlay_bgr, cv2.COLOR_BGR2RGB)
@@ -1012,15 +1053,15 @@ def _build_overlay_and_sbs(
 
 def _measure_block_pixel_errors(real_bgr, sim_bgr, blocks_meta):
     """Measure per-block same-semantic bottom-contour offset `(du, dv) = real - sim` in pixels."""
-    H, W = real_bgr.shape[:2]
-    sim_rs = cv2.resize(sim_bgr, (W, H), interpolation=cv2.INTER_AREA) if sim_bgr.shape[:2] != (H, W) else sim_bgr
+    _require_native(real_bgr, "real image")
+    _require_native(sim_bgr, "sim image")
     results = []
     errs = []
     for bm in blocks_meta:
         ck = bm["color_key"]
         exp_uv = bm.get("bottom_mid_px") or bm.get("real_center_px")
         r_det = _segment_color_bottom_feature(real_bgr, ck, expected_uv=exp_uv)
-        s_det = _segment_color_bottom_feature(sim_rs, ck, expected_uv=(r_det["uv"] if r_det else exp_uv))
+        s_det = _segment_color_bottom_feature(sim_bgr, ck, expected_uv=(r_det["uv"] if r_det else exp_uv))
         row = {
             "name": bm["name"],
             "color": ck,
@@ -1052,6 +1093,13 @@ def cmd_sync_scene(args):
         real_scene_path.parent if real_scene_path is not None else Path.cwd()
     )
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    real_bgr = real_meta = None
+    if real_scene_path is not None:
+        raw = real_scene_path.read_bytes()
+        real_bgr = _require_native(_decode_img_bytes(raw), "--real-scene")
+        real_meta = dict(file=real_scene_path.name, sha256=hashlib.sha256(raw).hexdigest(),
+                         original_wh=list(NATIVE_WH), source="user-file", exposure_unix_ns=None)
 
     # 0. Load optional real calibration profile (auto-syncs pitch, yaw, roll unless explicitly overridden)
     prof_info = _load_profile_camera_params(args.profile)
@@ -1340,25 +1388,17 @@ def cmd_sync_scene(args):
             cfg_patch["car"] = car_patch
         return _http_json(f"{sim_url}/api/scene/config", method="POST", body_dict=cfg_patch, timeout_s=15.0)
 
+    first_frames = []
+
     def _fetch_sim_first_bgr():
-        for ep in ("/api/view/first.png", "/api/frame.png", "/api/view/first.jpg"):
-            try:
-                raw = _http_bytes(f"{sim_url}{ep}", timeout_s=10.0)
-                bgr = _decode_img_bytes(raw)
-                if bgr is not None:
-                    return bgr
-            except Exception:
-                continue
-        raise RuntimeError(f"failed to fetch first-person image from {sim_url}")
+        raw, image, meta = _fetch_native(sim_url)
+        meta["file"] = f"native_{len(first_frames):03d}.png"
+        (out_dir / meta["file"]).write_bytes(raw)
+        first_frames.append(meta)
+        return image
 
     _push_blocks(sim_blocks)
     sim_bgr = _fetch_sim_first_bgr()
-
-    real_bgr = None
-    if real_scene_path is not None:
-        real_bgr = cv2.imread(str(real_scene_path))
-        if real_bgr is None:
-            raise FileNotFoundError(f"cannot read --real-scene image: {real_scene_path}")
 
     refine_history = []
     before_errs = None
@@ -1458,6 +1498,7 @@ def cmd_sync_scene(args):
 
     report = {
         "status": "SCENE_SYNCED",
+        "camera_inputs": {"real": real_meta, "sim": first_frames},
         "sim_url": sim_url,
         "corner_4c_rms_px": corner_4c_rms_px,
         "primary_alignment_metric": primary_metric,
@@ -1515,6 +1556,7 @@ def _extract_compact_sim_state(st):
         "attached_block": st.get("attached_block"),
         "cup_seal_coverage": float(cup_obs.get("cup_seal_coverage", 0.0) or 0.0),
         "cup_seal_candidate": cup_obs.get("cup_seal_candidate"),
+        "frame_seq": st.get("frame_seq"),
         "sim_cup_uv": cup_obs.get("cup_uv_640"),
         "sim_nut_uv": cup_obs.get("nut_uv_640"),
         "accepted_by_firmware": bool(st.get("accepted_by_firmware", True)),
@@ -1566,13 +1608,13 @@ def _record_worker(sim_url, out_dir, fps, max_sec):
 
     def _poll_one():
         with ThreadPoolExecutor(max_workers=3) as pool:
-            f_first = pool.submit(_http_bytes, f"{base_url}/api/view/first.jpg", "GET", None, 4.0)
+            f_first = pool.submit(_fetch_native, base_url, 4.0)
             f_third = pool.submit(_http_bytes, f"{base_url}/api/view/third.jpg", "GET", None, 4.0)
             f_state = pool.submit(_http_json, f"{base_url}/api/state", "GET", None, 4.0)
-            first_bytes = f_first.result()
+            first_bytes, _, first_meta = f_first.result()
             third_bytes = f_third.result()
             state_dict = f_state.result()
-        return first_bytes, third_bytes, state_dict
+        return first_bytes, first_meta, third_bytes, state_dict
 
     with open(log_path, "w", encoding="utf-8") as logf, open(stream_path, "a", encoding="utf-8") as sf:
         logf.write(f"sim_record_worker start pid={os.getpid()} sim_url={base_url} fps={fps_f} max_sec={max_sec}\n")
@@ -1587,10 +1629,16 @@ def _record_worker(sim_url, out_dir, fps, max_sec):
                 break
             loop_t0 = now_m
             try:
-                first_b, third_b, st_raw = _poll_one()
+                first_b, first_meta, third_b, st_raw = _poll_one()
+                state_seq = st_raw.get("frame_seq")
+                first_meta["state_seq"] = state_seq
+                first_meta["same_state_seq"] = (
+                    state_seq == first_meta["seq"] if None not in (state_seq, first_meta["seq"]) else None)
                 ts_ms = int(time.time() * 1000)
                 rec = {
-                    "ts_ms": ts_ms,
+                    "ts_ms": first_meta["received_unix_ns"] // 1_000_000,
+                    "poll_complete_ms": ts_ms,
+                    "first_meta": first_meta,
                     "first_b64": base64.b64encode(first_b).decode("ascii"),
                     "third_b64": base64.b64encode(third_b).decode("ascii"),
                     "state": _extract_compact_sim_state(st_raw),
@@ -1607,7 +1655,7 @@ def _record_worker(sim_url, out_dir, fps, max_sec):
                         "max_sec": float(max_sec),
                         "frames": frames,
                         "errors": errors,
-                        "last_ts_ms": ts_ms,
+                        "last_ts_ms": rec["ts_ms"],
                     })
             except Exception as exc:
                 errors += 1
@@ -2432,7 +2480,10 @@ def _build_fidelity_report(
             if sim_uv is None and sim_ts_all and tr_ts is not None:
                 si = _nearest_index(sim_ts_all, tr_ts)
                 if abs(sim_ts_all[si] - tr_ts) <= 2000.0:
-                    sim_uv = (sim_recs[si].get("state") or {}).get("sim_cup_uv")
+                    row = sim_recs[si]
+                    meta = row.get("first_meta")
+                    if meta is None or meta.get("same_state_seq") is True:
+                        sim_uv = (row.get("state") or {}).get("sim_cup_uv")
 
             rm = rec.get("real_meta") if isinstance(rec.get("real_meta"), dict) else {}
             real_uv = _extract_cup_uv_from_obj(rm, block_top_centers=block_top_centers)
@@ -2553,6 +2604,16 @@ def _build_fidelity_report(
     }
 
     return {
+        "camera_inputs": {
+            "original_wh": list(NATIVE_WH),
+            "sim_endpoint": NATIVE_PATH,
+            "native_png_records": sum(bool(r.get("first_meta")) for r in sim_recs),
+            "source_header_missing": sum(bool(r.get("first_meta")) and r["first_meta"].get("source") is None
+                                          for r in sim_recs),
+            "legacy_unverified": sum(bool(r.get("first_b64")) and not r.get("first_meta") for r in sim_recs),
+            "state_seq_mismatch": sum((r.get("first_meta") or {}).get("same_state_seq") is False for r in sim_recs),
+            "exposure_verified": False,
+        },
         "timeline": {
             "mode": timeline_mode,
             "real_stream_frames": len(real_recs),
@@ -2627,6 +2688,10 @@ def _render_fidelity_markdown(rep):
         "",
         "## 1. Timeline & Synchronization",
         "",
+        f"Native PNG records {rep['camera_inputs']['native_png_records']}. "
+        f"Unverified legacy FPV records {rep['camera_inputs']['legacy_unverified']}. "
+        "Presentation videos may be resampled. Exposure timing is unknown.",
+        "",
         "| Metric | Value |",
         "| :--- | :--- |",
         f"| Alignment Mode | `{tl['mode']}` |",
@@ -2682,6 +2747,28 @@ def _render_fidelity_markdown(rep):
     return "\n".join(lines)
 
 
+def _check_stream_frame(rec, key):
+    """Verify the input grid before alignment, measurement or presentation resizing."""
+    encoded = rec.get(key)
+    if not encoded:
+        return
+    raw = base64.b64decode(encoded)
+    meta = rec.get("first_meta") if key == "first_b64" else None
+    if meta is None:
+        _require_native(_decode_img_bytes(raw), key)
+        return
+    if (meta.get("endpoint") != NATIVE_PATH or meta.get("original_wh") != list(NATIVE_WH)
+            or meta.get("source") not in ("native", None) or meta.get("encoding") != "png"
+            or meta.get("optics") == "remap-failed"
+            or meta.get("sha256") != hashlib.sha256(raw).hexdigest()):
+        raise ValueError("Invalid FPV source, dimensions or SHA-256 in first_meta")
+    if meta.get("same_state_seq") is True:
+        seq = meta.get("seq")
+        if seq is None or seq != meta.get("state_seq") or seq != (rec.get("state") or {}).get("frame_seq"):
+            raise ValueError("Inconsistent FPV and state sequence numbers")
+    _native_png(raw)
+
+
 def cmd_compile(args):
     out_dir = _norm_path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2699,6 +2786,11 @@ def cmd_compile(args):
             raise RuntimeError(f"no valid frames found in --real-stream: {args.real_stream}")
         if not sim_recs:
             raise RuntimeError(f"no valid frames found in --sim-stream: {args.sim_stream}")
+
+    for rec in real_recs:
+        _check_stream_frame(rec, "b64")
+    for rec in sim_recs:
+        _check_stream_frame(rec, "first_b64")
 
     # Load & merge one or more shadow_trace.jsonl files
     trace_recs = []
@@ -2866,6 +2958,8 @@ def cmd_compile(args):
     sync_dts = []
     compiled_frames = 0
 
+    index_path = out_dir / "camera_frames.jsonl"
+    index = index_path.open("w", encoding="utf-8")
     try:
         for t_cur, is_ff in timeline_samples:
             t_sim_q = t_cur + sim_time_offset_ms
@@ -2923,8 +3017,20 @@ def cmd_compile(args):
             vw_d.write(dual_bgr)
             vw_sf.write(sf_bgr)
             vw_st.write(st_bgr)
+            real, sim = real_recs[ri], sim_recs[si]
+            index.write(json.dumps(dict(
+                output_index=compiled_frames, timeline_ms=t_cur, pane_wh=[pane_w, pane_h],
+                real_index=ri, real_ts_ms=real["ts_ms"], real_original_wh=list(NATIVE_WH),
+                real_stream=Path(args.real_stream).name, sim_stream=Path(args.sim_stream).name,
+                poll_complete_ms=sim.get("poll_complete_ms"),
+                sim_index=si, sim_ts_ms=sim["ts_ms"], offset_ms=sim_time_offset_ms,
+                first_meta=sim.get("first_meta") or dict(
+                    source="legacy-unverified" if sim.get("first_b64") else "missing",
+                    original_wh=list(NATIVE_WH) if sim.get("first_b64") else None),
+            )) + "\n")
             compiled_frames += 1
     finally:
+        index.close()
         for w in writers:
             w.release()
 
@@ -2955,6 +3061,7 @@ def cmd_compile(args):
         real_attached_arg=args.real_attached,
         video_paths=video_paths,
     )
+    rep["camera_inputs"]["frame_index"] = index_path.name
     rep_json_path = out_dir / "fidelity_report.json"
     rep_md_path = out_dir / "fidelity_report.md"
     _atomic_write_json(rep_json_path, rep)

@@ -102,7 +102,8 @@ All 6 benchmark tasks use calibrated `camera_pitch_deg=24.0°` framing, determin
 ### Evaluated Agent Endpoints (Fair Observation Only)
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/frame.png` | 640×480 1st-person robot camera PNG |
+| `GET` | `/api/frame.png` | Native 640×480 PNG for fitting, measurement and comparison recording |
+| `GET` | `/api/view/first.png`, `/api/view/first.jpg` | Viewer only. Default GUI 1280×960 pinhole, headless 640×480 fallback |
 | `GET` | `/api/frame.yuy2` | 640×480 YUY2 stream + `X-Frame-Seq`, `X-Frame-Ts` |
 | `GET` | `/api/agent/observation` | Legal sensors ONLY (`arm_cmd_xyz`, `arm_actual_xyz` [mirrors `arm_cmd_xyz` unless `--expose-tactile-stall`], `pump_on`, `ultrasonic_m`, `sim_time_s`, `action_count`, `total_calls`, `max_calls`, `remaining_calls`, `wall_time_s`, `max_wall_s`, `remaining_wall_s`, `stalled`, `stall_reason`; optional `vacuum_sealed`). Counts toward `total_calls`; returns HTTP `409` if terminated. |
 | `POST` | `/api/cmd_vel` | `{vx, wz, ttl_s}` — integrated strictly in MuJoCo simulation time (`data.time`), returns call & wall-time budget (`total_calls`/`max_calls`/`remaining_calls`, `wall_time_s`/`max_wall_s`/`remaining_wall_s`). Returns HTTP `409` if terminated. |
@@ -158,3 +159,22 @@ python -m unittest -v tests/test_benchmark_platform.py
 # Legacy real-car skill integration suite (7 tests, requires ros2-car-pick skill)
 python -m unittest -v tests/test_sim_e2e.py
 ```
+
+### Camera sources for comparisons
+
+Use `GET /api/frame.png` for measurements. The PNG and its headers describe one published frame.
+`X-Frame-Seq`, `X-Frame-Ts` (server monotonic seconds) and `X-Sim-Time-S` identify the frame and its clocks.
+`X-Frame-Source`, `X-Camera`, `X-Optics`, `X-Width` and `X-Height` describe the rendering path.
+The viewer can hold an older frame during orbit updates. Check its own headers.
+
+For a lens-correct GUI comparison, run `python -B sim_server.py --hd-lens --no-record` with a scene
+that enables nonzero lens distortion. The viewer renders a larger field with scaled intrinsics and
+the same distortion coefficients. Check for `gui-hd` and `lens-hd`. Without a wide map the GUI reports
+`gui-hd-no-map`. Headless mode reports `headless-native`. Keep viewer downloads out of fitting inputs.
+
+`shadow_video_studio.py sync-scene` saves each native PNG and its provenance in the scene report.
+`record` stores the PNG in `first_b64` and timing in `first_meta`. The record timestamp is client receipt
+time. Exposure time is unknown. Check `same_state_seq` before pairing a frame with a parallel state poll.
+`compile` checks the input dimensions and writes `camera_frames.jsonl` alongside the presentation videos.
+Old 640×480 streams without provenance remain playable and are marked unverified. Use the original
+PNGs for measurements. A file resized before import cannot be identified from its dimensions alone.

@@ -130,7 +130,7 @@ def _start_mock_server():
                     st.seal_cov = 0.96
                     st.attached_block = "yellow_40"
 
-                if self.path == "/api/view/first.png":
+                if self.path in ("/api/frame.png", "/api/view/first.png"):
                     img = _render_synthetic_table(blocks, pitch_deg=pitch, width=640, height=480, tick=tick)
                     ok, buf = cv2.imencode(".png", img)
                     self._send(200, "image/png", buf.tobytes())
