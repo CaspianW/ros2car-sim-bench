@@ -19,6 +19,7 @@ ros2car-sim = "sim_server:main"
 
 [tool.setuptools]
 py-modules = [
+    "cad_arm_visual",
     "model_builder",
     "scene_presets",
     "sim_bridge",

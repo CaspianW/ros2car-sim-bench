@@ -1302,7 +1302,8 @@ def build_mjcf(cfg=None):
     fl_tex = fl_cfg.get("texture", "matte_desk")
     car_cfg = c["car"]
     ee_style = str(car_cfg.get("end_effector_style", "legacy"))
-    measured_wrist = ee_style == "c55_real_acrylic" and car_cfg.get("c55_measured_wrist_visual") is True
+    cad_arm = ee_style == "c55_real_acrylic" and car_cfg.get("c55_cad_arm_visual") is True
+    measured_wrist = cad_arm or (ee_style == "c55_real_acrylic" and car_cfg.get("c55_measured_wrist_visual") is True)
     wall_cfg = c.get("wall") or {}
     wall_rgb = hex_to_rgb01(wall_cfg.get("color", "#ededeb"), default=(0.93, 0.93, 0.91))
     wall_x = float(wall_cfg.get("x_m", 1.35))
@@ -1468,6 +1469,12 @@ def build_mjcf(cfg=None):
             '\n    <material name="mat_c55_servo_blue" rgba="0.0950 0.3900 0.8000 1.0" specular="0.72" shininess="0.80" reflectance="0.10"/>'
         )
         wrist_visual_xml = _c55_measured_wrist_visual_xml() if measured_wrist else _c55_wrist_assembly_xml()
+        if cad_arm:
+            import cad_arm_visual
+            arm_assets, fourbar_xml, wrist_visual_xml = cad_arm_visual.build(
+                load_mesh_assets(), fourbar_xml, wrist_visual_xml,
+                C55_WRIST_REAR_DX, C55_WRIST_REAR_DZ + C55_MEASURED_WRIST_RAISE_M)
+            cad_meshes_xml += "\n" + arm_assets
         z_cup_top = -WRIST_DROP_M + float(nut_to_cup_mm) / 1000.0
         cup_fric = str(car_cfg.get("cup_friction") or "0.02 0.001 0.0001")
         cup_prio_xml = ' priority="2"' if car_cfg.get("cup_friction") is not None else ""

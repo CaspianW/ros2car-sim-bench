@@ -1444,6 +1444,8 @@ def normalize_scene_config(cfg=None, base=None):
         if car.get("end_effector_style") in END_EFFECTOR_STYLES:
             out["car"]["end_effector_style"] = car["end_effector_style"]
         # Optional measured-geometry visual hypothesis. Never enable implicitly.
+        if isinstance(car.get("c55_cad_arm_visual"), bool):
+            out["car"]["c55_cad_arm_visual"] = car["c55_cad_arm_visual"]
         if isinstance(car.get("c55_measured_wrist_visual"), bool):
             out["car"]["c55_measured_wrist_visual"] = car["c55_measured_wrist_visual"]
         if "cup_friction" in car:
@@ -2237,6 +2239,7 @@ def build_c55_trial20_replay_config(params=None):
         "include_bowl": False,
     }
     for k_pass in (
+        "c55_cad_arm_visual",
         "post_pump_drop_first_move",
         "arm_polar_warp_mm",
         "arm_gravity_sag_mm",
@@ -2411,6 +2414,7 @@ def build_c55_yellow50_green30_config(params=None):
         "include_bowl": False,
     }
     for k_pass in (
+        "c55_cad_arm_visual",
         "camera_offset_mm",
         "post_pump_drop_first_move",
         "arm_polar_warp_mm",
@@ -2526,6 +2530,8 @@ def build_c55_random_pick_config(params=None):
 
     cfg = copy.deepcopy(PRESETS["c55_twin_31deg"])
     cfg["seed"] = seed
+    if p.get("c55_cad_arm_visual") is True:
+        cfg["car"]["c55_cad_arm_visual"] = True
     if p.get("c55_measured_wrist_visual") is True:
         cfg["car"]["c55_measured_wrist_visual"] = True
 

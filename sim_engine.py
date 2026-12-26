@@ -37,10 +37,13 @@ configure_mujoco_gl()
 
 import mujoco  # noqa: E402
 
+import cad_arm_visual  # noqa: E402
 from episode_recorder import EpisodeRecorder  # noqa: E402
 from model_builder import (  # noqa: E402
     ARM_L1,
     ARM_L2,
+    ARM_M2_MESH_PITCH,
+    ARM_M3_MESH_PITCH,
     ARM_SHOULDER_DX,
     ARM_SHOULDER_DZ,
     ARM_X_BASE_M,
@@ -301,6 +304,7 @@ def _resolve_sim_ids(model):
         "wall_gid": wall_gid,
         "table_gid": table_gid,
         "is_c55_acrylic": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "c55_bot_plate") >= 0,
+        "cad_arm_visual": cad_arm_visual.resolve(model),
         "measured_wrist_visual": mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_MESH, "mesh_c55_wrist_plate_measured") >= 0,
     }
 
@@ -493,6 +497,10 @@ def _sync_fourbar_visual_links(model, data, ids=None):
         _place_rz_bar(model, fb.get("c55_r_horn", -1), sr, sz, s_horn_r, s_horn_z, C55_Y_R_HORN)
         _place_rz_bar(model, fb.get("c55_r_pushrod", -1), s_horn_r, s_horn_z, c_rear_r, c_rear_z, C55_Y_R_PUSHROD)
         _set_pos("c55_bolt_r_horn", s_horn_r, 0.5 * (C55_Y_R_HORN + C55_Y_R_PUSHROD), s_horn_z)
+
+        if ids.get("cad_arm_visual"):
+            cad_arm_visual.sync(model, ids["cad_arm_visual"], kp,
+                                ARM_M2_MESH_PITCH, ARM_M3_MESH_PITCH, _place_rz_bar)
 
         # 6. Full-path continuous milky-white silicone air tube: turret base -> between upper arm plates -> elbow arch -> between forearm plates -> red collar fitting
         u1_r, u1_z = math.cos(q_sh), -math.sin(q_sh)
