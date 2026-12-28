@@ -613,7 +613,7 @@ def _fourbar_linkage_geoms_xml(end_effector_style="legacy"):
     return "\n".join(lines)
 
 
-def _rev_mesh_xml(name, profile_rz, n_seg=36):
+def _rev_mesh_xml(name, profile_rz, n_seg=36, smoothnormal=False):
     """Build a watertight surface-of-revolution inline MuJoCo `<mesh>` with outward CCW normals."""
     verts = []
     faces = []
@@ -630,7 +630,54 @@ def _rev_mesh_xml(name, profile_rz, n_seg=36):
             faces.extend((row0 + j, row1 + j, row0 + jn, row1 + j, row1 + jn, row0 + jn))
     vstr = " ".join(f"{v:.5f}" for v in verts)
     fstr = " ".join(str(idx) for idx in faces)
-    return f'    <mesh name="{name}" vertex="{vstr}" face="{fstr}"/>'
+    sm = ' smoothnormal="true"' if smoothnormal else ""
+    return f'    <mesh name="{name}" vertex="{vstr}" face="{fstr}"{sm}/>'
+
+
+def _c55_reference_cup_mesh_xml(nut_to_cup_mm):
+    """Opt-in visual silhouette of the uncompressed 21 mm silicone cup.
+
+    The user supplies total height and lip OD; intermediate profile proportions
+    are approximate visual hypotheses, not measured contact dimensions.
+    Build around the existing mouth site so neither contact height nor collision
+    radius is changed by this visual switch.
+    """
+    h = float(nut_to_cup_mm) / 1000.0
+    z_top = -WRIST_DROP_M + h
+    # (radius in mm, normalized distance downward from nut bottom).
+    # Rounded upper sleeve, first throat, broad bellows, second waist and
+    # a thin outward-flared lip. No fictitious extra bellows.
+    outer = [
+        (7.15, 0.000), (7.55, 0.018), (7.65, 0.045),
+        (7.65, 0.390), (7.50, 0.440), (6.65, 0.468),
+        (6.35, 0.497), (6.40, 0.525), (7.20, 0.553),
+        (8.55, 0.590), (9.65, 0.628), (10.00, 0.660),
+        (9.98, 0.687), (9.55, 0.713), (8.40, 0.749),
+        (7.20, 0.787), (6.98, 0.807), (7.20, 0.827),
+        (8.15, 0.865), (9.45, 0.909), (10.30, 0.952),
+        (10.50, 0.975), (10.50, 0.988), (10.28, 1.000),
+    ]
+    # Split the very thin translucent sealing lip from the frosted body.
+    # MuJoCo's per-geom alpha does not model volumetric silicone scattering;
+    # rendering the entire hollow mesh transparent causes visible inner-face
+    # sorting artifacts. The opaque diffuse body approximates the frosted bulk.
+    cut = 20  # t=.952, shared ring between body and lip
+    body_outer = outer[:cut+1]
+    body_inner = [
+        (9.45, 0.952), (8.55, 0.904),
+        (6.05, 0.815), (6.00, 0.786), (8.15, 0.700),
+        (8.45, 0.653), (7.45, 0.598), (5.45, 0.522),
+        (5.40, 0.465), (5.60, 0.390), (5.60, 0.060),
+        (6.65, 0.000), body_outer[0],
+    ]
+    lip_outer = outer[cut:]
+    lip_inner = [(9.70, 1.000), (9.45, 0.958), (9.45, 0.952), lip_outer[0]]
+
+    def make(name, profile):
+        return _rev_mesh_xml(name, [(r / 1000.0, z_top - t*h) for r, t in profile],
+                             n_seg=64, smoothnormal=True)
+    return make("mesh_c55_reference_cup", body_outer + body_inner) + "\n" + make(
+        "mesh_c55_reference_lip", lip_outer + lip_inner)
 
 
 def _extruded_xz_plate_mesh_xml(name, poly_mm, center_mm, half_thick_m=0.00150):
@@ -1304,6 +1351,7 @@ def build_mjcf(cfg=None):
     ee_style = str(car_cfg.get("end_effector_style", "legacy"))
     cad_arm = ee_style == "c55_real_acrylic" and car_cfg.get("c55_cad_arm_visual") is True
     measured_wrist = cad_arm or (ee_style == "c55_real_acrylic" and car_cfg.get("c55_measured_wrist_visual") is True)
+    reference_cup = ee_style == "c55_real_acrylic" and car_cfg.get("c55_reference_cup_visual") is True
     wall_cfg = c.get("wall") or {}
     wall_rgb = hex_to_rgb01(wall_cfg.get("color", "#ededeb"), default=(0.93, 0.93, 0.91))
     wall_x = float(wall_cfg.get("x_m", 1.35))
@@ -1366,6 +1414,8 @@ def build_mjcf(cfg=None):
     cad_meshes_xml = _cad_mesh_assets_xml()
     if ee_style == "c55_real_acrylic":
         cad_meshes_xml = cad_meshes_xml + "\n" + _c55_procedural_meshes_xml(nut_to_cup_mm=nut_to_cup_mm, cup_mouth_r_m=cup_mouth_r_m, measured=measured_wrist)
+        if reference_cup:
+            cad_meshes_xml += "\n" + _c55_reference_cup_mesh_xml(nut_to_cup_mm)
 
     block_assets = []
     block_bodies = []
@@ -1468,6 +1518,13 @@ def build_mjcf(cfg=None):
             '\n    <material name="mat_c55_cup_bore" rgba="0.4400 0.4400 0.4600 0.18" emission="0.0" specular="0.08" shininess="0.12"/>'
             '\n    <material name="mat_c55_servo_blue" rgba="0.0950 0.3900 0.8000 1.0" specular="0.72" shininess="0.80" reflectance="0.10"/>'
         )
+        if reference_cup:
+            c55_ee_materials_xml += (
+                '\n    <material name="mat_c55_reference_cup" rgba="0.9900 0.9780 0.9400 1.0" '
+                'emission="0.18" specular="0.22" shininess="0.28" reflectance="0.02"/>'
+                '\n    <material name="mat_c55_reference_lip" rgba="0.9900 0.9780 0.9400 0.84" '
+                'emission="0.18" specular="0.22" shininess="0.28" reflectance="0.02"/>'
+            )
         wrist_visual_xml = _c55_measured_wrist_visual_xml() if measured_wrist else _c55_wrist_assembly_xml()
         if cad_arm:
             import cad_arm_visual
@@ -1493,7 +1550,21 @@ def build_mjcf(cfg=None):
             '                  material="mat_c55_cup" contype="0" conaffinity="0"/>\n'
             '            <site name="cup_mouth_site" pos="0 0 -0.06800" size="0.002" rgba="0 0 0 0"/>'
         )
-        if measured_wrist:
+        if reference_cup:
+            def reference_cup_transform(g):
+                if g.attrib.get("name") != "cup_bell_vis":
+                    return False
+                g.set("mesh", "mesh_c55_reference_cup")
+                g.set("material", "mat_c55_reference_cup")
+                return True
+            # Keep the original hidden inertial mesh. Do not stack this on the
+            # measured-wrist copy, which already retains that same inertial mesh.
+            cup_visual_xml = _measured_visual_copies(cup_visual_xml, reference_cup_transform)
+            cup_visual_xml += (
+                '\n<geom name="cup_reference_lip_vis" type="mesh" mesh="mesh_c55_reference_lip" '
+                'pos="0 0 0" material="mat_c55_reference_lip" mass="0" contype="0" conaffinity="0"/>'
+            )
+        elif measured_wrist:
             def cup_transform(g):
                 if g.attrib.get("name") == "cup_bell_vis":
                     g.set("mesh", "mesh_c55_bell_cup_measured")

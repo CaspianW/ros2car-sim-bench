@@ -178,3 +178,47 @@ time. Exposure time is unknown. Check `same_state_seq` before pairing a frame wi
 `compile` checks the input dimensions and writes `camera_frames.jsonl` alongside the presentation videos.
 Old 640×480 streams without provenance remain playable and are marked unverified. Use the original
 PNGs for measurements. A file resized before import cannot be identified from its dimensions alone.
+
+### Optional C55 reference suction-cup visual (B11)
+
+The original C55 suction-cup rendering remains the default. To opt into the
+reference-shaped cup, use the nested car configuration:
+
+```json
+{
+  "car": {
+    "c55_reference_cup_visual": true,
+    "nut_to_cup_mm": 17
+  }
+}
+```
+
+The reference mode has a nominal uncompressed 17 mm nut-bottom-to-lip distance,
+with 16 and 18 mm supported through the same existing dimension field. The
+visible external lip diameter is 21 mm. The upper sleeve, bellows, waist and
+thin lip are approximate silhouette proportions, not separately measured
+dimensions. The frosted bulk is rendered with a diffuse material and the
+thin lip is translucent; the renderer does not model silicone subsurface
+scattering or refraction. The original cup is selectable by setting
+`c55_reference_cup_visual: false`. Specify the same `nut_to_cup_mm` when
+comparing appearance only. The C55 random-scene builder also accepts the
+boolean option and defaults to the nominal 17 mm when it is enabled; explicit
+nested dimension overrides take precedence. Legacy end-effectors ignore the
+visual option.
+
+B11 retains the original hidden inertial mesh and all existing collision
+geometries, cup-mouth site, constraints, friction and seal-coverage parameters.
+In the standard C55 config the effective contact/coverage diameter is still
+20 mm, distinct from the 21 mm visible OD. No new physical calibration or
+suction model is implied. The visual overlay is non-colliding and massless,
+and the existing spring moves the complete cup assembly; it does not
+simulate deformation of the silicone wall.
+
+Local offline regression:
+```sh
+python -B tests/test_reference_cup_visual.py
+python -B tests/test_reference_cup_grasp.py
+```
+
+The grasp test runs pre-planned simulation trajectories on a temporary localhost
+server with known targets, not image-driven autonomous pickup or a real vehicle.

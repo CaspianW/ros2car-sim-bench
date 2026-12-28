@@ -1448,6 +1448,15 @@ def normalize_scene_config(cfg=None, base=None):
             out["car"]["c55_cad_arm_visual"] = car["c55_cad_arm_visual"]
         if isinstance(car.get("c55_measured_wrist_visual"), bool):
             out["car"]["c55_measured_wrist_visual"] = car["c55_measured_wrist_visual"]
+        if isinstance(car.get("c55_reference_cup_visual"), bool):
+            was_enabled = out["car"].get("c55_reference_cup_visual") is True
+            out["car"]["c55_reference_cup_visual"] = car["c55_reference_cup_visual"]
+            # Only the opt-in transition supplies the user's nominal 17 mm;
+            # explicit nested dimensions and already-configured values win.
+            if (car["c55_reference_cup_visual"] and not was_enabled
+                    and out["car"].get("end_effector_style") == "c55_real_acrylic"
+                    and car.get("nut_to_cup_mm") is None):
+                out["car"]["nut_to_cup_mm"] = 17.0
         if "cup_friction" in car:
             cf_str = _normalize_friction_str(car["cup_friction"])
             if cf_str is not None:
@@ -2240,6 +2249,7 @@ def build_c55_trial20_replay_config(params=None):
     }
     for k_pass in (
         "c55_cad_arm_visual",
+        "c55_reference_cup_visual",
         "post_pump_drop_first_move",
         "arm_polar_warp_mm",
         "arm_gravity_sag_mm",
@@ -2415,6 +2425,7 @@ def build_c55_yellow50_green30_config(params=None):
     }
     for k_pass in (
         "c55_cad_arm_visual",
+        "c55_reference_cup_visual",
         "camera_offset_mm",
         "post_pump_drop_first_move",
         "arm_polar_warp_mm",
@@ -2532,6 +2543,10 @@ def build_c55_random_pick_config(params=None):
     cfg["seed"] = seed
     if p.get("c55_cad_arm_visual") is True:
         cfg["car"]["c55_cad_arm_visual"] = True
+    if p.get("c55_reference_cup_visual") is True:
+        cfg["car"]["c55_reference_cup_visual"] = True
+        if p.get("end_effector_style") != "legacy":
+            cfg["car"]["nut_to_cup_mm"] = 17.0
     if p.get("c55_measured_wrist_visual") is True:
         cfg["car"]["c55_measured_wrist_visual"] = True
 
