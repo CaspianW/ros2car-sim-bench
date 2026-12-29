@@ -1062,6 +1062,7 @@ PRESETS = {
             "nut_style": "metallic_hex",
             "end_effector_style": "c55_real_acrylic",
             "nut_to_cup_mm": 14.0,
+            "nut_to_cup_default_mm": 14.0,
             "cup_lip_radius_mm": 10.0,
             "arm_scale": copy.deepcopy(C55_ARM_SCALE_TRIAL15),
         },
@@ -1099,6 +1100,7 @@ PRESETS = {
             "nut_style": "metallic_hex",
             "end_effector_style": "c55_real_acrylic",
             "nut_to_cup_mm": 14.0,
+            "nut_to_cup_default_mm": 14.0,
             "cup_lip_radius_mm": 10.0,
             "arm_scale": {
                 **copy.deepcopy(C55_ARM_SCALE_TRIAL15),
@@ -1417,7 +1419,14 @@ def normalize_scene_config(cfg=None, base=None):
             elif asc is None:
                 out["car"].pop("arm_scale", None)
         if "nut_to_cup_mm" in car and car["nut_to_cup_mm"] is not None:
-            out["car"]["nut_to_cup_mm"] = round(_clamp(car["nut_to_cup_mm"], 8.0, 35.0), 3)
+            gap = round(_clamp(car["nut_to_cup_mm"], 8.0, 35.0), 3)
+            out["car"]["nut_to_cup_mm"] = gap
+            # Full exports carry the original preset value. A dimension-only
+            # patch is explicit even if it happens to equal that default.
+            if car.get("nut_to_cup_default_mm") == gap:
+                out["car"]["nut_to_cup_default_mm"] = gap
+            else:
+                out["car"].pop("nut_to_cup_default_mm", None)
         if "cup_lip_radius_mm" in car and car["cup_lip_radius_mm"] is not None:
             out["car"]["cup_lip_radius_mm"] = round(_clamp(car["cup_lip_radius_mm"], 5.0, 20.0), 3)
         if "arm_slew_speed_mps" in car:
@@ -1455,7 +1464,9 @@ def normalize_scene_config(cfg=None, base=None):
             # explicit nested dimensions and already-configured values win.
             if (car["c55_reference_cup_visual"] and not was_enabled
                     and out["car"].get("end_effector_style") == "c55_real_acrylic"
-                    and car.get("nut_to_cup_mm") is None):
+                    and car.get("nut_to_cup_mm") is None
+                    and out["car"].get("nut_to_cup_mm") == out["car"].get("nut_to_cup_default_mm")):
+                out["car"].pop("nut_to_cup_default_mm", None)
                 out["car"]["nut_to_cup_mm"] = 17.0
         if "cup_friction" in car:
             cf_str = _normalize_friction_str(car["cup_friction"])
@@ -2249,7 +2260,7 @@ def build_c55_trial20_replay_config(params=None):
     }
     for k_pass in (
         "c55_cad_arm_visual",
-        "c55_reference_cup_visual",
+        "c55_reference_cup_visual", "nut_to_cup_mm",
         "post_pump_drop_first_move",
         "arm_polar_warp_mm",
         "arm_gravity_sag_mm",
@@ -2425,7 +2436,7 @@ def build_c55_yellow50_green30_config(params=None):
     }
     for k_pass in (
         "c55_cad_arm_visual",
-        "c55_reference_cup_visual",
+        "c55_reference_cup_visual", "nut_to_cup_mm",
         "camera_offset_mm",
         "post_pump_drop_first_move",
         "arm_polar_warp_mm",
@@ -2543,9 +2554,12 @@ def build_c55_random_pick_config(params=None):
     cfg["seed"] = seed
     if p.get("c55_cad_arm_visual") is True:
         cfg["car"]["c55_cad_arm_visual"] = True
+    if p.get("nut_to_cup_mm") is not None:
+        cfg["car"]["nut_to_cup_mm"] = p["nut_to_cup_mm"]
+        cfg["car"].pop("nut_to_cup_default_mm", None)
     if p.get("c55_reference_cup_visual") is True:
         cfg["car"]["c55_reference_cup_visual"] = True
-        if p.get("end_effector_style") != "legacy":
+        if p.get("end_effector_style") != "legacy" and p.get("nut_to_cup_mm") is None:
             cfg["car"]["nut_to_cup_mm"] = 17.0
     if p.get("c55_measured_wrist_visual") is True:
         cfg["car"]["c55_measured_wrist_visual"] = True

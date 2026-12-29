@@ -1012,6 +1012,8 @@ class SimEngine:
         # Shadow dual-dispatch replay/comparison history (guarded by self._lock)
         self._shadow_history = []
         self._shadow_seq = 0
+        self._base_is_preset = config is None and not config_path
+        self._base_spawn_meta = None
         self._c55_spawn_meta = None
         self._c55_pick_truth = {"ok": True, "has_block": False}
 
@@ -2265,6 +2267,16 @@ class SimEngine:
         if prev_rebuild_n % 4 == 0:
             gc.collect()
 
+    def _install_scene(self, ctx, cfg, *, preset=False, spawn=None):
+        """Keep generation metadata attached only to the layout it describes."""
+        cfg["seed"] = self._seed
+        self._base_is_preset = preset
+        self._base_spawn_meta = copy.deepcopy(spawn)
+        self._base_scene_config = copy.deepcopy(cfg)
+        self._scene_config = copy.deepcopy(cfg)
+        self._c55_spawn_meta = copy.deepcopy(spawn)
+        self._init_context(ctx, cfg, reset_pose=True, reset_episode=True)
+
     def _drain_commands(self, ctx):
         force_render = False
         post_render_evts = []
@@ -2388,11 +2400,7 @@ class SimEngine:
                             self._seed = int(seed)
                         self._rng = np.random.default_rng(self._seed)
                         new_cfg = get_preset(preset_name, seed=self._seed)
-                        self._base_scene_config = copy.deepcopy(new_cfg)
-                        self._scene_config = copy.deepcopy(new_cfg)
-                        with self._lock:
-                            self._c55_spawn_meta = None
-                        self._init_context(ctx, new_cfg, reset_pose=True, reset_episode=True)
+                        self._install_scene(ctx, new_cfg, preset=True)
                         force_render = True
                     except Exception as exc:
                         res_box["error"] = str(exc)
@@ -2405,11 +2413,7 @@ class SimEngine:
                         new_cfg, spawn_meta = build_c55_random_pick_config(params)
                         self._seed = int(new_cfg.get("seed", self._seed))
                         self._rng = np.random.default_rng(self._seed)
-                        self._base_scene_config = copy.deepcopy(new_cfg)
-                        self._scene_config = copy.deepcopy(new_cfg)
-                        with self._lock:
-                            self._c55_spawn_meta = copy.deepcopy(spawn_meta)
-                        self._init_context(ctx, new_cfg, reset_pose=True, reset_episode=True)
+                        self._install_scene(ctx, new_cfg, spawn=spawn_meta)
                         res_box["spawn_meta"] = spawn_meta
                         force_render = True
                     except Exception as exc:
@@ -2423,13 +2427,15 @@ class SimEngine:
                         if seed is not None:
                             self._seed = int(seed)
                             base_preset = str(self._base_scene_config.get("preset") or "")
-                            if base_preset in PRESETS:
+                            if self._base_is_preset and base_preset in PRESETS:
                                 refreshed = get_preset(base_preset, seed=self._seed)
                                 # Preserve explicit camera_pitch_deg override on base config if customized
                                 if "camera_pitch_deg" in self._base_scene_config:
                                     refreshed["camera_pitch_deg"] = self._base_scene_config["camera_pitch_deg"]
                                 self._base_scene_config = copy.deepcopy(refreshed)
                         self._rng = np.random.default_rng(self._seed)
+                        self._base_scene_config["seed"] = self._seed
+                        self._c55_spawn_meta = copy.deepcopy(self._base_spawn_meta)
                         self._scene_config = copy.deepcopy(self._base_scene_config)
                         self._init_context(ctx, self._base_scene_config, reset_pose=True, reset_episode=True)
                         force_render = True
@@ -2461,9 +2467,7 @@ class SimEngine:
                         self._expose_vacuum_sensor = bool(er.get("expose_vacuum_sensor", False))
                         self._expose_tactile_stall = bool(er.get("expose_tactile_stall", False))
                         self._rng = np.random.default_rng(self._seed)
-                        self._base_scene_config = copy.deepcopy(new_cfg)
-                        self._scene_config = copy.deepcopy(new_cfg)
-                        self._init_context(ctx, new_cfg, reset_pose=True, reset_episode=True)
+                        self._install_scene(ctx, new_cfg)
                         ctx["_pending_start_recording"] = True
                         force_render = True
                     except Exception as exc:
@@ -2495,9 +2499,7 @@ class SimEngine:
                             er["expose_tactile_stall"] = bool(expose_tactile)
                         self._expose_vacuum_sensor = bool(er.get("expose_vacuum_sensor", False))
                         self._expose_tactile_stall = bool(er.get("expose_tactile_stall", False))
-                        self._base_scene_config = copy.deepcopy(new_cfg)
-                        self._scene_config = copy.deepcopy(new_cfg)
-                        self._init_context(ctx, new_cfg, reset_pose=True, reset_episode=True)
+                        self._install_scene(ctx, new_cfg, preset=target_preset in PRESETS)
                         ctx["_pending_start_recording"] = True
                         force_render = True
                     except Exception as exc:
@@ -2780,6 +2782,8 @@ class SimEngine:
             )
             if new_cfg.get(k) != old_cfg.get(k)
         }
+        if "blocks" in changed_keys:
+            self._c55_spawn_meta = None
         if not changed_keys:
             return False
 
@@ -3901,6 +3905,7 @@ class SimEngine:
                 "camera_pitch_deg": float(ctx["cfg"].get("camera_pitch_deg", 30.0)),
                 "camera_yaw_deg": float(ctx["cfg"].get("camera_yaw_deg", 0.0)),
                 "camera_roll_deg": float(ctx["cfg"].get("camera_roll_deg", 0.0)),
+                "episode_seed": self._seed,
                 "spawn_meta": spawn_meta,
                 "verdict": "EMPTY_TABLE",
             }
@@ -3967,7 +3972,7 @@ class SimEngine:
             "block_name": b["name"],
             "block_size_mm": list(b["size_mm"]),
             "is_ultra_short": is_ultra_short,
-            "block_center_world_m": [round(float(p_blk[0]), 5), round(float(p_blk[1]), 5), round(top_z_m, 5)],
+            "block_center_world_m": [round(float(p_blk[0]), 5), round(float(p_blk[1]), 5), round(float(p_blk[2]), 5)],
             "block_top_z_m": round(top_z_m, 5),
             "block_bottom_z_m": round(bottom_z_m, 5),
             "block_yaw_deg": round(_quat_to_yaw_deg(quat), 2),
@@ -3991,6 +3996,7 @@ class SimEngine:
             "camera_pitch_deg": float(ctx["cfg"].get("camera_pitch_deg", 30.0)),
             "camera_yaw_deg": float(ctx["cfg"].get("camera_yaw_deg", 0.0)),
             "camera_roll_deg": float(ctx["cfg"].get("camera_roll_deg", 0.0)),
+            "episode_seed": self._seed,
             "spawn_meta": spawn_meta,
             "verdict": verdict,
         }
