@@ -55,6 +55,43 @@ class SceneIntegrity(unittest.TestCase):
                 self.run_cmd("update_config", {"car": {FLAG: True, GAP: value}})
                 self.gap(value)
 
+    def test_explicit_default_preserves_runtime(self):
+        self.run_cmd("c55_random_pick", {"seed": 511, "block_type": "cube_40"})
+        model, data = self.ctx["model"], self.ctx["data"]
+        block_x = model.joint("j_block_0").qposadr[0]
+        data.qpos[block_x] += .012
+        data.time = .656
+        self.ctx["arm_cmd_xyz"] = [260, 0, 90]
+        self.ctx["pump_on"] = True
+        se.mujoco.mj_forward(model, data)
+        before = data.qpos.copy()
+        for partial in ({"car": {GAP: 14}}, {"car": {GAP: 14}}):
+            self.run_cmd("update_config", partial)
+            self.assertIs(self.ctx["model"], model)
+            self.assertIs(self.ctx["data"], data)
+            self.assertTrue((before == data.qpos).all())
+            state = self.e.get_state()
+            self.assertEqual(state["sim_time_s"], .656)
+            self.assertEqual(state["arm_cmd_xyz"], [260, 0, 90])
+            self.assertTrue(state["pump_on"])
+            for cfg in (state["scene_config"], self.e.export_scene_config()):
+                self.assertNotIn("nut_to_cup_default_mm", cfg["car"])
+        self.run_cmd("update_config", {"car": {FLAG: True}})
+        self.assertIsNot(self.ctx["model"], model)
+        self.gap(14)
+        model = self.ctx["model"]
+        self.run_cmd("update_config", {"car": {GAP: 16}})
+        self.assertIsNot(self.ctx["model"], model)
+        self.gap(16)
+
+    def test_default_with_camera_patch(self):
+        model = self.ctx["model"]
+        self.run_cmd("update_config", {"car": {GAP: 14}, "camera_pitch_deg": 27})
+        self.assertIs(self.ctx["model"], model)
+        self.assertEqual(self.ctx["cfg"]["camera_pitch_deg"], 27)
+        self.run_cmd("update_config", {"car": {FLAG: True}})
+        self.gap(14)
+
     def test_random(self):
         for name in ("", "c55_trial20_replay", "c55_yellow50_green30"):
             with self.subTest(preset=name):

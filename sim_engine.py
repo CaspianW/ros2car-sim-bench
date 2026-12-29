@@ -2820,6 +2820,16 @@ class SimEngine:
             )
             if new_cfg.get(k) != old_cfg.get(k)
         }
+        if "car" in changed_keys:
+            # Marking the inherited gap explicit changes future defaults only.
+            old_car, new_car = dict(old_cfg["car"]), dict(new_cfg["car"])
+            old_car.pop("nut_to_cup_default_mm", None)
+            new_car.pop("nut_to_cup_default_mm", None)
+            if old_car == new_car:
+                changed_keys.remove("car")
+                if not changed_keys:
+                    ctx["cfg"] = copy.deepcopy(new_cfg)
+                    return True
         if "blocks" in changed_keys:
             self._c55_spawn_meta = None
         if not changed_keys:
