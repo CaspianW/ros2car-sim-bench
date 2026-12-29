@@ -25,3 +25,11 @@ Use `ok` for HTTP request handling. Check `firmware_decided` before interpreting
 `arrived` requires acceptance and completion under the existing observation policy. It does not prove a grasp or a measured physical position. A rejected move has `arrived=false` and `stalled=false`. A synchronous timeout can occur on either side of the firmware decision. Clients that used a false acceptance flag alone to count drops should also check the decision flag and drop reason. No path retries a command.
 
 Each shadow arm step carries its request `seq`, original payload, publication `frame_seq` and `frame_phase`. The command and pose fields describe the published state in that frame. An image from before enqueue or replacement supplies context only. Synchronous shadow steps retain the extra post-settle publication before later commands can change the scene. The ordinary arm endpoint keeps the existing tactile mask. Run `python -B tests/test_shadow_receipts.py -v` on loopback.
+
+## Episode boundaries and reporting
+
+Actions submitted behind a scene reset wait for its publication before taking the new episode's sequence and action budget. Motion waits do not hold the submission lock. An older move can still be superseded by a reset. Its reply stays out of the next report.
+
+Writing the inherited cup dimension back explicitly updates its provenance in place. A change to the physical dimension or the visual still follows the rebuild path.
+
+Video reports count pending receipts separately. The acceptance percentage uses only accepted and dropped commands. With no decisions it is null in JSON and n/a in Markdown. The overlay uses a recent trace receipt, time-stamped engine steps when no trace exists, or the sampled state. It displays the decision available in that record. An accepted command may still time out before arrival. Legacy records retain the meaning of their original acceptance flag. Run `python -B tests/test_firmware_reporting.py -v` for synthetic video and report checks.

@@ -1566,6 +1566,8 @@ def _extract_compact_sim_state(st):
         "sim_time_s": st.get("sim_time_s"),
         "wall_time_s": st.get("wall_time_s"),
     }
+    if "firmware_decided" in st:
+        state["firmware_decided"] = st["firmware_decided"]
     if "attached_block" in st:
         state["attached_block"] = st["attached_block"]
     return state
@@ -1986,6 +1988,13 @@ def _draw_pill_badge(draw, x, y, text, font, bg, border, fg, h=36, pad_x=14):
     return x + w
 
 
+def _firmware_status(step):
+    """Older records only contain the acceptance flag."""
+    if step.get("firmware_decided") is False:
+        return "pending"
+    return "accepted" if step.get("accepted_by_firmware", True) else "dropped"
+
+
 def _compose_3pane_frame(
     real_bgr,
     sim_fp_bgr,
@@ -1998,6 +2007,7 @@ def _compose_3pane_frame(
     seal_cov,
     sync_dt_ms,
     fw_dropped_reason,
+    fw_status=None,
     attachment_known=True,
     fast_fwd_idle=False,
     fonts=None,
@@ -2072,7 +2082,14 @@ def _compose_3pane_frame(
             bg=(104, 62, 12), border=(251, 191, 36), fg=(254, 243, 199), h=38, pad_x=14,
         ) + 12
 
-    if fw_dropped_reason:
+    if fw_status in ("pending", "accepted"):
+        pending = fw_status == "pending"
+        x_cur = _draw_pill_badge(
+            dr, x_cur, y_mid, "FW PENDING" if pending else "FW ACCEPTED", fonts["hud_lbl"],
+            bg=(36, 42, 54), border=(251, 191, 36) if pending else (52, 211, 153),
+            fg=(240, 246, 255), h=38, pad_x=12,
+        ) + 12
+    elif fw_dropped_reason:
         x_cur = _draw_pill_badge(
             dr, x_cur, y_mid, f"FW DROP: {fw_dropped_reason}", fonts["hud_lbl"],
             bg=(92, 28, 34), border=(248, 113, 113), fg=(254, 226, 226), h=38, pad_x=12,
@@ -2523,6 +2540,7 @@ def _build_fidelity_report(
     err_cnt = 0
     fw_acc = 0
     fw_drop = 0
+    fw_pending = 0
     dropped_by_reason = {}
 
     trace_attached_seq = []
@@ -2555,7 +2573,10 @@ def _build_fidelity_report(
         sim = rec.get("sim") if isinstance(rec.get("sim"), dict) else {}
         if rec.get("ok", True):
             ok_cnt += 1
-            if sim.get("accepted_by_firmware", True):
+            decision = _firmware_status(sim)
+            if decision == "pending":
+                fw_pending += 1
+            elif decision == "accepted":
                 fw_acc += 1
             else:
                 fw_drop += 1
@@ -2627,11 +2648,12 @@ def _build_fidelity_report(
 
     sr_steps = (shadow_report.get("steps") if isinstance(shadow_report, dict) else None) or []
     total_cmds = len(trace_recs)
-    if total_cmds == 0 and sr_steps:
-        total_cmds = len(sr_steps)
+    if total_cmds == 0 and shadow_report:
+        total_cmds = int(shadow_report.get("step_count", len(sr_steps)))
         ok_cnt = total_cmds
         fw_acc = int(shadow_report.get("accepted_count", 0))
         fw_drop = int(shadow_report.get("dropped_count", 0))
+        fw_pending = int(shadow_report.get("pending_count", 0))
         dropped_by_reason = dict(shadow_report.get("dropped_by_reason") or {})
         for st in sr_steps:
             ct = str(st.get("cmd_type") or "unknown").lower()
@@ -2738,6 +2760,7 @@ def _build_fidelity_report(
             "by_cmd_type": by_cmd_type,
             "firmware_accepted_count": int(fw_acc),
             "firmware_dropped_count": int(fw_drop),
+            "firmware_pending_count": int(fw_pending),
             "firmware_accept_rate_pct": fw_accept_rate,
             "dropped_by_reason": dropped_by_reason,
             "shadow_report_step_count": int(shadow_report.get("step_count", len(sr_steps))) if isinstance(shadow_report, dict) else None,
@@ -2770,6 +2793,8 @@ def _build_fidelity_report(
 def _render_fidelity_markdown(rep):
     tl = rep["timeline"]
     sc = rep["shadow_commands"]
+    rate = sc["firmware_accept_rate_pct"]
+    rate_text = f"{rate}%" if rate is not None else "n/a"
     uv = rep["cup_uv_consistency"]
     so = rep["suction_outcome"]
     vids = rep.get("videos") or {}
@@ -2812,7 +2837,8 @@ def _render_fidelity_markdown(rep):
         "| :--- | :--- |",
         f"| Total Shadow Commands | `{sc['total_commands']}` (OK: `{sc['ok_commands']}`, Errors: `{sc['error_commands']}`) |",
         f"| By Command Type | `{json.dumps(sc['by_cmd_type'], ensure_ascii=False)}` |",
-        f"| Firmware Accepted / Dropped | `{sc['firmware_accepted_count']}` / `{sc['firmware_dropped_count']}` (`{sc['firmware_accept_rate_pct']}%`) |",
+        f"| Firmware Accepted / Dropped / Pending | {sc['firmware_accepted_count']} / {sc['firmware_dropped_count']} / {sc.get('firmware_pending_count', 0)} |",
+        f"| Acceptance rate among decided commands | {rate_text} |",
         f"| Dropped by Reason | `{json.dumps(sc['dropped_by_reason'], ensure_ascii=False)}` |",
         "",
         "## 3. Capture-Frame Cup Pixel Consistency (Real vs Sim `sim_cup_uv`)",
@@ -3249,7 +3275,14 @@ def cmd_compile(args):
         }, ensure_ascii=False, indent=2))
         return 0
 
-    trace_ts = [float(r.get("ts_ms", 0.0)) for r in trace_recs]
+    overlay_trace = trace_recs
+    if not overlay_trace and shadow_report:
+        overlay_trace = sorted(
+            ({"ts_ms": step["ts_ms"], "sim": step} for step in shadow_report.get("steps") or []
+             if step.get("ts_ms") is not None),
+            key=lambda item: float(item["ts_ms"]),
+        )
+    trace_ts = [float(r.get("ts_ms", 0.0)) for r in overlay_trace]
 
     t_start = max(real_ts[0], sim_ts[0] - sim_time_offset_ms)
     t_end = min(real_ts[-1], sim_ts[-1] - sim_time_offset_ms)
@@ -3344,12 +3377,12 @@ def cmd_compile(args):
             pump_on = bool(st_dict.get("pump_on", False))
             attached_block = st_dict.get("attached_block")
             seal_cov = float(st_dict.get("cup_seal_coverage", 0.0) or 0.0)
-            fw_drop_r = None if st_dict.get("accepted_by_firmware", True) else st_dict.get("dropped_reason")
+            fw_source = st_dict
 
             if trace_ts:
                 ti = _latest_le_index(trace_ts, t_sim_q)
                 if ti >= 0:
-                    tr = trace_recs[ti]
+                    tr = overlay_trace[ti]
                     sim_tr = tr.get("sim") if isinstance(tr.get("sim"), dict) else {}
                     if not cmd_xyz and sim_tr.get("sim_cmd_xyz"):
                         cmd_xyz = sim_tr["sim_cmd_xyz"]
@@ -3357,8 +3390,14 @@ def cmd_compile(args):
                         pl = tr["payload"]
                         if all(kk in pl for kk in ("x", "y", "z")):
                             cmd_xyz = [pl["x"], pl["y"], pl["z"]]
-                    if not sim_tr.get("accepted_by_firmware", True) and abs(t_sim_q - trace_ts[ti]) <= 1500.0:
-                        fw_drop_r = sim_tr.get("dropped_reason") or "dropped"
+                    if (tr.get("ok", True) and abs(t_sim_q - trace_ts[ti]) <= 1500.0
+                            and ("firmware_decided" in sim_tr or "accepted_by_firmware" in sim_tr)):
+                        fw_source = sim_tr
+
+            fw_status = None
+            if "firmware_decided" in fw_source or "accepted_by_firmware" in fw_source:
+                fw_status = _firmware_status(fw_source)
+            fw_drop_r = (fw_source.get("dropped_reason") or "unknown") if fw_status == "dropped" else None
 
             elapsed_s = (t_cur - t_start) / 1000.0
             tri_bgr = _compose_3pane_frame(
@@ -3373,6 +3412,7 @@ def cmd_compile(args):
                 seal_cov=seal_cov,
                 sync_dt_ms=sync_dt,
                 fw_dropped_reason=fw_drop_r,
+                fw_status=fw_status,
                 fast_fwd_idle=is_ff,
                 fonts=fonts,
                 pane_w=pane_w,
