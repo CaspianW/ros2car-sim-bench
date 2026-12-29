@@ -44,10 +44,13 @@ class ShadowReceipts(unittest.TestCase):
         self.sent, self.frames = [], {}
         self.entered, self.release = threading.Event(), threading.Event()
         self.first, self.second = threading.Event(), threading.Event()
+        self.reset_sent = threading.Event()
         enqueue, drain, render = e._enqueue_cmd, e._drain_commands, e._render_and_publish
 
         def log_send(kind, payload, evt=None):
             enqueue(kind, payload, evt)
+            if kind == "reset_scene":
+                self.reset_sent.set()
             if kind == "arm_pos":
                 self.sent.append(list(payload[:3]))
                 (self.first if len(self.sent) == 1 else self.second).set()
@@ -87,6 +90,45 @@ class ShadowReceipts(unittest.TestCase):
         digest = sha(base64.b64decode(s["frame_png_b64"]))
         self.assertEqual((digest, s["sim_cmd_xyz"], s["sim_pose_xyz"]), self.frames[s["frame_seq"]])
         print("verified native frame", s["frame_seq"], digest)
+
+    def test_reset_order(self):
+        self.freeze()
+        with ThreadPoolExecutor(2) as pool:
+            try:
+                reset = pool.submit(self.post, "scene/reset", seed=3094)
+                self.assertTrue(self.reset_sent.wait(2))
+                move = pool.submit(self.arm, [260, 0, 60])
+                # Give a premature submission a chance to enter the same queue.
+                self.first.wait(.3)
+            finally:
+                self.release.set()
+            reset.result()
+            step = move.result()
+        self.assertEqual(step["receipt_status"], "arrived")
+        state = self.e.get_state()
+        self.assertEqual(state["arm_cmd_xyz"], [260, 0, 60])
+        self.assertEqual((state["seed"], state["action_count"]), (3094, 1))
+        self.assertEqual(self.e.get_shadow_report()["step_count"], 1)
+        capture = self.post("shadow/step", cmd_type="capture")
+        self.assertEqual([step["seq"], capture["seq"]], [1, 2])
+        self.assertEqual(self.e.get_state()["action_count"], 1)
+
+    def test_reset_supersedes_old_move(self):
+        self.freeze()
+        with ThreadPoolExecutor(2) as pool:
+            try:
+                move = pool.submit(self.arm, [270, -40, 25])
+                self.assertTrue(self.first.wait(2))
+                reset = pool.submit(self.post, "scene/reset", seed=3095)
+                self.assertTrue(self.reset_sent.wait(2))
+            finally:
+                self.release.set()
+            reset.result()
+            self.assertEqual(move.result()["receipt_status"], "superseded")
+        self.assertEqual(self.e.get_shadow_report()["step_count"], 0)
+        self.assertEqual(self.e.get_state()["action_count"], 0)
+        self.assertEqual(self.arm([255, 0, 90])["seq"], 1)
+        self.assertEqual(self.e.get_state()["action_count"], 1)
 
     def test_pump_pair(self):
         for enabled in (True, False):

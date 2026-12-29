@@ -1,6 +1,7 @@
 """Thread-safe MuJoCo 4.0 simulation engine for the Crobot suction car and benchmark platform."""
 import base64
 import copy
+from contextlib import contextmanager
 import ctypes
 import gc
 import importlib
@@ -1010,6 +1011,8 @@ class SimEngine:
         self._tp_render_requested = not self._headless
 
         # Shadow dual-dispatch replay/comparison history (guarded by self._lock)
+        self._admission_lock = threading.Lock()
+        self._scene_ready = None
         self._shadow_history = []
         self._shadow_seq = 0
         self._base_is_preset = config is None and not config_path
@@ -1059,8 +1062,30 @@ class SimEngine:
                 self._thread = None
 
     def _enqueue_cmd(self, kind, payload, evt=None):
-        self._cmd_queue.put((kind, payload, evt))
+        if kind in ("reset_scene", "eval_reset", "import_config", "load_preset", "c55_random_pick"):
+            with self._admission_lock:
+                self._scene_ready = evt
+                self._cmd_queue.put((kind, payload, evt))
+        else:
+            self._cmd_queue.put((kind, payload, evt))
         self._wake_evt.set()
+
+    @contextmanager
+    def _admit_action(self, shadow):
+        # Serialize only admission and enqueue. The simulation thread publishes
+        # the preceding reset without this lock. Never hold it during motion.
+        with self._admission_lock:
+            if self._scene_ready is not None:
+                if not self._scene_ready.wait(timeout=10.0):
+                    raise TimeoutError("Previous scene change has not been published")
+                self._scene_ready = None
+            if shadow is not None:
+                with self._lock:
+                    self._shadow_seq += 1
+                    shadow["history"] = self._shadow_history
+                    if shadow["seq"] is None:
+                        shadow["seq"] = self._shadow_seq
+            yield
 
     def get_health(self):
         with self._lock:
@@ -1365,18 +1390,19 @@ class SimEngine:
             rgb = self._frame_tp_rgb
         return _encode_png(rgb) if rgb is not None else b""
 
-    def set_cmd_vel(self, vx, wz, ttl_s=0.45):
+    def set_cmd_vel(self, vx, wz, ttl_s=0.45, *, _shadow=None):
         vx_c = _clamp(vx, -0.8, 0.8)
         wz_c = _clamp(wz, -3.5, 3.5)
         ttl_c = _clamp(ttl_s, 0.01, 5.0)
         is_nonzero = abs(vx_c) > 1e-6 or abs(wz_c) > 1e-6
-        if is_nonzero:
-            allowed, rejected = self._gate_agent_call("cmd_vel")
-            if not allowed:
-                return rejected
-        before_png = self.get_frame_png() if (is_nonzero and self._recorder.enabled) else None
-        evt = threading.Event() if (is_nonzero and self._recorder.enabled) else None
-        self._enqueue_cmd("cmd_vel", (vx_c, wz_c, ttl_c), evt)
+        with self._admit_action(_shadow):
+            if is_nonzero:
+                allowed, rejected = self._gate_agent_call("cmd_vel")
+                if not allowed:
+                    return rejected
+            before_png = self.get_frame_png() if (is_nonzero and self._recorder.enabled) else None
+            evt = threading.Event() if (is_nonzero and self._recorder.enabled) else None
+            self._enqueue_cmd("cmd_vel", (vx_c, wz_c, ttl_c), evt)
         if evt is not None:
             evt.wait(timeout=0.5)
             after_png = self.get_frame_png()
@@ -1423,19 +1449,20 @@ class SimEngine:
         ctx["arm_waiters"] = []
 
     def set_arm_position(self, x, y, z, wait=False, timeout_s=4.0, *, _shadow=None):
-        allowed, rejected = self._gate_agent_call("arm_position")
-        if not allowed:
-            return rejected
-        with self._lock:
-            x_lo, x_hi, y_lo, y_hi, z_lo, z_hi = self._arm_cmd_bounds_locked()
-        tx = _clamp(x, x_lo, x_hi)
-        ty = _clamp(y, y_lo, y_hi)
-        tz = _clamp(z, z_lo, z_hi)
-        before_png = self.get_frame_png() if self._recorder.enabled else None
-        evt = threading.Event() if wait else None
-        res_box = {"shadow_sync": _shadow is not None and wait}
-        view = self._published_arm_view()
-        self._enqueue_cmd("arm_pos", (tx, ty, tz, res_box), evt)
+        with self._admit_action(_shadow):
+            allowed, rejected = self._gate_agent_call("arm_position")
+            if not allowed:
+                return rejected
+            with self._lock:
+                x_lo, x_hi, y_lo, y_hi, z_lo, z_hi = self._arm_cmd_bounds_locked()
+            tx = _clamp(x, x_lo, x_hi)
+            ty = _clamp(y, y_lo, y_hi)
+            tz = _clamp(z, z_lo, z_hi)
+            before_png = self.get_frame_png() if self._recorder.enabled else None
+            evt = threading.Event() if wait else None
+            res_box = {"shadow_sync": _shadow is not None and wait}
+            view = self._published_arm_view()
+            self._enqueue_cmd("arm_pos", (tx, ty, tz, res_box), evt)
         cmd_list = [round(tx, 2), round(ty, 2), round(tz, 2)]
         completed = wait and evt.wait(timeout=max(0.1, float(timeout_s)))
         # A queue receipt says nothing about a gate that may run later.
@@ -1479,13 +1506,14 @@ class SimEngine:
         )
         return out
 
-    def set_pump(self, on):
-        allowed, rejected = self._gate_agent_call("pump")
-        if not allowed:
-            return rejected
-        before_png = self.get_frame_png() if self._recorder.enabled else None
-        evt = threading.Event()
-        self._enqueue_cmd("pump", bool(on), evt)
+    def set_pump(self, on, *, _shadow=None):
+        with self._admit_action(_shadow):
+            allowed, rejected = self._gate_agent_call("pump")
+            if not allowed:
+                return rejected
+            before_png = self.get_frame_png() if self._recorder.enabled else None
+            evt = threading.Event()
+            self._enqueue_cmd("pump", bool(on), evt)
         evt.wait(timeout=1.5)
         with self._lock:
             budget = self._call_budget_snapshot_locked()
@@ -1520,10 +1548,7 @@ class SimEngine:
         capture_frame = req.get("capture_frame", False)
         timeout_s = float(req.get("timeout_s", 5.0))
 
-        with self._lock:
-            history = self._shadow_history
-            self._shadow_seq += 1
-            seq = int(req["seq"]) if "seq" in req and req["seq"] is not None else int(self._shadow_seq)
+        snapshot = {"seq": int(req["seq"]) if req.get("seq") is not None else None}
         ts_ms = float(req["ts_ms"]) if "ts_ms" in req and req["ts_ms"] is not None else round(time.time() * 1000.0, 2)
 
         accepted_by_firmware = True
@@ -1539,7 +1564,6 @@ class SimEngine:
                 ax, ay, az = float(payload["x"]), float(payload["y"]), float(payload["z"])
             else:
                 raise ValueError("shadow cmd_type='arm' requires payload.x/y/z or payload.xyz")
-            snapshot = {}
             res = self.set_arm_position(ax, ay, az, wait=wait_settle, timeout_s=timeout_s, _shadow=snapshot)
             if isinstance(res, dict) and res.get("_http_status") == 409:
                 return res
@@ -1551,7 +1575,7 @@ class SimEngine:
 
         elif cmd_type == "pump":
             on = bool(payload.get("on", payload.get("pump_on", False)))
-            res = self.set_pump(on)
+            res = self.set_pump(on, _shadow=snapshot)
             if isinstance(res, dict) and res.get("_http_status") == 409:
                 return res
             if wait_settle:
@@ -1567,7 +1591,7 @@ class SimEngine:
             vx = float(payload.get("vx", 0.0))
             wz = float(payload.get("wz", 0.0))
             ttl_s = float(payload.get("ttl_s", 0.45))
-            res = self.set_cmd_vel(vx, wz, ttl_s=ttl_s)
+            res = self.set_cmd_vel(vx, wz, ttl_s=ttl_s, _shadow=snapshot)
             if isinstance(res, dict) and res.get("_http_status") == 409:
                 return res
             if wait_settle:
@@ -1581,9 +1605,11 @@ class SimEngine:
 
         else:  # "capture"
             evt_sync = threading.Event()
-            self._enqueue_cmd("shadow_sync", None, evt_sync)
+            with self._admit_action(snapshot):
+                self._enqueue_cmd("shadow_sync", None, evt_sync)
             evt_sync.wait(timeout=1.5)
 
+        history, seq = snapshot["history"], snapshot["seq"]
         st, rgb = snapshot["view"] if cmd_type == "arm" else self._published_arm_view()
         cup_obs = st.get("cup_observation") or {}
         record = {
