@@ -1404,7 +1404,25 @@ class SimEngine:
             float(asc.get("z_max_cmd", 140.0)),
         )
 
-    def set_arm_position(self, x, y, z, wait=False, timeout_s=4.0):
+    def _published_arm_view(self):
+        # Publications replace the state and RGB buffers together. Retain this
+        # pair until the caller finishes encoding, even if another move starts.
+        with self._lock:
+            return self._state, self._frame_fp_rgb
+
+    def _finish_arm(self, evt, box, status, phase):
+        box.update(status)
+        box["view"] = self._published_arm_view()
+        box["frame_phase"] = phase
+        evt.set()
+
+    def _supersede_arm(self, ctx):
+        for evt, box, _ in ctx.get("arm_waiters", ()):
+            status = dict(arrived=False, stalled=False, stall_reason=None, receipt_status="superseded")
+            self._finish_arm(evt, box, status, "before_replacement")
+        ctx["arm_waiters"] = []
+
+    def set_arm_position(self, x, y, z, wait=False, timeout_s=4.0, *, _shadow=None):
         allowed, rejected = self._gate_agent_call("arm_position")
         if not allowed:
             return rejected
@@ -1415,71 +1433,51 @@ class SimEngine:
         tz = _clamp(z, z_lo, z_hi)
         before_png = self.get_frame_png() if self._recorder.enabled else None
         evt = threading.Event() if wait else None
-        res_box = {}
+        res_box = {"shadow_sync": _shadow is not None and wait}
+        view = self._published_arm_view()
         self._enqueue_cmd("arm_pos", (tx, ty, tz, res_box), evt)
         cmd_list = [round(tx, 2), round(ty, 2), round(tz, 2)]
-        if wait and evt is not None:
-            completed = evt.wait(timeout=max(0.1, float(timeout_s)))
-            with self._lock:
-                true_actual = list(self._state.get("arm_actual_xyz", cmd_list))
-                expose_tactile = bool(self._expose_tactile_stall)
-                budget = self._call_budget_snapshot_locked()
-            if not completed:
-                out = {
-                    "ok": True,
-                    "arrived": False,
-                    "stalled": True,
-                    "stall_reason": "timeout",
-                    "accepted_by_firmware": bool(res_box.get("accepted_by_firmware", True)),
-                    "dropped_reason": res_box.get("dropped_reason"),
-                    "arm_cmd_xyz": cmd_list,
-                    "arm_actual_xyz": true_actual if expose_tactile else cmd_list,
-                    **budget,
-                }
-            else:
-                arrived = bool(res_box.get("arrived", True))
-                stalled = bool(res_box.get("stalled", not arrived))
-                stall_reason = res_box.get("stall_reason")
-                accepted_fw = bool(res_box.get("accepted_by_firmware", True))
-                dropped_reason = res_box.get("dropped_reason")
-                out = {
-                    "ok": True,
-                    "arrived": arrived,
-                    "stalled": stalled,
-                    "stall_reason": stall_reason,
-                    "accepted_by_firmware": accepted_fw,
-                    "dropped_reason": dropped_reason,
-                    "arm_cmd_xyz": cmd_list,
-                    "arm_actual_xyz": true_actual if expose_tactile else cmd_list,
-                    **budget,
-                }
-            after_png = self.get_frame_png() if self._recorder.enabled else None
-            self._record_agent_step(
-                "POST /api/arm_position",
-                {"x": cmd_list[0], "y": cmd_list[1], "z": cmd_list[2], "wait": True},
-                before_png=before_png,
-                after_png=after_png,
-            )
-            return out
+        completed = wait and evt.wait(timeout=max(0.1, float(timeout_s)))
+        # A queue receipt says nothing about a gate that may run later.
+        decision = res_box.get("accepted_by_firmware") if wait else None
+        timed_out = wait and not completed
+        arrived = bool(completed and decision and res_box.get("arrived"))
+        stalled = bool(timed_out or (completed and res_box.get("stalled")))
+        phase = "before_enqueue"
+        if completed and "view" in res_box:
+            view, phase = res_box["view"], res_box["frame_phase"]
+            status = res_box.get("receipt_status") or ("arrived" if arrived else "stalled")
+        elif not wait:
+            status = "queued"
+        else:
+            status = "timeout" if timed_out else "interrupted"
+        if _shadow is not None:
+            _shadow.update(view=view, frame_phase=phase)
         with self._lock:
+            expose_tactile = bool(self._expose_tactile_stall)
             budget = self._call_budget_snapshot_locked()
-        after_png = self.get_frame_png() if self._recorder.enabled else None
-        self._record_agent_step(
-            "POST /api/arm_position",
-            {"x": cmd_list[0], "y": cmd_list[1], "z": cmd_list[2], "wait": False},
-            before_png=before_png,
-            after_png=after_png,
-        )
-        return {
+        out = {
             "ok": True,
-            "arrived": False,
-            "stalled": False,
-            "stall_reason": None,
-            "accepted_by_firmware": True,
-            "dropped_reason": None,
+            "arrived": arrived,
+            "stalled": stalled,
+            "stall_reason": "timeout" if timed_out else res_box.get("stall_reason") if completed else None,
+            "receipt_status": status,
+            "firmware_decided": decision is not None,
+            "accepted_by_firmware": decision is True,
+            "dropped_reason": res_box.get("dropped_reason") if decision is False else None,
             "arm_cmd_xyz": cmd_list,
             **budget,
         }
+        if wait:
+            out["arm_actual_xyz"] = list(view[0].get("arm_actual_xyz", cmd_list)) if expose_tactile else cmd_list
+        after_png = _encode_png(view[1]) if self._recorder.enabled and view[1] is not None else None
+        self._record_agent_step(
+            "POST /api/arm_position",
+            {"x": cmd_list[0], "y": cmd_list[1], "z": cmd_list[2], "wait": bool(wait)},
+            before_png=before_png,
+            after_png=after_png,
+        )
+        return out
 
     def set_pump(self, on):
         allowed, rejected = self._gate_agent_call("pump")
@@ -1523,6 +1521,7 @@ class SimEngine:
         timeout_s = float(req.get("timeout_s", 5.0))
 
         with self._lock:
+            history = self._shadow_history
             self._shadow_seq += 1
             seq = int(req["seq"]) if "seq" in req and req["seq"] is not None else int(self._shadow_seq)
         ts_ms = float(req["ts_ms"]) if "ts_ms" in req and req["ts_ms"] is not None else round(time.time() * 1000.0, 2)
@@ -1540,7 +1539,8 @@ class SimEngine:
                 ax, ay, az = float(payload["x"]), float(payload["y"]), float(payload["z"])
             else:
                 raise ValueError("shadow cmd_type='arm' requires payload.x/y/z or payload.xyz")
-            res = self.set_arm_position(ax, ay, az, wait=wait_settle, timeout_s=timeout_s)
+            snapshot = {}
+            res = self.set_arm_position(ax, ay, az, wait=wait_settle, timeout_s=timeout_s, _shadow=snapshot)
             if isinstance(res, dict) and res.get("_http_status") == 409:
                 return res
             accepted_by_firmware = bool(res.get("accepted_by_firmware", True))
@@ -1548,10 +1548,6 @@ class SimEngine:
             arrived = bool(res.get("arrived", True))
             stalled = bool(res.get("stalled", False))
             stall_reason = res.get("stall_reason")
-            if wait_settle:
-                evt_sync = threading.Event()
-                self._enqueue_cmd("shadow_sync", None, evt_sync)
-                evt_sync.wait(timeout=1.5)
 
         elif cmd_type == "pump":
             on = bool(payload.get("on", payload.get("pump_on", False)))
@@ -1588,7 +1584,7 @@ class SimEngine:
             self._enqueue_cmd("shadow_sync", None, evt_sync)
             evt_sync.wait(timeout=1.5)
 
-        st = self.get_state()
+        st, rgb = snapshot["view"] if cmd_type == "arm" else self._published_arm_view()
         cup_obs = st.get("cup_observation") or {}
         record = {
             "ok": True,
@@ -1616,24 +1612,26 @@ class SimEngine:
             "stalled": bool(stalled),
             "stall_reason": stall_reason,
         }
+        record["frame_seq"] = st.get("frame_seq")
+        if cmd_type == "arm":
+            record.update(receipt_status=res["receipt_status"], firmware_decided=res["firmware_decided"],
+                          frame_phase=snapshot["frame_phase"])
         with self._lock:
-            self._shadow_history.append(copy.deepcopy(record))
-            if len(self._shadow_history) > 500:
-                self._shadow_history = self._shadow_history[-500:]
+            if history is self._shadow_history:
+                history.append(copy.deepcopy(record))
+                del history[:-500]
 
         out_step = copy.deepcopy(record)
         if capture_frame:
             mode = str(capture_frame).strip().lower() if isinstance(capture_frame, str) else "full"
             if mode == "thumb":
-                with self._lock:
-                    rgb = None if self._frame_fp_rgb is None else self._frame_fp_rgb.copy()
                 if rgb is not None:
                     pil_th = PILImage.fromarray(rgb, mode="RGB").resize((320, 240), PILImage.Resampling.BILINEAR)
                     buf = io.BytesIO()
                     pil_th.save(buf, format="JPEG", quality=82)
                     out_step["frame_thumb_jpg_b64"] = base64.b64encode(buf.getvalue()).decode("ascii")
             else:
-                png_bytes = self.get_frame_png()
+                png_bytes = _encode_png(rgb) if rgb is not None else None
                 if png_bytes:
                     out_step["frame_png_b64"] = base64.b64encode(png_bytes).decode("ascii")
         return out_step
@@ -1647,8 +1645,11 @@ class SimEngine:
         dropped_by_reason = {}
         accepted_cnt = 0
         dropped_cnt = 0
+        pending_cnt = 0
         for s in steps:
-            if s.get("accepted_by_firmware", True):
+            if not s.get("firmware_decided", True):
+                pending_cnt += 1
+            elif s.get("accepted_by_firmware", True):
                 accepted_cnt += 1
             else:
                 dropped_cnt += 1
@@ -1661,6 +1662,7 @@ class SimEngine:
             "step_count": len(steps),
             "accepted_count": accepted_cnt,
             "dropped_count": dropped_cnt,
+            "pending_count": pending_cnt,
             "dropped_by_reason": dropped_by_reason,
             "last_step": steps[-1] if steps else None,
             "steps": steps,
@@ -1877,8 +1879,11 @@ class SimEngine:
                     for evt in post_render_evts:
                         evt.set()
                     for evt, res_box, status_info in ctx.pop("arm_ready_evts", []):
-                        res_box.update(status_info)
-                        evt.set()
+                        if res_box.pop("shadow_sync", False):
+                            ctx.setdefault("shadow_publish", []).append((evt, res_box, status_info))
+                        else:
+                            phase = "after_drop" if status_info.get("receipt_status") == "rejected" else "settled"
+                            self._finish_arm(evt, res_box, status_info, phase)
                 elif post_render_evts:
                     for evt in post_render_evts:
                         evt.set()
@@ -2187,6 +2192,7 @@ class SimEngine:
             hd_maps = ((rays[..., 0] + sx * DISTORT_OVERSCAN_X).astype(np.float32),
                        (rays[..., 1] + sy * DISTORT_OVERSCAN_Y).astype(np.float32))
 
+        self._supersede_arm(ctx)
         ctx.clear()
         ctx.update({
             "hd_maps": hd_maps, "map_failed": map_failed,
@@ -2278,6 +2284,11 @@ class SimEngine:
         self._init_context(ctx, cfg, reset_pose=True, reset_episode=True)
 
     def _drain_commands(self, ctx):
+        # Keep the original post-settle shadow publication. Reserve it before
+        # draining later mutations so its frame still belongs to this move.
+        if ctx.get("shadow_publish"):
+            ctx["arm_ready_evts"] = ctx.pop("shadow_publish")
+            return True, [], [], False, False
         force_render = False
         post_render_evts = []
         orbit_evts = []
@@ -2336,15 +2347,16 @@ class SimEngine:
                     ctx["last_fw_dropped_reason"] = drop_reason
                     if not fw_ok:
                         # STM32 silently drops out-of-envelope / post-pump command: arm stays in place
-                        res_box["arrived"] = True
-                        res_box["stalled"] = False
-                        res_box["stall_reason"] = None
-                        res_box["accepted_by_firmware"] = False
-                        res_box["dropped_reason"] = drop_reason
+                        res_box.update(dropped_reason=drop_reason, accepted_by_firmware=False)
                         force_render = True
                         if evt is not None:
-                            post_render_evts.append(evt)
+                            # Publish this rejection before consuming any later command.
+                            status = dict(arrived=False, stalled=False, stall_reason=None,
+                                          receipt_status="rejected")
+                            ctx.setdefault("arm_ready_evts", []).append((evt, res_box, status))
+                            break
                     else:
+                        self._supersede_arm(ctx)
                         res_box["accepted_by_firmware"] = True
                         res_box["dropped_reason"] = None
                         arm_scale = (ctx["cfg"].get("car") or {}).get("arm_scale")
