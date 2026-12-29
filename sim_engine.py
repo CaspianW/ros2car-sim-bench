@@ -2801,7 +2801,12 @@ class SimEngine:
             pitch = new_cfg["camera_pitch_deg"]
             yaw_d = float(new_cfg.get("camera_yaw_deg", 0.0))
             roll_d = float(new_cfg.get("camera_roll_deg", 0.0))
-            model.cam_quat[ctx["cam_id"]] = camera_quat_from_rpy(pitch, yaw_deg=yaw_d, roll_deg=roll_d)
+            orientation = camera_quat_from_rpy(pitch, yaw_deg=yaw_d, roll_deg=roll_d)
+            model.cam_quat[ctx["cam_id"]] = orientation
+            # The lens remap samples the overscan camera, which shares the optical axis.
+            wide_id = ctx.get("cam_wide_id", -1)
+            if wide_id >= 0:
+                model.cam_quat[wide_id] = orientation
             model.body_quat[ctx["cam_head_id"]] = cam_head_quat_for_pitch(pitch)
             mujoco.mj_forward(model, data)
             return True
